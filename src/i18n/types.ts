@@ -409,5 +409,32 @@ export interface TranslationDict {
     onboardingBack: string;
     onboardingEnter: string;
   };
+  dataVault: {
+    title: string;
+    subtitle: string;
+    cloudStatusSynced: string;
+    cloudStatusSyncing: string;
+    cloudStatusOffline: string;
+    cloudSyncDesc: string;
+    tripleLayerBadge: string;
+    createCheckpoint: string;
+    checkpointNamePlaceholder: string;
+    createBtn: string;
+    timelineTitle: string;
+    restoreBtn: string;
+    restoreConfirm: string;
+    restoreSuccess: string;
+    exportJsonBtn: string;
+    exportCsvBtn: string;
+    importJsonBtn: string;
+    emergencyRecoveryTitle: string;
+    emergencyRecoveryDesc: string;
+    storageUsed: string;
+    integrityScore: string;
+    integrityVerified: string;
+    lastSynced: string;
+    autoSyncActive: string;
+    syncNow: string;
+  };
   regimes: Record<string, string>;
 }

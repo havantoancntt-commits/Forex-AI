@@ -10,10 +10,13 @@ import {
   ThumbsUp,
   ThumbsDown,
   Clock,
+  Download,
+  ShieldCheck,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 export const JournalTab: React.FC = () => {
-  const { journalLogs, account, t } = useTrading();
+  const { journalLogs, account, t, exportJournalCsvFile, setIsDataVaultModalOpen } = useTrading();
 
   const behavioralMistakes = [
     { name: 'Overtrading (Max daily limit)', status: 'PASS', detail: '0 violation instances this week' },
@@ -24,8 +27,8 @@ export const JournalTab: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-20 max-w-7xl mx-auto px-3 sm:px-6 pt-4 text-[#E4E3E0]">
-      {/* Header */}
-      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-1">
+      {/* Header with Anti-Loss Data Vault Actions */}
+      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="p-2.5 rounded bg-white/5 text-[#00FF88] border border-white/10">
             <BookOpen className="w-5 h-5" />
@@ -38,6 +41,26 @@ export const JournalTab: React.FC = () => {
               {t.journal.subtitle}
             </p>
           </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={exportJournalCsvFile}
+            className="px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 font-mono text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+            title="Xuất lịch sử lệnh đóng ra file .CSV phục vụ kiểm toán thuế"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Xuất CSV Kiểm Toán</span>
+          </button>
+
+          <button
+            onClick={() => setIsDataVaultModalOpen(true)}
+            className="px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 font-mono text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+            title="Mở Data Vault để tạo snapshot hoặc sao lưu đám mây"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Kho Dữ Liệu Đám Mây (L3)</span>
+          </button>
         </div>
       </div>
 

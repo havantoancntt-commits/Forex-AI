@@ -43,6 +43,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen
     setLanguage,
     isLanguageModalOpen,
     setIsLanguageModalOpen,
+    setIsDataVaultModalOpen,
     t,
   } = useTrading();
   const { setIsTermsModalOpen } = useAuthAndPayment();
@@ -197,6 +198,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen
               {language === 'vi' ? 'Hành động nhanh' : 'Quick Actions'}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              <button
+                onClick={() => {
+                  setIsDataVaultModalOpen(true);
+                  onClose();
+                }}
+                className="flex items-center gap-2 p-2 rounded-lg hover:bg-cyan-500/10 text-cyan-300 border border-cyan-500/20"
+              >
+                <span>🛡️</span>
+                <span>{language === 'vi' ? 'Kho Dữ Liệu Đám Mây (Data Vault & Anti-Loss)' : 'Cloud Data Vault & Anti-Loss Protection'}</span>
+              </button>
+
               <button
                 onClick={() => {
                   setIsLanguageModalOpen(true);

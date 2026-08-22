@@ -14,6 +14,7 @@ import { GoogleAuthModal } from './components/auth/GoogleAuthModal';
 import { UsdtPaymentModal } from './components/payment/UsdtPaymentModal';
 import { TermsOfServiceModal } from './components/common/TermsOfServiceModal';
 import { LanguageSelectorModal } from './components/common/LanguageSelectorModal';
+import { DataVaultModal } from './components/common/DataVaultModal';
 
 // Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
@@ -31,7 +32,13 @@ import { RiskSettingsTab } from './components/risk/RiskSettingsTab';
 import { BrokerTab } from './components/broker/BrokerTab';
 
 const MainContent: React.FC = () => {
-  const { activeTab, isLanguageModalOpen, setIsLanguageModalOpen } = useTrading();
+  const {
+    activeTab,
+    isLanguageModalOpen,
+    setIsLanguageModalOpen,
+    isDataVaultModalOpen,
+    setIsDataVaultModalOpen,
+  } = useTrading();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
   const renderActiveTab = () => {
@@ -101,6 +108,10 @@ const MainContent: React.FC = () => {
       <LanguageSelectorModal
         isOpen={isLanguageModalOpen}
         onClose={() => setIsLanguageModalOpen(false)}
+      />
+      <DataVaultModal
+        isOpen={isDataVaultModalOpen}
+        onClose={() => setIsDataVaultModalOpen(false)}
       />
     </div>
   );

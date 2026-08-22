@@ -416,3 +416,34 @@ export interface JournalEntry {
   userNotes?: string;
   mistakeTags?: ('Overtrading' | 'Revenge Trade' | 'Moved SL' | 'Early Exit' | 'Good Discipline' | 'Followed Rule')[];
 }
+
+export interface DataBackupSnapshot {
+  id: string;
+  name: string;
+  userId: string;
+  timestamp: number;
+  createdAt: string;
+  type: 'AUTO' | 'MANUAL' | 'MILESTONE' | 'EMERGENCY';
+  summary: {
+    accountBalance: number;
+    openPositionsCount: number;
+    closedPositionsCount: number;
+    journalCount: number;
+    customStrategiesCount: number;
+    riskPerTradePercent: number;
+    isVip: boolean;
+  };
+  integrityHash: string;
+  data?: any;
+}
+
+export interface BackupStatus {
+  isAutoSyncEnabled: boolean;
+  lastSyncedAt: string | null;
+  lastSyncTimestamp: number;
+  syncState: 'SYNCED' | 'SYNCING' | 'OFFLINE_SAVED' | 'ERROR';
+  totalSnapshots: number;
+  storageUsageKb: number;
+  integrityScore: number;
+  autoBackupIntervalMinutes: number;
+}

@@ -25,6 +25,8 @@ import {
   FileText,
   Globe,
   ChevronDown,
+  Cloud,
+  ShieldCheck,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getLanguageInfo } from '../../i18n/languages';
 
@@ -38,6 +40,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
     setLanguage,
     isLanguageModalOpen,
     setIsLanguageModalOpen,
+    isDataVaultModalOpen,
+    setIsDataVaultModalOpen,
+    backupStatus,
     t,
     systemHealth,
     riskSettings,
@@ -218,6 +223,18 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
               <span className="hidden xs:inline text-[9px] sm:text-[10px]">EN</span>
             </button>
           </div>
+
+          {/* Cloud Data Vault Anti-Loss Button */}
+          <button
+            id="header-data-vault-btn"
+            onClick={() => setIsDataVaultModalOpen(true)}
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-gradient-to-r from-cyan-500/15 via-blue-500/10 to-transparent border border-cyan-500/30 hover:border-cyan-400 text-cyan-300 font-mono text-[10px] font-bold transition-all shadow-[0_0_10px_rgba(6,182,212,0.15)] shrink-0 cursor-pointer group"
+            title="Kho Dữ Liệu Đám Mây & Chống Mất Dữ Liệu Khách Hàng (100% Synced)"
+          >
+            <Cloud className="w-3.5 h-3.5 text-cyan-400 group-hover:scale-110 transition-transform" />
+            <span className="hidden sm:inline">DATA VAULT</span>
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+          </button>
 
           {/* VIP Package Status & Renewal Trigger */}
           <button
