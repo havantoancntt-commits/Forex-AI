@@ -1,0 +1,117 @@
+import React, { useState } from 'react';
+import { TradingProvider, useTrading } from './context/TradingContext';
+import { AuthAndPaymentProvider } from './context/AuthAndPaymentContext';
+import { Header } from './components/common/Header';
+import { TopTickerBar } from './components/common/TopTickerBar';
+import { TopNavRibbon } from './components/common/TopNavRibbon';
+import { BottomNav } from './components/common/BottomNav';
+import { CommandPaletteModal } from './components/common/CommandPaletteModal';
+import { EmergencyStopModal } from './components/common/EmergencyStopModal';
+import { LiveConfirmModal } from './components/common/LiveConfirmModal';
+import { OnboardingModal } from './components/onboarding/OnboardingModal';
+import { MarketClockModal } from './components/markets/MarketClockModal';
+import { GoogleAuthModal } from './components/auth/GoogleAuthModal';
+import { UsdtPaymentModal } from './components/payment/UsdtPaymentModal';
+import { TermsOfServiceModal } from './components/common/TermsOfServiceModal';
+import { LanguageSelectorModal } from './components/common/LanguageSelectorModal';
+
+// Tabs
+import { DashboardTab } from './components/dashboard/DashboardTab';
+import { MarketsTab } from './components/markets/MarketsTab';
+import { SignalsTab } from './components/signals/SignalsTab';
+import { AutoTradeTab } from './components/autotrade/AutoTradeTab';
+import { PositionsTab } from './components/positions/PositionsTab';
+import { BacktestTab } from './components/backtest/BacktestTab';
+import { CopilotTab } from './components/copilot/CopilotTab';
+import { StrategyLabTab } from './components/strategies/StrategyLabTab';
+import { PortfolioTab } from './components/portfolio/PortfolioTab';
+import { JournalTab } from './components/journal/JournalTab';
+import { NewsTab } from './components/news/NewsTab';
+import { RiskSettingsTab } from './components/risk/RiskSettingsTab';
+import { BrokerTab } from './components/broker/BrokerTab';
+
+const MainContent: React.FC = () => {
+  const { activeTab, isLanguageModalOpen, setIsLanguageModalOpen } = useTrading();
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  const renderActiveTab = () => {
+    switch (activeTab) {
+      case 'dashboard':
+        return <DashboardTab />;
+      case 'markets':
+        return <MarketsTab />;
+      case 'signals':
+        return <SignalsTab />;
+      case 'autotrade':
+        return <AutoTradeTab />;
+      case 'positions':
+        return <PositionsTab />;
+      case 'backtest':
+        return <BacktestTab />;
+      case 'copilot':
+        return <CopilotTab />;
+      case 'strategies':
+        return <StrategyLabTab />;
+      case 'portfolio':
+        return <PortfolioTab />;
+      case 'journal':
+        return <JournalTab />;
+      case 'news':
+        return <NewsTab />;
+      case 'risk':
+        return <RiskSettingsTab />;
+      case 'broker':
+        return <BrokerTab />;
+      default:
+        return <DashboardTab />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0A0B0D] text-[#E4E3E0] font-sans selection:bg-[#00FF88]/30 selection:text-[#00FF88] flex flex-col">
+      {/* 1. Global Terminal Header */}
+      <Header onOpenCommandPalette={() => setIsCommandPaletteOpen(true)} />
+
+      {/* 2. Live Market ECN Quotes Ticker */}
+      <TopTickerBar />
+
+      {/* 3. Institutional Top Navigation Ribbon (Desktop/Tablet) */}
+      <TopNavRibbon onOpenCommandPalette={() => setIsCommandPaletteOpen(true)} />
+
+      {/* 4. Active Tab Content with ample padding */}
+      <main className="flex-1 w-full max-w-7xl mx-auto pb-28 md:pb-16 transition-all">
+        {renderActiveTab()}
+      </main>
+
+      {/* 5. Mobile Floating Dock */}
+      <BottomNav />
+
+      {/* 6. System Modals */}
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+      />
+      <EmergencyStopModal />
+      <LiveConfirmModal />
+      <OnboardingModal />
+      <MarketClockModal />
+      <GoogleAuthModal />
+      <UsdtPaymentModal />
+      <TermsOfServiceModal />
+      <LanguageSelectorModal
+        isOpen={isLanguageModalOpen}
+        onClose={() => setIsLanguageModalOpen(false)}
+      />
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <AuthAndPaymentProvider>
+      <TradingProvider>
+        <MainContent />
+      </TradingProvider>
+    </AuthAndPaymentProvider>
+  );
+}

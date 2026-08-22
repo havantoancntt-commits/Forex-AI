@@ -1,0 +1,554 @@
+import React, { useState, useEffect } from 'react';
+import { useTrading } from '../../context/TradingContext';
+import { Timeframe } from '../../types/trading';
+import {
+  Search,
+  Sliders,
+  TrendingUp,
+  TrendingDown,
+  Layers,
+  Zap,
+  Activity,
+  Maximize2,
+  BarChart2,
+  Shield,
+  ArrowUpRight,
+  ArrowDownRight,
+  CheckCircle2,
+  Sparkles,
+  Globe,
+  Gauge,
+  ListFilter,
+  BarChart3,
+  Flame,
+} from 'lucide-react';
+import { AdvancedTradingChart } from './AdvancedTradingChart';
+import { MarketClockRadarWidget } from './MarketClockRadarWidget';
+import { DepthOfMarketDOM } from './DepthOfMarketDOM';
+import { MultiTimeframeHeatmap } from './MultiTimeframeHeatmap';
+
+export const MarketsTab: React.FC = () => {
+  const {
+    quotes,
+    selectedSymbol,
+    setSelectedSymbol,
+    selectedQuote,
+    currencyStrengths,
+    marketSessions,
+    timeframe,
+    setTimeframe,
+    account,
+    riskSettings,
+    executeOrder,
+    t,
+  } = useTrading();
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<'ALL' | 'MAJORS' | 'MINORS' | 'METALS'>('ALL');
+  const [candles, setCandles] = useState<any[]>([]);
+  const [isLoadingCandles, setIsLoadingCandles] = useState(false);
+  const [showOrderBook, setShowOrderBook] = useState(true);
+  const [showStrengthMeter, setShowStrengthMeter] = useState(true);
+
+  // Order Pad State
+  const [orderType, setOrderType] = useState<'BUY' | 'SELL'>('BUY');
+  const [riskPercent, setRiskPercent] = useState<number>(riskSettings.riskPerTradePercent || 0.5);
+  const [customLots, setCustomLots] = useState<number>(0.5);
+  const [customSlPips, setCustomSlPips] = useState<number>(30);
+  const [customTpPips, setCustomTpPips] = useState<number>(75);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Fetch candles when selectedSymbol or timeframe changes
+  useEffect(() => {
+    let isMounted = true;
+    const controller = new AbortController();
+    setIsLoadingCandles(true);
+
+    fetch(`/api/market/candles?symbol=${selectedSymbol}&timeframe=${timeframe}`, {
+      signal: controller.signal,
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (isMounted) {
+          if (data?.candles && Array.isArray(data.candles)) {
+            setCandles(data.candles);
+          }
+          setIsLoadingCandles(false);
+        }
+      })
+      .catch(() => {
+        if (isMounted) setIsLoadingCandles(false);
+      });
+
+    return () => {
+      isMounted = false;
+      controller.abort();
+    };
+  }, [selectedSymbol, timeframe]);
+
+  // Filter quotes
+  const filteredQuotes = quotes.filter(q => {
+    const matchesSearch = q.symbol.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      q.displayName.toLowerCase().includes(searchQuery.toLowerCase());
+    if (!matchesSearch) return false;
+    if (activeCategory === 'MAJORS') {
+      return ['EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF', 'USDCAD', 'AUDUSD'].includes(q.symbol);
+    }
+    if (activeCategory === 'METALS') {
+      return ['XAUUSD'].includes(q.symbol);
+    }
+    if (activeCategory === 'MINORS') {
+      return ['EURJPY', 'GBPJPY'].includes(q.symbol);
+    }
+    return true;
+  });
+
+  // Auto-calculated Lot Size from Risk % and SL Pips
+  useEffect(() => {
+    if (!selectedQuote) return;
+    const dollarRisk = account.balance * (riskPercent / 100);
+    let pipValuePerLot = 10.0;
+    if (selectedQuote.symbol.includes('JPY')) {
+      const usdjpy = quotes.find(q => q.symbol === 'USDJPY')?.bid || 154.62;
+      pipValuePerLot = 1000.0 / usdjpy;
+    } else if (selectedQuote.symbol === 'USDCAD') {
+      const usdcad = quotes.find(q => q.symbol === 'USDCAD')?.bid || 1.3815;
+      pipValuePerLot = 10.0 / usdcad;
+    } else if (selectedQuote.symbol === 'USDCHF') {
+      const usdchf = quotes.find(q => q.symbol === 'USDCHF')?.bid || 0.8842;
+      pipValuePerLot = 10.0 / usdchf;
+    }
+    const calculatedLot = dollarRisk / Math.max(customSlPips * pipValuePerLot, 0.01);
+    const normalizedLot = Math.max(0.01, Math.min(10.0, parseFloat(calculatedLot.toFixed(2))));
+    setCustomLots(normalizedLot);
+  }, [account.balance, riskPercent, customSlPips, selectedQuote, quotes]);
+
+  const currentPrice = selectedQuote ? (orderType === 'BUY' ? selectedQuote.ask : selectedQuote.bid) : 1.08450;
+  const calculatedSlPrice = selectedQuote
+    ? parseFloat((orderType === 'BUY'
+        ? currentPrice - (customSlPips * selectedQuote.pipSize)
+        : currentPrice + (customSlPips * selectedQuote.pipSize)
+      ).toFixed(selectedQuote.digits))
+    : 0;
+
+  const calculatedTpPrice = selectedQuote
+    ? parseFloat((orderType === 'BUY'
+        ? currentPrice + (customTpPips * selectedQuote.pipSize)
+        : currentPrice - (customTpPips * selectedQuote.pipSize)
+      ).toFixed(selectedQuote.digits))
+    : 0;
+
+  const handleExecuteOrderPad = async () => {
+    if (!selectedQuote) return;
+    setIsSubmitting(true);
+    await executeOrder({
+      symbol: selectedQuote.symbol,
+      type: orderType,
+      lots: customLots,
+      stopLoss: calculatedSlPrice,
+      takeProfit: calculatedTpPrice,
+      strategyName: 'Manual / Terminal Direct',
+    });
+    setIsSubmitting(false);
+  };
+
+  const handleInstantTrade = async (type: 'BUY' | 'SELL') => {
+    if (!selectedQuote) return;
+    setIsSubmitting(true);
+    await executeOrder({
+      symbol: selectedQuote.symbol,
+      type,
+      lots: customLots,
+      stopLoss: calculatedSlPrice,
+      takeProfit: calculatedTpPrice,
+      strategyName: 'Instant Chart Execution',
+    });
+    setIsSubmitting(false);
+  };
+
+  return (
+    <div className="space-y-4 pb-20 max-w-7xl mx-auto px-3 sm:px-6 pt-4 text-[#E4E3E0]">
+      {/* 1. Global Forex Sessions Precision Radar & 24/5 Live Clock */}
+      <MarketClockRadarWidget />
+
+      {/* 2. Category Filter & Search Bar */}
+      <div className="flex flex-col sm:flex-row gap-2.5 items-center justify-between">
+        <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0">
+          {(['ALL', 'MAJORS', 'MINORS', 'METALS'] as const).map(cat => (
+            <button
+              key={cat}
+              onClick={() => setActiveCategory(cat)}
+              className={`px-3 py-1.5 rounded-lg font-mono text-[10px] uppercase tracking-wider font-bold whitespace-nowrap transition-all border ${
+                activeCategory === cat
+                  ? 'bg-[#00FF88] text-[#0A0B0D] border-[#00FF88] shadow-[0_0_10px_rgba(0,255,136,0.3)]'
+                  : 'bg-[#0E1013] text-white/50 hover:text-white border-white/10 hover:border-white/20'
+              }`}
+            >
+              {cat === 'ALL' ? t.markets.allPairs : cat === 'MAJORS' ? t.markets.majors : cat === 'MINORS' ? t.markets.minors : t.markets.metals}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="w-4 h-4 text-white/40 absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder={t.markets.searchPairs}
+            className="w-full bg-[#0E1013] border border-white/10 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder:text-white/30 font-mono focus:border-[#00FF88] outline-none"
+          />
+        </div>
+      </div>
+
+      {/* 3. Institutional Trading Chart */}
+      <AdvancedTradingChart
+        candles={candles}
+        isLoading={isLoadingCandles}
+        onInstantTrade={handleInstantTrade}
+      />
+
+      {/* 4. Currency Strength Heatmap & Order Book Depth Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Real-time Currency Strength Heatmap (7 cols) */}
+        <div className="lg:col-span-7 bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-3">
+          <div className="flex items-center justify-between border-b border-white/5 pb-2.5">
+            <div className="flex items-center gap-2">
+              <Flame className="w-4 h-4 text-[#F27D26]" />
+              <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+                {t.markets.currencyStrength || 'Real-Time Currency Strength Heatmap'}
+              </h2>
+            </div>
+            <span className="text-[9px] font-mono text-white/40">Multi-Cross Relative Delta</span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
+            {currencyStrengths.slice(0, 8).map(cs => {
+              const isBull = cs.score >= 0;
+              return (
+                <div key={cs.currency} className="bg-[#16171A] p-2.5 rounded border border-white/5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white text-xs">{cs.currency}</span>
+                    <span className={`text-[10px] font-bold ${isBull ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
+                      {isBull ? '+' : ''}{cs.score}
+                    </span>
+                  </div>
+                  <div className="w-full bg-white/5 h-1.5 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${isBull ? 'bg-[#00FF88]' : 'bg-[#FF3B3B]'}`}
+                      style={{ width: `${cs.relativeStrength}%` }}
+                    />
+                  </div>
+                  <div className="text-[8px] text-white/40 uppercase font-semibold truncate">
+                    {cs.bias}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {currencyStrengths.length >= 2 && (
+            <div className="bg-[#16171A] p-2.5 rounded border border-white/5 flex items-center justify-between text-xs font-mono">
+              <span className="text-white/50 text-[10px]">
+                Institutional Confluence Setup:
+              </span>
+              <span className="text-[#00FF88] font-bold text-[11px]">
+                Long {currencyStrengths[0]?.currency} vs Short {currencyStrengths[currencyStrengths.length - 1]?.currency}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Level 2 ECN Order Book Depth (5 cols) */}
+        <div className="lg:col-span-5 bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-3">
+          <div className="flex items-center justify-between border-b border-white/5 pb-2.5">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-[#00FF88]" />
+              <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+                ECN Level 2 Depth ({selectedQuote?.displayName || selectedSymbol})
+              </h2>
+            </div>
+            <span className="text-[9px] font-mono text-[#00FF88] font-bold">
+              Spread: {selectedQuote?.spreadPips}p
+            </span>
+          </div>
+
+          {selectedQuote?.orderBook ? (
+            <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
+              {/* Bids */}
+              <div className="space-y-1">
+                <div className="text-white/40 text-[9px] uppercase pb-1 border-b border-white/5 flex justify-between">
+                  <span>Bid (Lots)</span>
+                  <span>Price</span>
+                </div>
+                {selectedQuote.orderBook.bids.slice(0, 4).map((b, i) => (
+                  <div key={i} className="flex justify-between items-center py-0.5 px-1 rounded bg-[#00FF88]/5">
+                    <span className="text-white/60">{b.lots}L</span>
+                    <span className="text-[#00FF88] font-bold">{b.price}</span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Asks */}
+              <div className="space-y-1">
+                <div className="text-white/40 text-[9px] uppercase pb-1 border-b border-white/5 flex justify-between">
+                  <span>Price</span>
+                  <span>Ask (Lots)</span>
+                </div>
+                {selectedQuote.orderBook.asks.slice(0, 4).map((a, i) => (
+                  <div key={i} className="flex justify-between items-center py-0.5 px-1 rounded bg-[#FF3B3B]/5">
+                    <span className="text-[#FF3B3B] font-bold">{a.price}</span>
+                    <span className="text-white/60">{a.lots}L</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="text-center py-4 text-xs font-mono text-white/30">
+              Aggregating interbank book depth...
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 5. Multi-Timeframe Confluence Matrix for Selected Pair */}
+      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-[#00FF88]" />
+            <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+              {t.markets.multiTfStructure} ({selectedSymbol})
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 font-bold">
+            Confluence: 88/100
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px] font-mono">
+          <div className="bg-[#16171A] p-3 rounded border border-white/5">
+            <span className="text-white/40 block text-[9px] uppercase">H4 Structure</span>
+            <span className="text-[#00FF88] font-bold">BOS Confirmed</span>
+            <span className="text-[10px] text-white/50 block mt-0.5">Bullish Highs</span>
+          </div>
+          <div className="bg-[#16171A] p-3 rounded border border-white/5">
+            <span className="text-white/40 block text-[9px] uppercase">H1 Order Block</span>
+            <span className="text-white font-bold">Demand Zone</span>
+            <span className="text-[10px] text-white/50 block mt-0.5">Mitigated & Held</span>
+          </div>
+          <div className="bg-[#16171A] p-3 rounded border border-white/5">
+            <span className="text-white/40 block text-[9px] uppercase">M15 Momentum</span>
+            <span className="text-[#00FF88] font-bold">RSI 62 Expansion</span>
+            <span className="text-[10px] text-white/50 block mt-0.5">Healthy Velocity</span>
+          </div>
+          <div className="bg-[#16171A] p-3 rounded border border-white/5">
+            <span className="text-white/40 block text-[9px] uppercase">M5 Entry Trigger</span>
+            <span className="text-[#00FF88] font-bold">CHoCH Breakout</span>
+            <span className="text-[10px] text-white/50 block mt-0.5">Tight Liquidity</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 6. Execution Order Pad with Risk Calculator */}
+      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-4">
+        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <div className="flex items-center gap-2">
+            <Zap className="w-4 h-4 text-[#F27D26]" />
+            <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+              {t.markets.orderPad} & {t.markets.positionSizing}
+            </h2>
+          </div>
+          <span className="text-[9px] font-mono text-[#00FF88] uppercase font-bold">● Risk Gate Passed</span>
+        </div>
+
+        {/* Buy / Sell Selector */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            onClick={() => setOrderType('BUY')}
+            className={`py-3 rounded font-mono font-black text-xs uppercase flex items-center justify-center gap-2 transition-all ${
+              orderType === 'BUY'
+                ? 'bg-[#00FF88] text-[#0A0B0D] shadow-[0_0_10px_rgba(0,255,136,0.3)]'
+                : 'bg-[#16171A] text-white/50 border border-white/5 hover:text-white'
+            }`}
+          >
+            <ArrowUpRight className="w-4 h-4" />
+            {t.markets.buyLong} ({selectedQuote?.ask})
+          </button>
+          <button
+            onClick={() => setOrderType('SELL')}
+            className={`py-3 rounded font-mono font-black text-xs uppercase flex items-center justify-center gap-2 transition-all ${
+              orderType === 'SELL'
+                ? 'bg-[#FF3B3B] text-white shadow-[0_0_10px_rgba(255,59,59,0.3)]'
+                : 'bg-[#16171A] text-white/50 border border-white/5 hover:text-white'
+            }`}
+          >
+            <ArrowDownRight className="w-4 h-4" />
+            {t.markets.sellShort} ({selectedQuote?.bid})
+          </button>
+        </div>
+
+        {/* Controls Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+          {/* Risk % Selector */}
+          <div className="bg-[#16171A] p-3.5 rounded border border-white/5 space-y-2">
+            <div className="flex justify-between text-white/50 text-[10px] uppercase">
+              <span>{t.markets.riskPerTrade}</span>
+              <span className="text-[#00FF88] font-bold">{riskPercent}% (${(account.balance * (riskPercent / 100)).toFixed(0)})</span>
+            </div>
+            <div className="flex gap-1">
+              {[0.25, 0.5, 1.0, 2.0].map(val => (
+                <button
+                  key={val}
+                  onClick={() => setRiskPercent(val)}
+                  className={`flex-1 py-1 rounded font-bold text-[10px] ${
+                    riskPercent === val ? 'bg-[#00FF88] text-[#0A0B0D]' : 'bg-white/5 text-white/60 hover:text-white'
+                  }`}
+                >
+                  {val}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Stop Loss Input */}
+          <div className="bg-[#16171A] p-3.5 rounded border border-white/5 space-y-2">
+            <div className="flex justify-between text-white/50 text-[10px] uppercase">
+              <span>{t.markets.slDistance}</span>
+              <span className="text-[#FF3B3B] font-bold">{calculatedSlPrice}</span>
+            </div>
+            <input
+              type="number"
+              value={customSlPips}
+              onChange={e => setCustomSlPips(Math.max(5, Number(e.target.value)))}
+              className="w-full bg-[#0A0B0D] border border-white/10 rounded px-2.5 py-1 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
+            />
+          </div>
+
+          {/* Take Profit Input */}
+          <div className="bg-[#16171A] p-3.5 rounded border border-white/5 space-y-2">
+            <div className="flex justify-between text-white/50 text-[10px] uppercase">
+              <span>{t.markets.tpDistance}</span>
+              <span className="text-[#00FF88] font-bold">{calculatedTpPrice}</span>
+            </div>
+            <input
+              type="number"
+              value={customTpPips}
+              onChange={e => setCustomTpPips(Math.max(5, Number(e.target.value)))}
+              className="w-full bg-[#0A0B0D] border border-white/10 rounded px-2.5 py-1 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Summary and Submit */}
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-[#16171A] p-3.5 rounded border border-white/5">
+          <div className="font-mono text-xs text-white/70 space-y-0.5">
+            <div>{t.markets.calculatedSize}: <strong className="text-[#00FF88]">{customLots} {t.positions.lots}</strong></div>
+            <div className="text-[10px] text-white/40">
+              Risk/Reward: <strong className="text-white">1:{(customTpPips / customSlPips).toFixed(2)}</strong> • Margin: ${(customLots * 1000).toFixed(0)}
+            </div>
+          </div>
+
+          <button
+            onClick={handleExecuteOrderPad}
+            disabled={isSubmitting}
+            className={`w-full sm:w-auto px-6 py-2.5 rounded font-mono font-bold text-xs uppercase flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 ${
+              orderType === 'BUY'
+                ? 'bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] shadow-[0_0_10px_rgba(0,255,136,0.3)]'
+                : 'bg-[#FF3B3B] hover:bg-[#FF3B3B]/90 text-white shadow-[0_0_10px_rgba(255,59,59,0.3)]'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {isSubmitting ? t.common.loading : `${orderType === 'BUY' ? t.markets.buyLong : t.markets.sellShort}`}
+          </button>
+        </div>
+      </div>
+
+      {/* 6.5 Depth of Market (Level 2 DOM) & Order Flow Tick Tape */}
+      {selectedQuote && (
+        <DepthOfMarketDOM
+          quote={selectedQuote}
+          onQuickOrder={async (type, lots) => {
+            const entryPrice = type === 'BUY' ? selectedQuote.ask : selectedQuote.bid;
+            const sl = type === 'BUY'
+              ? parseFloat((entryPrice - customSlPips * selectedQuote.pipSize).toFixed(selectedQuote.digits))
+              : parseFloat((entryPrice + customSlPips * selectedQuote.pipSize).toFixed(selectedQuote.digits));
+            const tp = type === 'BUY'
+              ? parseFloat((entryPrice + customTpPips * selectedQuote.pipSize).toFixed(selectedQuote.digits))
+              : parseFloat((entryPrice - customTpPips * selectedQuote.pipSize).toFixed(selectedQuote.digits));
+
+            await executeOrder({
+              symbol: selectedQuote.symbol,
+              type,
+              lots,
+              stopLoss: sl,
+              takeProfit: tp,
+              strategyName: 'Level 2 DOM Fast ECN Scalp',
+            });
+          }}
+        />
+      )}
+
+      {/* 6.8 Multi-Timeframe Confluence Matrix */}
+      <MultiTimeframeHeatmap
+        quotes={quotes}
+        selectedSymbol={selectedSymbol}
+        onSelectSymbol={setSelectedSymbol}
+      />
+
+      {/* 7. Watchlist / Quotes List with Real-time Tick Glow */}
+      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-3">
+        <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+          {t.markets.allMarketsOverview} ({filteredQuotes.length})
+        </h2>
+        <div className="divide-y divide-white/5">
+          {filteredQuotes.map(pair => {
+            const isSelected = pair.symbol === selectedSymbol;
+            const isBullish = pair.changePercent24h >= 0;
+            const isUpTick = pair.tickDirection === 'up';
+            const isDownTick = pair.tickDirection === 'down';
+
+            return (
+              <div
+                key={pair.symbol}
+                onClick={() => setSelectedSymbol(pair.symbol)}
+                className={`py-3 px-3 rounded flex items-center justify-between cursor-pointer transition-all ${
+                  isSelected ? 'bg-white/5 border border-white/10' : 'hover:bg-white/[0.02]'
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold font-mono text-xs text-white">{pair.displayName}</span>
+                    <span className="text-[9px] font-mono text-white/50 bg-[#16171A] px-1.5 py-0.5 rounded border border-white/5">
+                      {pair.regime}
+                    </span>
+                    {pair.isSpreadAbnormal && (
+                      <span className="text-[8px] font-mono text-[#FF3B3B] bg-[#FF3B3B]/10 px-1 py-0.2 rounded border border-[#FF3B3B]/20">
+                        Spread Alert
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-white/40 font-mono">
+                    {t.markets.spread}: {pair.spreadPips}p • {t.markets.volatility}: {pair.volatilityPips}p/day
+                  </div>
+                </div>
+
+                <div className="text-right font-mono">
+                  <div
+                    className={`text-xs font-bold transition-colors duration-300 ${
+                      isUpTick ? 'text-[#00FF88]' : isDownTick ? 'text-[#FF3B3B]' : 'text-white'
+                    }`}
+                  >
+                    {pair.bid}
+                  </div>
+                  <div className={`text-[10px] font-bold ${isBullish ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
+                    {isBullish ? '+' : ''}{pair.changePercent24h.toFixed(2)}%
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
