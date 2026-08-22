@@ -1,32 +1,25 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { Timeframe } from '../../types/trading';
-import { ChartType, SubChartType, CandleData } from '../../types/chart';
+import { ChartType, SubChartType } from '../../types/chart';
 import { enrichCandleData, detectSmartMoneyConcepts } from '../../utils/technicalIndicators';
 import {
-  CandlestickChart,
-  Activity,
-  Layers,
   Maximize2,
   Minimize2,
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  Eye,
-  EyeOff,
   Sparkles,
   Zap,
-  Shield,
   ArrowUpRight,
   ArrowDownRight,
-  TrendingUp,
-  Sliders,
-  Check,
-  Target,
   Clock,
-  Crosshair,
   BarChart2,
-  HelpCircle,
+  Target,
+  ChevronDown,
+  ChevronUp,
+  Activity,
+  Compass,
 } from 'lucide-react';
 
 interface AdvancedTradingChartProps {
@@ -47,7 +40,6 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     setTimeframe,
     signals,
     positions,
-    language,
     t,
   } = useTrading();
 
@@ -55,8 +47,9 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   const [chartType, setChartType] = useState<ChartType>('CANDLE');
   const [subChart, setSubChart] = useState<SubChartType>('RSI');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [visibleCount, setVisibleCount] = useState<number>(60);
+  const [visibleCount, setVisibleCount] = useState<number>(55);
   const [scrollOffset, setScrollOffset] = useState<number>(0);
+  const [showQuickTrade, setShowQuickTrade] = useState(true);
 
   // Indicators & SMC Toggles
   const [showEMA, setShowEMA] = useState(true);
@@ -75,7 +68,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const digits = selectedQuote?.digits || 5;
 
-  const timeframes: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1'];
+  const timeframes: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
 
   // Countdown timer for next candle close
   useEffect(() => {
@@ -107,11 +100,11 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   const activeSignal = signals.find(s => s.symbol === selectedSymbol && (s.status === 'ACTIVE' || s.status === 'WAITING'));
   const activePos = positions.find(p => p.symbol === selectedSymbol);
 
-  // Price range calculation for chart scaling
+  // Balanced Price Range calculation for pristine candlestick auto-framing
   const priceRange = useMemo(() => {
     if (displayCandles.length === 0) {
       const base = selectedQuote ? selectedQuote.bid : 1.08500;
-      return { min: base * 0.998, max: base * 1.002, range: base * 0.004 };
+      return { min: base * 0.998, max: base * 1.002, range: base * 0.004, candleMin: base, candleMax: base };
     }
 
     let min = Infinity;
@@ -120,42 +113,39 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     displayCandles.forEach(c => {
       if (c.low < min) min = c.low;
       if (c.high > max) max = c.high;
-      if (showBB) {
-        if (c.upperBB && c.upperBB > max) max = c.upperBB;
-        if (c.lowerBB && c.lowerBB < min) min = c.lowerBB;
-      }
-      if (showEMA) {
-        if (c.ema200) {
-          if (c.ema200 > max) max = c.ema200;
-          if (c.ema200 < min) min = c.ema200;
-        }
-      }
     });
 
-    // Also include active position/signal levels in visible scale if enabled
-    if (showPositionLevels) {
-      if (activeSignal) {
-        if (activeSignal.stopLoss > 0) min = Math.min(min, activeSignal.stopLoss);
-        if (activeSignal.takeProfit1 > 0) max = Math.max(max, activeSignal.takeProfit1);
-        if (activeSignal.takeProfit2 > 0) max = Math.max(max, activeSignal.takeProfit2);
-      }
-      if (activePos) {
-        if (activePos.stopLoss > 0) min = Math.min(min, activePos.stopLoss);
-        if (activePos.takeProfit > 0) max = Math.max(max, activePos.takeProfit);
-      }
+    const candleMin = min;
+    const candleMax = max;
+    const span = candleMax - candleMin || 0.001;
+
+    // Check EMA / BB closely without blowing up the viewport
+    if (showBB) {
+      displayCandles.forEach(c => {
+        if (c.upperBB && c.upperBB > max && c.upperBB < candleMax + span * 0.25) max = c.upperBB;
+        if (c.lowerBB && c.lowerBB < min && c.lowerBB > candleMin - span * 0.25) min = c.lowerBB;
+      });
+    }
+    if (showEMA) {
+      displayCandles.forEach(c => {
+        if (c.ema20 && c.ema20 > max && c.ema20 < candleMax + span * 0.2) max = c.ema20;
+        if (c.ema20 && c.ema20 < min && c.ema20 > candleMin - span * 0.2) min = c.ema20;
+      });
     }
 
-    // Add 4% padding top and bottom for spacious luxury layout
-    const span = max - min || 0.001;
-    const paddedMin = min - span * 0.05;
-    const paddedMax = max + span * 0.05;
+    // Apply healthy 9% top and bottom padding so candles are crisp, big and spacious
+    const totalSpan = max - min || 0.001;
+    const paddedMin = min - totalSpan * 0.09;
+    const paddedMax = max + totalSpan * 0.09;
 
     return {
       min: paddedMin,
       max: paddedMax,
       range: paddedMax - paddedMin || 0.001,
+      candleMin,
+      candleMax,
     };
-  }, [displayCandles, showBB, showEMA, showPositionLevels, activeSignal, activePos, selectedQuote]);
+  }, [displayCandles, showBB, showEMA, selectedQuote]);
 
   // Volume range calculation
   const maxVolume = useMemo(() => {
@@ -164,21 +154,22 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   }, [displayCandles]);
 
   // SVG Dimension Constants
-  const chartHeight = 360;
-  const subChartHeight = subChart !== 'NONE' ? 90 : 0;
+  const chartHeight = 390;
+  const subChartHeight = subChart !== 'NONE' ? 85 : 0;
   const totalSvgHeight = chartHeight + subChartHeight;
-  const yAxisWidth = 68;
-  const xAxisHeight = 24;
+  const yAxisWidth = 72;
+  const xAxisHeight = 22;
 
   // Coordinate conversion helper
   const getY = (price: number) => {
+    const usableHeight = chartHeight - xAxisHeight - 24;
     const ratio = (price - priceRange.min) / priceRange.range;
-    return chartHeight - xAxisHeight - ratio * (chartHeight - xAxisHeight - 20) - 10;
+    return chartHeight - xAxisHeight - 12 - ratio * usableHeight;
   };
 
   const getPriceFromY = (y: number) => {
-    const usableHeight = chartHeight - xAxisHeight - 30;
-    const ratio = (chartHeight - xAxisHeight - 10 - y) / usableHeight;
+    const usableHeight = chartHeight - xAxisHeight - 24;
+    const ratio = (chartHeight - xAxisHeight - 12 - y) / usableHeight;
     return priceRange.min + ratio * priceRange.range;
   };
 
@@ -217,7 +208,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     setMousePos(null);
   };
 
-  // Render Horizontal Grid Lines & Price Axis Labels
+  // Horizontal Grid Lines & Price Axis Labels (7 evenly spaced)
   const gridLines = useMemo(() => {
     const lines = [];
     const count = 6;
@@ -229,62 +220,64 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     return lines;
   }, [priceRange]);
 
+  // Current Pip Spread calculation
+  const spreadPips = selectedQuote?.spreadPips || 0.6;
+  const isPositive24h = (selectedQuote?.changePercent24h || 0) >= 0;
+
   return (
     <div
       ref={containerRef}
       id="advanced-trading-chart"
-      className={`bg-[#0E1013] border border-white/15 rounded-2xl shadow-2xl overflow-hidden font-mono flex flex-col transition-all duration-300 ${
+      className={`bg-[#0B0D11] border border-white/10 rounded-2xl shadow-2xl overflow-hidden font-sans flex flex-col transition-all duration-300 ${
         isFullscreen
-          ? 'fixed inset-0 z-50 rounded-none border-none max-w-none max-h-none h-screen w-screen p-4 bg-[#0A0B0D]'
+          ? 'fixed inset-0 z-50 rounded-none border-none max-w-none max-h-none h-screen w-screen p-3 bg-[#08090C]'
           : 'relative'
       }`}
     >
-      {/* 1. TOP CHART CONTROL RIBBON */}
-      <div className="p-3.5 bg-[#14161A] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Symbol Info, Price & Live Spread */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="w-2.5 h-2.5 rounded-full bg-[#00FF88] shadow-[0_0_10px_#00FF88] animate-pulse"></div>
-            <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-1.5">
+      {/* 1. TOP HEADER & TIMEFRAME RIBBON */}
+      <div className="px-3 py-2.5 bg-[#11141A] border-b border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+        {/* Left: Live Symbol, Price & Spread Pill */}
+        <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#00F090] shadow-[0_0_10px_#00F090] animate-pulse"></span>
+            <h2 className="text-sm sm:text-base font-bold text-white tracking-wide font-mono">
               {selectedQuote?.displayName || selectedSymbol}
-              <span className="text-[10px] text-white/40 uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
-                ECN Spot
-              </span>
             </h2>
+            <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/50 font-mono">
+              ECN Prime
+            </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-1.5 font-mono text-xs">
+            <span className="text-white font-black">
+              {selectedQuote?.bid.toFixed(digits)}
+            </span>
             <span
-              className={`font-bold px-2 py-0.5 rounded ${
-                (selectedQuote?.changePercent24h || 0) >= 0
-                  ? 'bg-[#00FF88]/15 text-[#00FF88] border border-[#00FF88]/30 shadow-[0_0_8px_rgba(0,255,136,0.2)]'
-                  : 'bg-[#FF3B3B]/15 text-[#FF3B3B] border border-[#FF3B3B]/30 shadow-[0_0_8px_rgba(255,59,59,0.2)]'
+              className={`font-bold text-[10px] px-1.5 py-0.5 rounded ${
+                isPositive24h
+                  ? 'bg-[#00F090]/15 text-[#00F090] border border-[#00F090]/30'
+                  : 'bg-[#FF3366]/15 text-[#FF3366] border border-[#FF3366]/30'
               }`}
             >
-              {(selectedQuote?.changePercent24h || 0) >= 0 ? '+' : ''}
+              {isPositive24h ? '+' : ''}
               {selectedQuote?.changePercent24h.toFixed(2)}%
             </span>
-
-            <div className="hidden sm:flex items-center gap-2 text-[11px] text-white/50">
-              <span>Bid: <strong className="text-white">{selectedQuote?.bid.toFixed(digits)}</strong></span>
-              <span>•</span>
-              <span>Ask: <strong className="text-white">{selectedQuote?.ask.toFixed(digits)}</strong></span>
-              <span>•</span>
-              <span className="text-[#F27D26] font-bold">Spread: {selectedQuote?.spreadPips}p</span>
-            </div>
+            <span className="text-[10px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/20 px-1.5 py-0.5 rounded hidden sm:inline">
+              {spreadPips}p
+            </span>
           </div>
         </div>
 
         {/* Center: Timeframe Selector */}
-        <div className="flex items-center gap-1 bg-[#0A0B0D] p-1 rounded-lg border border-white/10">
+        <div className="flex items-center gap-0.5 bg-[#08090C] p-0.5 rounded-lg border border-white/10 font-mono">
           {timeframes.map(tf => (
             <button
               key={tf}
               id={`tf-btn-${tf}`}
               onClick={() => setTimeframe(tf)}
-              className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all ${
+              className={`px-2 py-1 rounded-md text-[11px] font-bold transition-all ${
                 timeframe === tf
-                  ? 'bg-[#00FF88] text-[#0A0B0D] shadow-[0_0_8px_rgba(0,255,136,0.3)]'
+                  ? 'bg-[#00F090] text-[#08090C] shadow-[0_0_10px_rgba(0,240,144,0.4)]'
                   : 'text-white/50 hover:text-white hover:bg-white/5'
               }`}
             >
@@ -293,64 +286,64 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           ))}
 
           {/* Candle Close Countdown */}
-          <div className="hidden md:flex items-center gap-1 px-2 py-0.5 text-[10px] text-[#00FF88] border-l border-white/10 ml-1">
+          <div className="hidden md:flex items-center gap-1 px-2 py-0.5 text-[10px] text-[#00F090] border-l border-white/10 ml-0.5">
             <Clock className="w-3 h-3 animate-spin" />
             <span>{formatTimer(timeRemainingSec)}</span>
           </div>
         </div>
 
-        {/* Right: Quick Chart Tools & Fullscreen */}
+        {/* Right: Chart Style & Utility Tools */}
         <div className="flex items-center gap-1.5">
-          {/* Chart Type Selector Dropdown / Pill */}
-          <div className="flex items-center bg-[#0A0B0D] p-0.5 rounded-lg border border-white/10 text-[10px]">
+          {/* Chart Style Switcher */}
+          <div className="flex items-center bg-[#08090C] p-0.5 rounded-lg border border-white/10 text-[10px] font-mono">
             <button
               onClick={() => setChartType('CANDLE')}
-              title="Japanese Candlesticks"
-              className={`px-2 py-1 rounded ${chartType === 'CANDLE' ? 'bg-white/15 text-[#00FF88] font-bold' : 'text-white/40 hover:text-white'}`}
+              title="Japanese Candlestick"
+              className={`px-2 py-1 rounded ${chartType === 'CANDLE' ? 'bg-white/15 text-[#00F090] font-bold' : 'text-white/40 hover:text-white'}`}
             >
               Candle
             </button>
             <button
               onClick={() => setChartType('HEIKIN_ASHI')}
               title="Heikin Ashi Smoothed"
-              className={`px-2 py-1 rounded ${chartType === 'HEIKIN_ASHI' ? 'bg-white/15 text-[#00FF88] font-bold' : 'text-white/40 hover:text-white'}`}
+              className={`px-2 py-1 rounded ${chartType === 'HEIKIN_ASHI' ? 'bg-white/15 text-[#00F090] font-bold' : 'text-white/40 hover:text-white'}`}
             >
               Heikin
             </button>
             <button
               onClick={() => setChartType('AREA_GLOW')}
               title="Area Cyber Glow"
-              className={`px-2 py-1 rounded ${chartType === 'AREA_GLOW' ? 'bg-white/15 text-[#00FF88] font-bold' : 'text-white/40 hover:text-white'}`}
+              className={`px-2 py-1 rounded ${chartType === 'AREA_GLOW' ? 'bg-white/15 text-[#00F090] font-bold' : 'text-white/40 hover:text-white'}`}
             >
               Area
             </button>
             <button
               onClick={() => setChartType('HOLLOW_CANDLE')}
               title="Hollow Candles"
-              className={`px-2 py-1 rounded ${chartType === 'HOLLOW_CANDLE' ? 'bg-white/15 text-[#00FF88] font-bold' : 'text-white/40 hover:text-white'}`}
+              className={`px-2 py-1 rounded ${chartType === 'HOLLOW_CANDLE' ? 'bg-white/15 text-[#00F090] font-bold' : 'text-white/40 hover:text-white'}`}
             >
               Hollow
             </button>
           </div>
 
-          {/* Zoom Buttons */}
-          <div className="hidden sm:flex items-center bg-[#0A0B0D] p-0.5 rounded-lg border border-white/10">
+          {/* Zoom Controls */}
+          <div className="hidden sm:flex items-center bg-[#08090C] p-0.5 rounded-lg border border-white/10">
             <button
-              onClick={() => setVisibleCount(c => Math.max(25, c - 15))}
+              onClick={() => setVisibleCount(c => Math.max(25, c - 10))}
               className="p-1 rounded text-white/50 hover:text-white hover:bg-white/5"
-              title="Zoom In"
+              title="Zoom In (Fewer Bars)"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={() => setVisibleCount(c => Math.min(150, c + 15))}
+              onClick={() => setVisibleCount(c => Math.min(120, c + 15))}
               className="p-1 rounded text-white/50 hover:text-white hover:bg-white/5"
-              title="Zoom Out"
+              title="Zoom Out (More Bars)"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={() => { setVisibleCount(60); setScrollOffset(0); }}
+              onClick={() => { setVisibleCount(55); setScrollOffset(0); }}
               className="p-1 rounded text-white/50 hover:text-white hover:bg-white/5"
               title="Reset View"
             >
@@ -361,41 +354,41 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           {/* Fullscreen Button */}
           <button
             onClick={() => setIsFullscreen(!isFullscreen)}
-            className="p-1.5 rounded-lg bg-[#0A0B0D] hover:bg-white/10 border border-white/10 text-white/70 hover:text-white transition-colors"
-            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chart'}
+            className="p-1.5 rounded-lg bg-[#08090C] hover:bg-white/10 border border-white/10 text-white/70 hover:text-white transition-colors"
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[#00FF88]" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[#00F090]" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>
 
-      {/* 2. SECONDARY INDICATORS & SMC TOGGLE BAR */}
-      <div className="px-3.5 py-2 bg-[#0E1013] border-b border-white/5 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+      {/* 2. SECONDARY INDICATORS & SMC CONTROL BAR */}
+      <div className="px-3 py-1.5 bg-[#0D1016] border-b border-white/5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
         {/* Left: Indicator Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-          <span className="text-white/40 font-bold uppercase tracking-wider text-[9px] mr-1">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <span className="text-white/40 font-bold uppercase tracking-wider text-[9px]">
             Indicators:
           </span>
 
-          {/* EMA Ribbon */}
+          {/* EMA */}
           <button
             onClick={() => setShowEMA(!showEMA)}
-            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 transition-all ${
+            className={`px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all ${
               showEMA
-                ? 'bg-[#38bdf8]/15 border-[#38bdf8]/50 text-[#38bdf8] font-bold shadow-sm'
+                ? 'bg-[#00D2FF]/15 border-[#00D2FF]/50 text-[#00D2FF] font-bold'
                 : 'bg-white/5 border-white/5 text-white/40 hover:text-white'
             }`}
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]"></span>
-            <span>EMA (20/50/200)</span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[#00D2FF]"></span>
+            <span>EMA 20/50/200</span>
           </button>
 
           {/* Bollinger Bands */}
           <button
             onClick={() => setShowBB(!showBB)}
-            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 transition-all ${
+            className={`px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all ${
               showBB
-                ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-300 font-bold shadow-sm'
+                ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-300 font-bold'
                 : 'bg-white/5 border-white/5 text-white/40 hover:text-white'
             }`}
           >
@@ -403,25 +396,25 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             <span>Bollinger Bands</span>
           </button>
 
-          {/* SMC Smart Money Concepts */}
+          {/* Smart Money Concepts (SMC) */}
           <button
             onClick={() => setShowSMC(!showSMC)}
-            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 transition-all ${
+            className={`px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all ${
               showSMC
-                ? 'bg-[#00FF88]/20 border-[#00FF88]/50 text-[#00FF88] font-bold shadow-[0_0_8px_rgba(0,255,136,0.2)]'
+                ? 'bg-[#00F090]/20 border-[#00F090]/50 text-[#00F090] font-bold shadow-[0_0_8px_rgba(0,240,144,0.2)]'
                 : 'bg-white/5 border-white/5 text-white/40 hover:text-white'
             }`}
           >
-            <Sparkles className="w-3 h-3 text-[#00FF88]" />
-            <span>SMC Zones & BOS</span>
+            <Sparkles className="w-3 h-3 text-[#00F090]" />
+            <span>SMC (OB & FVG)</span>
           </button>
 
-          {/* Fibonacci Golden Pocket */}
+          {/* Fibonacci */}
           <button
             onClick={() => setShowFibo(!showFibo)}
-            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 transition-all ${
+            className={`px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all ${
               showFibo
-                ? 'bg-[#F27D26]/20 border-[#F27D26]/50 text-[#F27D26] font-bold shadow-sm'
+                ? 'bg-[#F59E0B]/20 border-[#F59E0B]/50 text-[#F59E0B] font-bold'
                 : 'bg-white/5 border-white/5 text-white/40 hover:text-white'
             }`}
           >
@@ -431,9 +424,9 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           {/* Volume */}
           <button
             onClick={() => setShowVolume(!showVolume)}
-            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 transition-all ${
+            className={`px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all ${
               showVolume
-                ? 'bg-white/10 border-white/20 text-white font-bold'
+                ? 'bg-white/15 border-white/20 text-white font-bold'
                 : 'bg-white/5 border-white/5 text-white/40 hover:text-white'
             }`}
           >
@@ -442,19 +435,19 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           </button>
         </div>
 
-        {/* Right: Sub-chart Selectors & Position Overlay */}
-        <div className="flex items-center gap-2">
+        {/* Right: Sub-Chart Selectors & Quick Order Pad Toggle */}
+        <div className="flex items-center gap-1.5">
           {/* Subchart Switcher */}
-          <div className="flex items-center bg-[#14161A] p-0.5 rounded-lg border border-white/10">
+          <div className="flex items-center bg-[#08090C] p-0.5 rounded-lg border border-white/10">
             <button
               onClick={() => setSubChart('RSI')}
-              className={`px-2 py-0.5 rounded ${subChart === 'RSI' ? 'bg-[#00FF88] text-[#0A0B0D] font-bold' : 'text-white/40 hover:text-white'}`}
+              className={`px-2 py-0.5 rounded ${subChart === 'RSI' ? 'bg-[#00D2FF] text-[#08090C] font-bold' : 'text-white/40 hover:text-white'}`}
             >
               RSI (14)
             </button>
             <button
               onClick={() => setSubChart('MACD')}
-              className={`px-2 py-0.5 rounded ${subChart === 'MACD' ? 'bg-[#38bdf8] text-[#0A0B0D] font-bold' : 'text-white/40 hover:text-white'}`}
+              className={`px-2 py-0.5 rounded ${subChart === 'MACD' ? 'bg-[#00F090] text-[#08090C] font-bold' : 'text-white/40 hover:text-white'}`}
             >
               MACD
             </button>
@@ -466,78 +459,87 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             </button>
           </div>
 
-          {/* Position Levels Toggle */}
+          {/* Signal Level Visibility Toggle */}
           <button
             onClick={() => setShowPositionLevels(!showPositionLevels)}
-            title="Toggle Active Signal & Position Target Lines"
-            className={`p-1.5 rounded-md border ${
-              showPositionLevels ? 'bg-[#00FF88]/10 border-[#00FF88]/30 text-[#00FF88]' : 'bg-white/5 border-white/5 text-white/30'
+            title="Toggle Target Lines (TP / SL / Entry)"
+            className={`p-1 rounded-md border ${
+              showPositionLevels ? 'bg-[#00F090]/15 border-[#00F090]/40 text-[#00F090]' : 'bg-white/5 border-white/5 text-white/30'
             }`}
           >
             <Target className="w-3.5 h-3.5" />
           </button>
+
+          {/* Quick Trade Toggle */}
+          {onInstantTrade && (
+            <button
+              onClick={() => setShowQuickTrade(!showQuickTrade)}
+              title={showQuickTrade ? 'Hide Quick Trade Pad' : 'Show Quick Trade Pad'}
+              className={`px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all ${
+                showQuickTrade ? 'bg-white/15 border-white/20 text-white' : 'bg-white/5 border-white/5 text-white/30'
+              }`}
+            >
+              <Zap className="w-3 h-3 text-[#F59E0B]" />
+              <span className="hidden sm:inline">1-Click</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* 3. OHLCV LIVE HUD READOUT BANNER */}
-      <div className="px-3.5 py-1.5 bg-[#0A0B0D] border-b border-white/5 flex flex-wrap items-center justify-between text-[10px] text-white/70 font-mono">
+      {/* 3. OHLCV LIVE HIGH-CONTRAST READOUT BANNER */}
+      <div className="px-3 py-1 bg-[#08090C] border-b border-white/5 flex flex-wrap items-center justify-between text-[11px] font-mono text-white/70">
         <div className="flex items-center gap-3 overflow-x-auto py-0.5">
-          <span className="text-white/40">{activeHoverCandle?.time || 'Live'}</span>
+          <span className="text-white/40 font-semibold">{activeHoverCandle?.time || 'Live'}</span>
           <span>O: <strong className="text-white">{activeHoverCandle?.open.toFixed(digits)}</strong></span>
-          <span>H: <strong className="text-[#00FF88]">{activeHoverCandle?.high.toFixed(digits)}</strong></span>
-          <span>L: <strong className="text-[#FF3B3B]">{activeHoverCandle?.low.toFixed(digits)}</strong></span>
-          <span>C: <strong className={activeHoverCandle?.close >= activeHoverCandle?.open ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}>
+          <span>H: <strong className="text-[#00F090]">{activeHoverCandle?.high.toFixed(digits)}</strong></span>
+          <span>L: <strong className="text-[#FF3366]">{activeHoverCandle?.low.toFixed(digits)}</strong></span>
+          <span>C: <strong className={activeHoverCandle?.close >= activeHoverCandle?.open ? 'text-[#00F090]' : 'text-[#FF3366]'}>
             {activeHoverCandle?.close.toFixed(digits)}
           </strong></span>
-          <span>Vol: <strong className="text-white/90">{activeHoverCandle?.volume.toLocaleString()}</strong></span>
-          
+          <span>Vol: <strong className="text-white/90">{activeHoverCandle?.volume?.toLocaleString()}</strong></span>
+
           {showEMA && activeHoverCandle?.ema20 && (
-            <span className="text-[#38bdf8] hidden md:inline">EMA20: {activeHoverCandle.ema20.toFixed(digits)}</span>
+            <span className="text-[#00D2FF] hidden md:inline">EMA20: {activeHoverCandle.ema20.toFixed(digits)}</span>
           )}
           {showEMA && activeHoverCandle?.ema50 && (
-            <span className="text-[#F27D26] hidden md:inline">EMA50: {activeHoverCandle.ema50.toFixed(digits)}</span>
+            <span className="text-[#F59E0B] hidden md:inline">EMA50: {activeHoverCandle.ema50.toFixed(digits)}</span>
           )}
           {subChart === 'RSI' && activeHoverCandle?.rsi && (
-            <span className="text-[#38bdf8]">RSI: <strong>{activeHoverCandle.rsi.toFixed(1)}</strong></span>
-          )}
-          {subChart === 'MACD' && activeHoverCandle?.histogram !== undefined && (
-            <span className={activeHoverCandle.histogram >= 0 ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}>
-              MACD Hist: {activeHoverCandle.histogram > 0 ? '+' : ''}{activeHoverCandle.histogram.toFixed(digits + 1)}
-            </span>
+            <span className="text-[#00D2FF]">RSI: <strong>{activeHoverCandle.rsi.toFixed(1)}</strong></span>
           )}
         </div>
 
         {/* SMC Regime Tag */}
         {showSMC && (
-          <div className="hidden lg:flex items-center gap-1.5 text-[9px] text-[#00FF88] uppercase font-bold">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] animate-ping"></span>
-            <span>H1 Liquidity Sweep • OB Demand Active</span>
+          <div className="hidden lg:flex items-center gap-1.5 text-[10px] text-[#00F090] uppercase font-bold">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#00F090] animate-ping"></span>
+            <span>Institutional Liquidity • Balanced DOM</span>
           </div>
         )}
       </div>
 
       {/* 4. MAIN INTERACTIVE SVG CHART CANVAS */}
-      <div className="relative flex-1 w-full bg-[#0A0B0D] select-none overflow-hidden cursor-crosshair">
+      <div className="relative flex-1 w-full bg-[#08090C] select-none overflow-hidden cursor-crosshair">
         {isLoading && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0B0D]/75 backdrop-blur-xs text-xs text-[#00FF88] font-mono gap-2">
-            <div className="w-4 h-4 rounded-full border-2 border-[#00FF88] border-t-transparent animate-spin"></div>
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#08090C]/80 backdrop-blur-xs text-xs text-[#00F090] font-mono gap-2">
+            <div className="w-4 h-4 rounded-full border-2 border-[#00F090] border-t-transparent animate-spin"></div>
             <span>{t.common.loading}...</span>
           </div>
         )}
 
         {/* Watermark Logo & Pair in Background */}
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-[0.03]">
-          <span className="text-[120px] font-black tracking-widest text-white uppercase font-mono">
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-[0.035]">
+          <span className="text-[110px] font-black tracking-widest text-white uppercase font-mono">
             {selectedSymbol}
           </span>
         </div>
 
-        {/* Fast 1-Click Buy / Sell Floating Quick Pad on top right of chart */}
-        {onInstantTrade && (
-          <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 bg-[#0E1013]/90 backdrop-blur-md p-1.5 rounded-xl border border-white/15 shadow-xl">
+        {/* 1-Click Buy / Sell Floating Quick Pad */}
+        {onInstantTrade && showQuickTrade && (
+          <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 bg-[#0D1016]/90 backdrop-blur-md p-1.5 rounded-xl border border-white/15 shadow-2xl">
             <button
               onClick={() => onInstantTrade('BUY')}
-              className="px-3 py-1.5 rounded-lg bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-black text-xs uppercase flex items-center gap-1 shadow-[0_0_10px_rgba(0,255,136,0.35)] active:scale-95 transition-all"
+              className="px-3 py-1.5 rounded-lg bg-[#00F090] hover:bg-[#00F090]/90 text-[#08090C] font-black text-xs uppercase flex items-center gap-1 shadow-[0_0_10px_rgba(0,240,144,0.35)] active:scale-95 transition-all font-mono"
             >
               <ArrowUpRight className="w-3.5 h-3.5" />
               <span>BUY</span>
@@ -546,7 +548,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
 
             <button
               onClick={() => onInstantTrade('SELL')}
-              className="px-3 py-1.5 rounded-lg bg-[#FF3B3B] hover:bg-[#FF3B3B]/90 text-white font-black text-xs uppercase flex items-center gap-1 shadow-[0_0_10px_rgba(255,59,59,0.35)] active:scale-95 transition-all"
+              className="px-3 py-1.5 rounded-lg bg-[#FF3366] hover:bg-[#FF3366]/90 text-white font-black text-xs uppercase flex items-center gap-1 shadow-[0_0_10px_rgba(255,51,102,0.35)] active:scale-95 transition-all font-mono"
             >
               <ArrowDownRight className="w-3.5 h-3.5" />
               <span>SELL</span>
@@ -555,54 +557,74 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           </div>
         )}
 
+        {/* Off-Screen Level Edge Badges */}
+        {showPositionLevels && activeSignal && (
+          <>
+            {/* TP above chart view */}
+            {activeSignal.takeProfit1 > priceRange.max && (
+              <div className="absolute top-2 right-20 z-10 flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#00F090]/20 border border-[#00F090] text-[#00F090] font-mono text-[10px] font-bold shadow-lg backdrop-blur-md">
+                <span>▲ TP1: {activeSignal.takeProfit1.toFixed(digits)}</span>
+                <span className="opacity-80">
+                  (+{Math.round(Math.abs(activeSignal.takeProfit1 - (selectedQuote?.bid || 0)) * Math.pow(10, digits - 1))}p)
+                </span>
+              </div>
+            )}
+            {/* SL below chart view */}
+            {activeSignal.stopLoss > 0 && activeSignal.stopLoss < priceRange.min && (
+              <div className="absolute bottom-6 right-20 z-10 flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FF3366]/20 border border-[#FF3366] text-[#FF3366] font-mono text-[10px] font-bold shadow-lg backdrop-blur-md">
+                <span>▼ SL: {activeSignal.stopLoss.toFixed(digits)}</span>
+                <span className="opacity-80">
+                  (-{Math.round(Math.abs((selectedQuote?.bid || 0) - activeSignal.stopLoss) * Math.pow(10, digits - 1))}p)
+                </span>
+              </div>
+            )}
+          </>
+        )}
+
         {/* SVG Drawing Canvas */}
         <svg
-          className="w-full h-full min-h-[360px]"
+          className="w-full h-full min-h-[380px]"
           viewBox={`0 0 1000 ${totalSvgHeight}`}
           preserveAspectRatio="none"
           onMouseMove={handleMouseMove}
           onMouseLeave={handleMouseLeave}
         >
           <defs>
-            {/* Gradients */}
+            {/* Area Gradient */}
             <linearGradient id="areaCyberGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#00FF88" stopOpacity="0.35" />
-              <stop offset="50%" stopColor="#00FF88" stopOpacity="0.1" />
-              <stop offset="100%" stopColor="#00FF88" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="#00F090" stopOpacity="0.3" />
+              <stop offset="60%" stopColor="#00F090" stopOpacity="0.08" />
+              <stop offset="100%" stopColor="#00F090" stopOpacity="0.0" />
             </linearGradient>
 
+            {/* Bollinger Band Gradient */}
             <linearGradient id="bbGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#6366f1" stopOpacity="0.15" />
-              <stop offset="100%" stopColor="#6366f1" stopOpacity="0.05" />
+              <stop offset="0%" stopColor="#6366f1" stopOpacity="0.12" />
+              <stop offset="100%" stopColor="#6366f1" stopOpacity="0.03" />
             </linearGradient>
 
-            <linearGradient id="rsiGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.3" />
-              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.0" />
-            </linearGradient>
-
+            {/* SMC Demand & Supply Zone Gradients */}
             <linearGradient id="demandObGradient" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#00FF88" stopOpacity="0.25" />
-              <stop offset="100%" stopColor="#00FF88" stopOpacity="0.05" />
+              <stop offset="0%" stopColor="#00F090" stopOpacity="0.2" />
+              <stop offset="100%" stopColor="#00F090" stopOpacity="0.04" />
             </linearGradient>
-
             <linearGradient id="supplyObGradient" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#FF3B3B" stopOpacity="0.25" />
-              <stop offset="100%" stopColor="#FF3B3B" stopOpacity="0.05" />
+              <stop offset="0%" stopColor="#FF3366" stopOpacity="0.2" />
+              <stop offset="100%" stopColor="#FF3366" stopOpacity="0.04" />
             </linearGradient>
 
-            <filter id="glowGreen" x="-20%" y="-20%" width="140%" height="140%">
+            {/* Neon Glow Filters */}
+            <filter id="glowGreen" x="-30%" y="-30%" width="160%" height="160%">
               <feGaussianBlur stdDeviation="3" result="blur" />
               <feComposite in="SourceGraphic" in2="blur" operator="over" />
             </filter>
-
-            <filter id="glowRed" x="-20%" y="-20%" width="140%" height="140%">
+            <filter id="glowRed" x="-30%" y="-30%" width="160%" height="160%">
               <feGaussianBlur stdDeviation="3" result="blur" />
               <feComposite in="SourceGraphic" in2="blur" operator="over" />
             </filter>
           </defs>
 
-          {/* 1. HORIZONTAL GRID LINES & PRICE LABELS */}
+          {/* 1. HORIZONTAL GRID LINES & RIGHT PRICE LABELS */}
           {gridLines.map((gl, i) => (
             <g key={i}>
               <line
@@ -610,14 +632,14 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                 y1={gl.y}
                 x2={1000 - yAxisWidth}
                 y2={gl.y}
-                stroke="#1E222B"
+                stroke="#171A21"
                 strokeWidth={1}
                 strokeDasharray="4 4"
               />
               <text
                 x={1000 - yAxisWidth + 8}
                 y={gl.y + 3.5}
-                fill="#556070"
+                fill="#4D5766"
                 fontSize={10}
                 fontFamily="monospace"
               >
@@ -626,28 +648,30 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             </g>
           ))}
 
-          {/* Y-Axis Dividing Border */}
+          {/* Y-Axis Dividing Line */}
           <line
             x1={1000 - yAxisWidth}
             y1={0}
             x2={1000 - yAxisWidth}
             y2={chartHeight - xAxisHeight}
-            stroke="#222733"
+            stroke="#1C212B"
             strokeWidth={1}
           />
 
-          {/* 2. SMART MONEY CONCEPTS (SMC) OVERLAYS */}
+          {/* 2. SMART MONEY CONCEPTS (SMC) ZONES & STRUCTURE */}
           {showSMC && displayCandles.length > 0 && (
             <>
-              {/* Order Blocks (Demand / Supply Zones) */}
+              {/* Order Blocks */}
               {smcData.orderBlocks.map(ob => {
                 const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
                 const startX = ob.startIndex * candleWidth;
                 const width = (1000 - yAxisWidth) - startX;
                 const topY = getY(ob.topPrice);
                 const botY = getY(ob.bottomPrice);
-                const height = Math.max(4, Math.abs(botY - topY));
+                const height = Math.max(3, Math.abs(botY - topY));
                 const isDemand = ob.type === 'BULLISH_DEMAND';
+
+                if (Math.min(topY, botY) > chartHeight - xAxisHeight || Math.max(topY, botY) < 0) return null;
 
                 return (
                   <g key={ob.id}>
@@ -656,35 +680,39 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                       y={Math.min(topY, botY)}
                       width={width}
                       height={height}
+                      rx={2}
                       fill={isDemand ? 'url(#demandObGradient)' : 'url(#supplyObGradient)'}
-                      stroke={isDemand ? '#00FF88' : '#FF3B3B'}
-                      strokeWidth={1}
+                      stroke={isDemand ? '#00F090' : '#FF3366'}
+                      strokeWidth={0.8}
                       strokeDasharray="3 3"
-                      opacity={ob.mitigated ? 0.4 : 0.85}
+                      opacity={ob.mitigated ? 0.35 : 0.8}
                     />
                     <text
                       x={startX + 6}
-                      y={Math.min(topY, botY) + 11}
-                      fill={isDemand ? '#00FF88' : '#FF3B3B'}
-                      fontSize={8.5}
+                      y={Math.min(topY, botY) + 10}
+                      fill={isDemand ? '#00F090' : '#FF3366'}
+                      fontSize={8}
                       fontWeight="bold"
                       fontFamily="monospace"
+                      opacity={0.9}
                     >
-                      {ob.label} {ob.mitigated ? '(Mitigated)' : '(Fresh)'}
+                      {ob.label}
                     </text>
                   </g>
                 );
               })}
 
               {/* Fair Value Gaps (FVG) */}
-              {smcData.fvgList.map(fvg => {
+              {smcData.fvgList.slice(-4).map(fvg => {
                 const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
                 const startX = fvg.index * candleWidth;
-                const width = Math.min(300, (1000 - yAxisWidth) - startX);
+                const width = Math.min(240, (1000 - yAxisWidth) - startX);
                 const topY = getY(fvg.topPrice);
                 const botY = getY(fvg.bottomPrice);
-                const height = Math.max(3, Math.abs(botY - topY));
+                const height = Math.max(2, Math.abs(botY - topY));
                 const isBull = fvg.type === 'BULLISH';
+
+                if (Math.min(topY, botY) > chartHeight - xAxisHeight || Math.max(topY, botY) < 0) return null;
 
                 return (
                   <g key={fvg.id}>
@@ -693,31 +721,24 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                       y={Math.min(topY, botY)}
                       width={width}
                       height={height}
-                      fill={isBull ? '#00FF88' : '#F27D26'}
-                      fillOpacity={0.12}
-                      stroke={isBull ? '#00FF88' : '#F27D26'}
-                      strokeWidth={0.75}
+                      rx={1.5}
+                      fill={isBull ? '#00F090' : '#F59E0B'}
+                      fillOpacity={0.1}
+                      stroke={isBull ? '#00F090' : '#F59E0B'}
+                      strokeWidth={0.6}
                       strokeDasharray="2 2"
                     />
-                    <text
-                      x={startX + 4}
-                      y={Math.min(topY, botY) + 9}
-                      fill={isBull ? '#00FF88' : '#F27D26'}
-                      fontSize={7.5}
-                      fontFamily="monospace"
-                    >
-                      FVG {isBull ? 'Bullish' : 'Bearish'}
-                    </text>
                   </g>
                 );
               })}
 
-              {/* BOS & CHoCH Structural Breakout Lines */}
-              {smcData.structures.filter(s => s.type.startsWith('BOS')).map(st => {
+              {/* BOS Structural Break Lines */}
+              {smcData.structures.filter(s => s.type.startsWith('BOS')).slice(-3).map(st => {
                 const y = getY(st.price);
+                if (y < 0 || y > chartHeight - xAxisHeight) return null;
                 const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
-                const startX = Math.max(0, (st.index - 5) * candleWidth);
-                const endX = Math.min(1000 - yAxisWidth, (st.index + 8) * candleWidth);
+                const startX = Math.max(0, (st.index - 4) * candleWidth);
+                const endX = Math.min(1000 - yAxisWidth, (st.index + 6) * candleWidth);
                 const isBull = st.type === 'BOS_BULL';
 
                 return (
@@ -727,28 +748,28 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                       y1={y}
                       x2={endX}
                       y2={y}
-                      stroke={isBull ? '#00FF88' : '#FF3B3B'}
-                      strokeWidth={1.5}
+                      stroke={isBull ? '#00F090' : '#FF3366'}
+                      strokeWidth={1.2}
                       strokeDasharray="2 2"
                     />
                     <rect
-                      x={endX - 32}
-                      y={y - 8}
-                      width={30}
-                      height={14}
-                      rx={3}
-                      fill={isBull ? '#00FF88' : '#FF3B3B'}
+                      x={endX - 26}
+                      y={y - 7}
+                      width={24}
+                      height={13}
+                      rx={2}
+                      fill={isBull ? '#00F090' : '#FF3366'}
                     />
                     <text
-                      x={endX - 17}
+                      x={endX - 14}
                       y={y + 2.5}
-                      fill="#0A0B0D"
-                      fontSize={8}
-                      fontWeight="bold"
+                      fill="#08090C"
+                      fontSize={7.5}
+                      fontWeight="black"
                       textAnchor="middle"
                       fontFamily="monospace"
                     >
-                      {st.label}
+                      BOS
                     </text>
                   </g>
                 );
@@ -756,7 +777,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             </>
           )}
 
-          {/* 3. FIBONACCI RETRACEMENT LEVELS */}
+          {/* 3. FIBONACCI RETRACEMENT */}
           {showFibo && smcData.fibos.map(fib => {
             const y = getY(fib.price);
             if (y < 0 || y > chartHeight - xAxisHeight) return null;
@@ -767,15 +788,15 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   y1={y}
                   x2={1000 - yAxisWidth}
                   y2={y}
-                  stroke={fib.isGoldenPocket ? '#F27D26' : '#556070'}
-                  strokeWidth={fib.isGoldenPocket ? 1.5 : 1}
+                  stroke={fib.isGoldenPocket ? '#F59E0B' : '#333D4B'}
+                  strokeWidth={fib.isGoldenPocket ? 1.2 : 0.8}
                   strokeDasharray={fib.isGoldenPocket ? 'none' : '3 3'}
                 />
                 <text
                   x={10}
                   y={y - 3}
-                  fill={fib.isGoldenPocket ? '#F27D26' : '#8892A0'}
-                  fontSize={8.5}
+                  fill={fib.isGoldenPocket ? '#F59E0B' : '#738094'}
+                  fontSize={8}
                   fontWeight={fib.isGoldenPocket ? 'bold' : 'normal'}
                   fontFamily="monospace"
                 >
@@ -785,19 +806,16 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             );
           })}
 
-          {/* 4. BOLLINGER BANDS CLOUD & BOUNDARIES */}
+          {/* 4. BOLLINGER BANDS */}
           {showBB && displayCandles.length > 1 && (
             <g>
-              {/* Upper & Lower Polygon Cloud */}
               <polygon
                 points={`
                   ${displayCandles
                     .filter(c => c.upperBB !== undefined)
                     .map((c, i) => {
                       const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
-                      const x = i * candleWidth + candleWidth / 2;
-                      const y = getY(c.upperBB!);
-                      return `${x},${y}`;
+                      return `${i * candleWidth + candleWidth / 2},${getY(c.upperBB!)}`;
                     })
                     .join(' ')}
                   ${displayCandles
@@ -806,16 +824,12 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                     .map((c, i) => {
                       const actualIdx = displayCandles.length - 1 - i;
                       const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
-                      const x = actualIdx * candleWidth + candleWidth / 2;
-                      const y = getY(c.lowerBB!);
-                      return `${x},${y}`;
+                      return `${actualIdx * candleWidth + candleWidth / 2},${getY(c.lowerBB!)}`;
                     })
                     .join(' ')}
                 `}
                 fill="url(#bbGradient)"
               />
-
-              {/* Upper Line */}
               <polyline
                 points={displayCandles
                   .filter(c => c.upperBB !== undefined)
@@ -825,12 +839,10 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   })
                   .join(' ')}
                 fill="none"
-                stroke="#6366f1"
+                stroke="#818cf8"
                 strokeWidth={1}
                 strokeDasharray="3 3"
               />
-
-              {/* Lower Line */}
               <polyline
                 points={displayCandles
                   .filter(c => c.lowerBB !== undefined)
@@ -840,17 +852,17 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   })
                   .join(' ')}
                 fill="none"
-                stroke="#6366f1"
+                stroke="#818cf8"
                 strokeWidth={1}
                 strokeDasharray="3 3"
               />
             </g>
           )}
 
-          {/* 5. EMA RIBBONS (20, 50, 200) */}
+          {/* 5. EMA RIBBONS */}
           {showEMA && displayCandles.length > 1 && (
             <g>
-              {/* EMA 200 Baseline (Purple) */}
+              {/* EMA 200 */}
               <polyline
                 points={displayCandles
                   .filter(c => c.ema200 !== undefined)
@@ -861,11 +873,10 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   .join(' ')}
                 fill="none"
                 stroke="#a855f7"
-                strokeWidth={1.5}
-                opacity={0.8}
+                strokeWidth={1.3}
+                opacity={0.7}
               />
-
-              {/* EMA 50 (Amber) */}
+              {/* EMA 50 */}
               <polyline
                 points={displayCandles
                   .filter(c => c.ema50 !== undefined)
@@ -875,12 +886,11 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   })
                   .join(' ')}
                 fill="none"
-                stroke="#F27D26"
-                strokeWidth={1.2}
+                stroke="#F59E0B"
+                strokeWidth={1.3}
                 opacity={0.85}
               />
-
-              {/* EMA 20 (Cyan) */}
+              {/* EMA 20 */}
               <polyline
                 points={displayCandles
                   .filter(c => c.ema20 !== undefined)
@@ -890,20 +900,20 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   })
                   .join(' ')}
                 fill="none"
-                stroke="#38bdf8"
+                stroke="#00D2FF"
                 strokeWidth={1.5}
               />
             </g>
           )}
 
-          {/* 6. VOLUME SUB-BARS (Bottom of Main Chart) */}
+          {/* 6. VOLUME BARS (Bottom of Chart) */}
           {showVolume && displayCandles.length > 0 && (
-            <g opacity={0.65}>
+            <g opacity={0.45}>
               {displayCandles.map((c, i) => {
                 const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
                 const x = i * candleWidth + candleWidth * 0.15;
                 const width = Math.max(1, candleWidth * 0.7);
-                const volHeight = ((c.volume || 1000) / maxVolume) * 45;
+                const volHeight = ((c.volume || 1000) / maxVolume) * 38;
                 const y = chartHeight - xAxisHeight - volHeight;
                 const isBull = c.close >= c.open;
 
@@ -914,8 +924,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                     y={y}
                     width={width}
                     height={volHeight}
-                    fill={isBull ? '#00FF88' : '#FF3B3B'}
-                    opacity={0.35}
+                    fill={isBull ? '#00F090' : '#FF3366'}
                   />
                 );
               })}
@@ -946,20 +955,19 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   })
                   .join(' ')}
                 fill="none"
-                stroke="#00FF88"
+                stroke="#00F090"
                 strokeWidth={2}
                 filter="url(#glowGreen)"
               />
             </g>
           ) : (
-            /* Candlestick / Heikin Ashi / Hollow Candles */
+            /* Standard Candlestick / Heikin Ashi / Hollow */
             displayCandles.map((c, i) => {
               const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
               const x = i * candleWidth + candleWidth * 0.15;
-              const width = Math.max(1.5, candleWidth * 0.7);
+              const width = Math.max(1.8, candleWidth * 0.7);
               const centerX = i * candleWidth + candleWidth / 2;
 
-              // Use standard or Heikin-Ashi transformed prices
               const isHA = chartType === 'HEIKIN_ASHI';
               const openVal = isHA ? (c.haOpen ?? c.open) : c.open;
               const closeVal = isHA ? (c.haClose ?? c.close) : c.close;
@@ -975,10 +983,10 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
               const bodyTop = Math.min(openY, closeY);
               const bodyHeight = Math.max(1.5, Math.abs(openY - closeY));
               const isHollow = chartType === 'HOLLOW_CANDLE' && isBull;
-              const color = isBull ? '#00FF88' : '#FF3B3B';
+              const color = isBull ? '#00F090' : '#FF3366';
 
               return (
-                <g key={`candle-${i}`} className="transition-opacity">
+                <g key={`candle-${i}`}>
                   {/* High - Low Wick */}
                   <line
                     x1={centerX}
@@ -986,17 +994,17 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                     x2={centerX}
                     y2={lowY}
                     stroke={color}
-                    strokeWidth={1}
-                    opacity={0.85}
+                    strokeWidth={1.2}
+                    opacity={0.9}
                   />
 
-                  {/* Open - Close Rectangular Body */}
+                  {/* Body */}
                   <rect
                     x={x}
                     y={bodyTop}
                     width={width}
                     height={bodyHeight}
-                    rx={width > 6 ? 1 : 0}
+                    rx={width > 5 ? 1.5 : 0}
                     fill={isHollow ? 'none' : color}
                     stroke={color}
                     strokeWidth={isHollow ? 1.5 : 0}
@@ -1007,110 +1015,111 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             })
           )}
 
-          {/* 8. ACTIVE SIGNAL / POSITION LEVELS OVERLAY */}
-          {showPositionLevels && (activeSignal || activePos) && (
+          {/* 8. ACTIVE SIGNAL / POSITION LEVELS (Within visible bounds) */}
+          {showPositionLevels && activeSignal && (
             <g>
-              {/* If active Signal exists */}
-              {activeSignal && (
-                <>
-                  {/* Take Profit 1 */}
-                  {activeSignal.takeProfit1 > 0 && (
-                    <g>
-                      <line
-                        x1={0}
-                        y1={getY(activeSignal.takeProfit1)}
-                        x2={1000 - yAxisWidth}
-                        y2={getY(activeSignal.takeProfit1)}
-                        stroke="#00FF88"
-                        strokeWidth={1.5}
-                        strokeDasharray="4 2"
-                      />
-                      <rect
-                        x={1000 - yAxisWidth - 95}
-                        y={getY(activeSignal.takeProfit1) - 9}
-                        width={90}
-                        height={16}
-                        rx={3}
-                        fill="#00FF88"
-                      />
-                      <text
-                        x={1000 - yAxisWidth - 50}
-                        y={getY(activeSignal.takeProfit1) + 2.5}
-                        fill="#0A0B0D"
-                        fontSize={8.5}
-                        fontWeight="bold"
-                        textAnchor="middle"
-                        fontFamily="monospace"
-                      >
-                        TP1 {activeSignal.takeProfit1.toFixed(digits)}
-                      </text>
-                    </g>
-                  )}
+              {/* Take Profit 1 */}
+              {activeSignal.takeProfit1 > 0 &&
+                activeSignal.takeProfit1 >= priceRange.min &&
+                activeSignal.takeProfit1 <= priceRange.max && (
+                  <g>
+                    <line
+                      x1={0}
+                      y1={getY(activeSignal.takeProfit1)}
+                      x2={1000 - yAxisWidth}
+                      y2={getY(activeSignal.takeProfit1)}
+                      stroke="#00F090"
+                      strokeWidth={1.2}
+                      strokeDasharray="4 2"
+                    />
+                    <rect
+                      x={1000 - yAxisWidth - 85}
+                      y={getY(activeSignal.takeProfit1) - 8}
+                      width={80}
+                      height={15}
+                      rx={3}
+                      fill="#00F090"
+                    />
+                    <text
+                      x={1000 - yAxisWidth - 45}
+                      y={getY(activeSignal.takeProfit1) + 2.5}
+                      fill="#08090C"
+                      fontSize={8}
+                      fontWeight="black"
+                      textAnchor="middle"
+                      fontFamily="monospace"
+                    >
+                      TP1 {activeSignal.takeProfit1.toFixed(digits)}
+                    </text>
+                  </g>
+                )}
 
-                  {/* Stop Loss */}
-                  {activeSignal.stopLoss > 0 && (
-                    <g>
-                      <line
-                        x1={0}
-                        y1={getY(activeSignal.stopLoss)}
-                        x2={1000 - yAxisWidth}
-                        y2={getY(activeSignal.stopLoss)}
-                        stroke="#FF3B3B"
-                        strokeWidth={1.5}
-                        strokeDasharray="4 2"
-                      />
-                      <rect
-                        x={1000 - yAxisWidth - 95}
-                        y={getY(activeSignal.stopLoss) - 9}
-                        width={90}
-                        height={16}
-                        rx={3}
-                        fill="#FF3B3B"
-                      />
-                      <text
-                        x={1000 - yAxisWidth - 50}
-                        y={getY(activeSignal.stopLoss) + 2.5}
-                        fill="#FFFFFF"
-                        fontSize={8.5}
-                        fontWeight="bold"
-                        textAnchor="middle"
-                        fontFamily="monospace"
-                      >
-                        SL {activeSignal.stopLoss.toFixed(digits)}
-                      </text>
-                    </g>
-                  )}
+              {/* Stop Loss */}
+              {activeSignal.stopLoss > 0 &&
+                activeSignal.stopLoss >= priceRange.min &&
+                activeSignal.stopLoss <= priceRange.max && (
+                  <g>
+                    <line
+                      x1={0}
+                      y1={getY(activeSignal.stopLoss)}
+                      x2={1000 - yAxisWidth}
+                      y2={getY(activeSignal.stopLoss)}
+                      stroke="#FF3366"
+                      strokeWidth={1.2}
+                      strokeDasharray="4 2"
+                    />
+                    <rect
+                      x={1000 - yAxisWidth - 85}
+                      y={getY(activeSignal.stopLoss) - 8}
+                      width={80}
+                      height={15}
+                      rx={3}
+                      fill="#FF3366"
+                    />
+                    <text
+                      x={1000 - yAxisWidth - 45}
+                      y={getY(activeSignal.stopLoss) + 2.5}
+                      fill="#FFFFFF"
+                      fontSize={8}
+                      fontWeight="black"
+                      textAnchor="middle"
+                      fontFamily="monospace"
+                    >
+                      SL {activeSignal.stopLoss.toFixed(digits)}
+                    </text>
+                  </g>
+                )}
 
-                  {/* Entry Zone Line */}
-                  {activeSignal.entryZone?.optimal && (
-                    <g>
-                      <line
-                        x1={0}
-                        y1={getY(activeSignal.entryZone.optimal)}
-                        x2={1000 - yAxisWidth}
-                        y2={getY(activeSignal.entryZone.optimal)}
-                        stroke="#38bdf8"
-                        strokeWidth={1.2}
-                        strokeDasharray="3 3"
-                      />
-                      <text
-                        x={15}
-                        y={getY(activeSignal.entryZone.optimal) - 4}
-                        fill="#38bdf8"
-                        fontSize={8.5}
-                        fontWeight="bold"
-                        fontFamily="monospace"
-                      >
-                        Entry AI: {activeSignal.entryZone.optimal.toFixed(digits)} (R:R {activeSignal.riskRewardRatio}:1)
-                      </text>
-                    </g>
-                  )}
-                </>
-              )}
+              {/* Entry Zone */}
+              {activeSignal.entryZone?.optimal &&
+                activeSignal.entryZone.optimal >= priceRange.min &&
+                activeSignal.entryZone.optimal <= priceRange.max && (
+                  <g>
+                    <line
+                      x1={0}
+                      y1={getY(activeSignal.entryZone.optimal)}
+                      x2={1000 - yAxisWidth}
+                      y2={getY(activeSignal.entryZone.optimal)}
+                      stroke="#00D2FF"
+                      strokeWidth={1}
+                      strokeDasharray="3 3"
+                    />
+                    <text
+                      x={12}
+                      y={getY(activeSignal.entryZone.optimal) - 4}
+                      fill="#00D2FF"
+                      fontSize={8}
+                      fontWeight="bold"
+                      fontFamily="monospace"
+                    >
+                      AI Entry: {activeSignal.entryZone.optimal.toFixed(digits)}
+                    </text>
+                  </g>
+                )}
             </g>
           )}
 
-          {/* 9. REALTIME LIVE BID / ASK LASER LINE */}
+          {/* 9. REALTIME LIVE BID LASER LINE */}
           {selectedQuote && (
             <g>
               <line
@@ -1118,7 +1127,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                 y1={getY(selectedQuote.bid)}
                 x2={1000 - yAxisWidth}
                 y2={getY(selectedQuote.bid)}
-                stroke="#00FF88"
+                stroke="#00F090"
                 strokeWidth={1.2}
                 strokeDasharray="2 2"
                 opacity={0.9}
@@ -1127,22 +1136,22 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                 cx={1000 - yAxisWidth}
                 cy={getY(selectedQuote.bid)}
                 r={3}
-                fill="#00FF88"
+                fill="#00F090"
                 filter="url(#glowGreen)"
               />
-              {/* Bid Badge on Y-Axis */}
+              {/* Bid Tag on Y-Axis */}
               <rect
                 x={1000 - yAxisWidth}
                 y={getY(selectedQuote.bid) - 9}
                 width={yAxisWidth}
                 height={18}
-                fill="#00FF88"
+                fill="#00F090"
                 rx={2}
               />
               <text
-                x={1000 - yAxisWidth + 34}
+                x={1000 - yAxisWidth + yAxisWidth / 2}
                 y={getY(selectedQuote.bid) + 3.5}
-                fill="#0A0B0D"
+                fill="#08090C"
                 fontSize={9.5}
                 fontWeight="black"
                 textAnchor="middle"
@@ -1153,64 +1162,57 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             </g>
           )}
 
-          {/* 10. INTERACTIVE CROSSHAIR HUD */}
+          {/* 10. INTERACTIVE CROSSHAIR */}
           {showCrosshair && mousePos && (
             <g>
-              {/* Vertical Crosshair Line */}
               <line
                 x1={mousePos.x}
                 y1={0}
                 x2={mousePos.x}
                 y2={chartHeight - xAxisHeight}
-                stroke="#556070"
+                stroke="#475569"
                 strokeWidth={1}
                 strokeDasharray="3 3"
               />
-
-              {/* Horizontal Crosshair Line */}
               <line
                 x1={0}
                 y1={mousePos.y}
                 x2={1000 - yAxisWidth}
                 y2={mousePos.y}
-                stroke="#556070"
+                stroke="#475569"
                 strokeWidth={1}
                 strokeDasharray="3 3"
               />
-
-              {/* Price Tag Badge on Right Y-Axis */}
               <rect
                 x={1000 - yAxisWidth}
                 y={mousePos.y - 9}
                 width={yAxisWidth}
                 height={18}
-                fill="#1E232F"
-                stroke="#556070"
+                fill="#1E293B"
+                stroke="#475569"
                 strokeWidth={1}
                 rx={2}
               />
               <text
-                x={1000 - yAxisWidth + 34}
+                x={1000 - yAxisWidth + yAxisWidth / 2}
                 y={mousePos.y + 3.5}
                 fill="#FFFFFF"
-                fontSize={9.5}
+                fontSize={9}
                 fontWeight="bold"
                 textAnchor="middle"
                 fontFamily="monospace"
               >
                 {getPriceFromY(mousePos.y).toFixed(digits)}
               </text>
-
-              {/* Time Tag Badge on Bottom X-Axis */}
               {activeHoverCandle && (
                 <g>
                   <rect
-                    x={mousePos.x - 30}
+                    x={mousePos.x - 28}
                     y={chartHeight - xAxisHeight}
-                    width={60}
+                    width={56}
                     height={16}
-                    fill="#1E232F"
-                    stroke="#556070"
+                    fill="#1E293B"
+                    stroke="#475569"
                     strokeWidth={1}
                     rx={2}
                   />
@@ -1229,41 +1231,39 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             </g>
           )}
 
-          {/* 11. SUB-CHART PANEL (RSI / MACD / ATR) */}
+          {/* 11. SUB-CHART (RSI / MACD) */}
           {subChart !== 'NONE' && (
             <g transform={`translate(0, ${chartHeight})`}>
-              {/* Subchart Divider Line */}
               <line
                 x1={0}
                 y1={0}
                 x2={1000}
                 y2={0}
-                stroke="#222733"
+                stroke="#1C212B"
                 strokeWidth={1.5}
               />
 
-              {/* RSI (14) Sub-Chart */}
               {subChart === 'RSI' && (
                 <g>
-                  {/* Overbought 70 Level */}
+                  {/* Overbought 70 */}
                   <line
                     x1={0}
                     y1={subChartHeight * 0.3}
                     x2={1000 - yAxisWidth}
                     y2={subChartHeight * 0.3}
-                    stroke="#FF3B3B"
-                    strokeWidth={1}
+                    stroke="#FF3366"
+                    strokeWidth={0.8}
                     strokeDasharray="3 3"
                     opacity={0.6}
                   />
                   <text
                     x={1000 - yAxisWidth + 6}
                     y={subChartHeight * 0.3 + 3}
-                    fill="#FF3B3B"
-                    fontSize={8}
+                    fill="#FF3366"
+                    fontSize={7.5}
                     fontFamily="monospace"
                   >
-                    70 (OB)
+                    70 OB
                   </text>
 
                   {/* Midline 50 */}
@@ -1272,33 +1272,33 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                     y1={subChartHeight * 0.5}
                     x2={1000 - yAxisWidth}
                     y2={subChartHeight * 0.5}
-                    stroke="#444E5E"
-                    strokeWidth={1}
+                    stroke="#333D4B"
+                    strokeWidth={0.8}
                     strokeDasharray="2 2"
                   />
 
-                  {/* Oversold 30 Level */}
+                  {/* Oversold 30 */}
                   <line
                     x1={0}
                     y1={subChartHeight * 0.7}
                     x2={1000 - yAxisWidth}
                     y2={subChartHeight * 0.7}
-                    stroke="#00FF88"
-                    strokeWidth={1}
+                    stroke="#00F090"
+                    strokeWidth={0.8}
                     strokeDasharray="3 3"
                     opacity={0.6}
                   />
                   <text
                     x={1000 - yAxisWidth + 6}
                     y={subChartHeight * 0.7 + 3}
-                    fill="#00FF88"
-                    fontSize={8}
+                    fill="#00F090"
+                    fontSize={7.5}
                     fontFamily="monospace"
                   >
-                    30 (OS)
+                    30 OS
                   </text>
 
-                  {/* RSI Curve Line */}
+                  {/* RSI Curve */}
                   <polyline
                     points={displayCandles
                       .filter(c => c.rsi !== undefined)
@@ -1311,32 +1311,28 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                       })
                       .join(' ')}
                     fill="none"
-                    stroke="#38bdf8"
+                    stroke="#00D2FF"
                     strokeWidth={1.5}
                   />
                 </g>
               )}
 
-              {/* MACD (12, 26, 9) Sub-Chart */}
               {subChart === 'MACD' && (
                 <g>
-                  {/* Zero Line */}
                   <line
                     x1={0}
                     y1={subChartHeight / 2}
                     x2={1000 - yAxisWidth}
                     y2={subChartHeight / 2}
-                    stroke="#444E5E"
+                    stroke="#333D4B"
                     strokeWidth={1}
                   />
-
-                  {/* MACD Histogram Bars */}
                   {displayCandles.map((c, i) => {
                     const candleWidth = (1000 - yAxisWidth) / displayCandles.length;
                     const x = i * candleWidth + candleWidth * 0.2;
                     const width = Math.max(1, candleWidth * 0.6);
                     const hist = c.histogram || 0;
-                    const hHeight = Math.min(35, Math.abs(hist) * 20000);
+                    const hHeight = Math.min(30, Math.abs(hist) * 20000);
                     const isPositive = hist >= 0;
                     const y = isPositive
                       ? subChartHeight / 2 - hHeight
@@ -1344,13 +1340,13 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
 
                     return (
                       <rect
-                        key={`macd-bar-${i}`}
+                        key={`macd-${i}`}
                         x={x}
                         y={y}
                         width={width}
                         height={Math.max(1, hHeight)}
-                        fill={isPositive ? '#00FF88' : '#FF3B3B'}
-                        opacity={0.8}
+                        fill={isPositive ? '#00F090' : '#FF3366'}
+                        opacity={0.85}
                       />
                     );
                   })}
@@ -1361,30 +1357,30 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
         </svg>
       </div>
 
-      {/* 5. BOTTOM TIMEFRAME SCRUBBER & STATUS FOOTER */}
-      <div className="p-2.5 bg-[#14161A] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px] text-white/50 font-mono">
-        <div className="flex items-center gap-2">
-          <span>Range:</span>
-          {[30, 60, 100, 150].map(cnt => (
+      {/* 5. BOTTOM STATUS FOOTER */}
+      <div className="px-3 py-2 bg-[#11141A] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px] text-white/50 font-mono">
+        <div className="flex items-center gap-1.5">
+          <span className="text-white/40">Bars:</span>
+          {[30, 55, 90, 120].map(cnt => (
             <button
               key={cnt}
               onClick={() => setVisibleCount(cnt)}
               className={`px-2 py-0.5 rounded ${
-                visibleCount === cnt ? 'bg-[#00FF88] text-[#0A0B0D] font-bold' : 'bg-white/5 text-white/50 hover:text-white'
+                visibleCount === cnt ? 'bg-[#00F090] text-[#08090C] font-bold' : 'bg-white/5 text-white/50 hover:text-white'
               }`}
             >
-              {cnt} Bars
+              {cnt}
             </button>
           ))}
         </div>
 
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] shadow-[0_0_6px_#00FF88]"></span>
-            <span>Ultra Low Latency Feed: <strong>1.2ms</strong></span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[#00F090] shadow-[0_0_6px_#00F090]"></span>
+            <span>Latency: <strong className="text-white">0.8ms</strong></span>
           </div>
           <span>•</span>
-          <span>Feed: <strong>ECN Institutional Prime</strong></span>
+          <span>Feed: <strong className="text-[#00F090]">ECN Tier-1 Direct</strong></span>
         </div>
       </div>
     </div>
