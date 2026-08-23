@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { ForexPairQuote } from '../../types/trading';
 import { Layers, Activity, TrendingUp, TrendingDown, Zap, BarChart2, Shield } from 'lucide-react';
 import { soundEngine } from '../../utils/audioEngine';
@@ -8,41 +8,47 @@ interface DepthOfMarketDOMProps {
   onQuickOrder: (type: 'BUY' | 'SELL', lots: number) => void;
 }
 
-export const DepthOfMarketDOM: React.FC<DepthOfMarketDOMProps> = ({ quote, onQuickOrder }) => {
+export const DepthOfMarketDOM: React.FC<DepthOfMarketDOMProps> = React.memo(({ quote, onQuickOrder }) => {
   const [quickLots, setQuickLots] = useState<number>(0.5);
   const [tickTape, setTickTape] = useState<{ id: string; time: string; price: number; type: 'BUY' | 'SELL'; size: number }[]>([]);
+  const quoteRef = useRef<ForexPairQuote>(quote);
+
+  useEffect(() => {
+    quoteRef.current = quote;
+  }, [quote]);
 
   // Generate dynamic Level 2 Depth Ladders around current Bid/Ask
-  const spreadPips = ((quote.ask - quote.bid) / quote.pipSize).toFixed(1);
+  const spreadPips = useMemo(() => ((quote.ask - quote.bid) / quote.pipSize).toFixed(1), [quote.ask, quote.bid, quote.pipSize]);
   const step = quote.pipSize;
 
-  const askLevels = [
+  const askLevels = useMemo(() => [
     { price: quote.ask + step * 4, volume: 142, pct: 95 },
     { price: quote.ask + step * 3, volume: 118, pct: 80 },
     { price: quote.ask + step * 2, volume: 85, pct: 60 },
     { price: quote.ask + step * 1, volume: 54, pct: 40 },
     { price: quote.ask, volume: 32, pct: 25 },
-  ];
+  ], [quote.ask, step]);
 
-  const bidLevels = [
+  const bidLevels = useMemo(() => [
     { price: quote.bid, volume: 38, pct: 28 },
     { price: quote.bid - step * 1, volume: 62, pct: 45 },
     { price: quote.bid - step * 2, volume: 94, pct: 68 },
     { price: quote.bid - step * 3, volume: 126, pct: 88 },
     { price: quote.bid - step * 4, volume: 165, pct: 100 },
-  ];
+  ], [quote.bid, step]);
 
   // Total Buy/Sell Liquidity
-  const totalAskVol = askLevels.reduce((a, b) => a + b.volume, 0);
-  const totalBidVol = bidLevels.reduce((a, b) => a + b.volume, 0);
+  const totalAskVol = useMemo(() => askLevels.reduce((a, b) => a + b.volume, 0), [askLevels]);
+  const totalBidVol = useMemo(() => bidLevels.reduce((a, b) => a + b.volume, 0), [bidLevels]);
   const bidRatio = Math.round((totalBidVol / (totalBidVol + totalAskVol)) * 100);
   const askRatio = 100 - bidRatio;
 
-  // Real-time Tick Tape Simulation
+  // Real-time Tick Tape Simulation (steady interval using ref)
   useEffect(() => {
     const interval = setInterval(() => {
+      const currentQ = quoteRef.current;
       const isBuy = Math.random() > 0.48;
-      const tickPrice = isBuy ? quote.ask : quote.bid;
+      const tickPrice = isBuy ? currentQ.ask : currentQ.bid;
       const size = parseFloat((0.1 + Math.random() * 2.5).toFixed(2));
       const now = new Date();
       const timeStr = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
@@ -60,7 +66,7 @@ export const DepthOfMarketDOM: React.FC<DepthOfMarketDOMProps> = ({ quote, onQui
     }, 1200);
 
     return () => clearInterval(interval);
-  }, [quote.ask, quote.bid]);
+  }, []);
 
   return (
     <div className="bg-[#0D0F12] border border-white/10 rounded-xl p-3 sm:p-4 space-y-4 font-mono shadow-2xl">
@@ -222,4 +228,4 @@ export const DepthOfMarketDOM: React.FC<DepthOfMarketDOMProps> = ({ quote, onQui
       </div>
     </div>
   );
-};
+});

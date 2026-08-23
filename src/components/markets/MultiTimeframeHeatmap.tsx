@@ -8,7 +8,7 @@ interface MultiTimeframeHeatmapProps {
   onSelectSymbol: (symbol: string) => void;
 }
 
-export const MultiTimeframeHeatmap: React.FC<MultiTimeframeHeatmapProps> = ({
+export const MultiTimeframeHeatmap: React.FC<MultiTimeframeHeatmapProps> = React.memo(({
   quotes,
   selectedSymbol,
   onSelectSymbol,
@@ -130,4 +130,4 @@ export const MultiTimeframeHeatmap: React.FC<MultiTimeframeHeatmapProps> = ({
       </table>
     </div>
   );
-};
+});

@@ -265,6 +265,14 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(true);
   const prevQuotesMapRef = useRef<Map<string, number>>(new Map());
+  const prevQuotesObjMapRef = useRef<Map<string, ForexPairQuote>>(new Map());
+  const isFetchingRef = useRef<boolean>(false);
+  const prevSignalsSigRef = useRef<string>('');
+  const prevStrengthsSigRef = useRef<string>('');
+  const prevSessionsSigRef = useRef<string>('');
+  const prevPositionsSigRef = useRef<string>('');
+  const prevAccountSigRef = useRef<string>('');
+  const prevNewsSigRef = useRef<string>('');
   const executingSymbolsRef = useRef<Set<string>>(new Set());
   const lastExecutedTimesRef = useRef<Map<string, number>>(new Map());
   const [recentAuditLogs, setRecentAuditLogs] = useState<
@@ -338,57 +346,121 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, []);
 
-  // Fetch Quotes, Currency Strength, Sessions & Market Data (Optimized Unified Fast-Feed)
+  // Fetch Quotes, Currency Strength, Sessions & Market Data (Optimized Unified Fast-Feed with Zero-Lag Diffing)
   const refreshMarketData = useCallback(async () => {
+    // Prevent overlapping network requests
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+
     try {
       // 1-Hop Unified Snapshot (Institutional low-latency aggregation)
       const unifiedRes = await safeFetchJson<any>('/api/market/unified-feed', null);
 
       if (unifiedRes && unifiedRes.quotes) {
-        // Enriched quotes with directional tick tracking
+        // 1. Referential Stability Quotes Mapping (avoids churning unchanged pair objects)
+        let quotesChanged = false;
         const enrichedQuotes: ForexPairQuote[] = unifiedRes.quotes.map((q: ForexPairQuote) => {
           const prevBid = prevQuotesMapRef.current.get(q.symbol);
+          const cachedQuote = prevQuotesObjMapRef.current.get(q.symbol);
           let tickDirection: 'up' | 'down' | 'neutral' = 'neutral';
           if (prevBid !== undefined) {
             if (q.bid > prevBid) tickDirection = 'up';
             else if (q.bid < prevBid) tickDirection = 'down';
           }
           prevQuotesMapRef.current.set(q.symbol, q.bid);
-          return {
+
+          if (
+            cachedQuote &&
+            cachedQuote.bid === q.bid &&
+            cachedQuote.ask === q.ask &&
+            cachedQuote.spreadPips === q.spreadPips &&
+            cachedQuote.change24h === q.change24h &&
+            cachedQuote.tickDirection === tickDirection
+          ) {
+            return cachedQuote;
+          }
+
+          quotesChanged = true;
+          const freshQuote: ForexPairQuote = {
             ...q,
             tickDirection,
           };
+          prevQuotesObjMapRef.current.set(q.symbol, freshQuote);
+          return freshQuote;
         });
-        setQuotes(enrichedQuotes);
 
+        if (quotesChanged || prevQuotesObjMapRef.current.size !== enrichedQuotes.length) {
+          setQuotes(enrichedQuotes);
+        }
+
+        // 2. Signals Diffing (Only update if IDs or confidence changed)
         if (unifiedRes.signals && Array.isArray(unifiedRes.signals)) {
-          setSignals(unifiedRes.signals);
-        }
-        if (unifiedRes.strengths && Array.isArray(unifiedRes.strengths)) {
-          setCurrencyStrengths(unifiedRes.strengths);
-        }
-        if (unifiedRes.sessions) {
-          setMarketSessions(unifiedRes.sessions);
-        }
-        if (unifiedRes.account) {
-          setAccount(prev => ({
-            ...prev,
-            ...unifiedRes.account,
-            openPositionsCount: unifiedRes.positions?.length || 0,
-          }));
-        }
-        if (unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
-          setPositions(unifiedRes.positions);
-        }
-        if (unifiedRes.news && Array.isArray(unifiedRes.news)) {
-          setEconomicNews(unifiedRes.news);
+          const sigSignature = unifiedRes.signals.map((s: any) => `${s.id}:${s.confidenceScore}:${s.status}`).join('|');
+          if (sigSignature !== prevSignalsSigRef.current) {
+            prevSignalsSigRef.current = sigSignature;
+            setSignals(unifiedRes.signals);
+          }
         }
 
-        setSystemHealth(prev => ({
-          ...prev,
-          marketDataStatus: 'CONNECTED',
-          lastHeartbeat: Date.now(),
-        }));
+        // 3. Currency Strengths Diffing
+        if (unifiedRes.strengths && Array.isArray(unifiedRes.strengths)) {
+          const strSignature = unifiedRes.strengths.map((st: any) => `${st.currency}:${st.score}`).join('|');
+          if (strSignature !== prevStrengthsSigRef.current) {
+            prevStrengthsSigRef.current = strSignature;
+            setCurrencyStrengths(unifiedRes.strengths);
+          }
+        }
+
+        // 4. Market Sessions Diffing
+        if (unifiedRes.sessions) {
+          const sessSignature = `${unifiedRes.sessions.activeSessionName}:${unifiedRes.sessions.isMarketOpen}:${unifiedRes.sessions.totalMarketVolatilityScore}:${unifiedRes.sessions.isLondonNewYorkOverlap}`;
+          if (sessSignature !== prevSessionsSigRef.current) {
+            prevSessionsSigRef.current = sessSignature;
+            setMarketSessions(unifiedRes.sessions);
+          }
+        }
+
+        // 5. Account Diffing
+        if (unifiedRes.account) {
+          const accSignature = `${unifiedRes.account.balance}:${unifiedRes.account.equity}:${unifiedRes.account.marginFree}:${unifiedRes.account.dailyPnl}`;
+          if (accSignature !== prevAccountSigRef.current) {
+            prevAccountSigRef.current = accSignature;
+            setAccount(prev => ({
+              ...prev,
+              ...unifiedRes.account,
+              openPositionsCount: unifiedRes.positions?.length || 0,
+            }));
+          }
+        }
+
+        // 6. Positions Diffing
+        if (unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
+          const posSignature = unifiedRes.positions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
+          if (posSignature !== prevPositionsSigRef.current) {
+            prevPositionsSigRef.current = posSignature;
+            setPositions(unifiedRes.positions);
+          }
+        }
+
+        // 7. News Diffing
+        if (unifiedRes.news && Array.isArray(unifiedRes.news)) {
+          const newsSignature = unifiedRes.news.map((n: any) => `${n.id}:${n.status}:${n.actual}`).join('|');
+          if (newsSignature !== prevNewsSigRef.current) {
+            prevNewsSigRef.current = newsSignature;
+            setEconomicNews(unifiedRes.news);
+          }
+        }
+
+        setSystemHealth(prev => {
+          if (prev.marketDataStatus === 'CONNECTED' && Math.abs(Date.now() - prev.lastHeartbeat) < 3000) {
+            return prev;
+          }
+          return {
+            ...prev,
+            marketDataStatus: 'CONNECTED',
+            lastHeartbeat: Date.now(),
+          };
+        });
         return;
       }
 
@@ -459,10 +531,12 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...prev,
         marketDataStatus: 'RECONNECTING',
       }));
+    } finally {
+      isFetchingRef.current = false;
     }
   }, []);
 
-  // Initial load & Polling loop (Crisp 1000ms for high-frequency institutional rate updates)
+  // Initial load & Polling loop (Adaptive High-Speed 1000ms with Visibility-Aware Throttling)
   useEffect(() => {
     // Check first-time onboarding
     const seenOnboarding = localStorage.getItem('forex_ai_onboarded');
@@ -475,8 +549,26 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     refreshMarketData();
-    const interval = setInterval(refreshMarketData, 1000);
-    return () => clearInterval(interval);
+    let intervalId: any = setInterval(refreshMarketData, 1000);
+
+    const handleVisibilityChange = () => {
+      clearInterval(intervalId);
+      if (document.hidden) {
+        // Slow down polling to 5000ms when tab is backgrounded/minimized on mobile to save CPU and battery
+        intervalId = setInterval(refreshMarketData, 5000);
+      } else {
+        // Immediately fetch fresh market tick and resume 1000ms cadence
+        refreshMarketData();
+        intervalId = setInterval(refreshMarketData, 1000);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [refreshMarketData, theme]);
 
   // Automated Execution Engine Loop for Full-Auto Mode (With Anti-Duplicate & Cooldown Protection)

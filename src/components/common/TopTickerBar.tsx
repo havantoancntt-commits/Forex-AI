@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useTrading } from '../../context/TradingContext';
-import { TrendingUp, TrendingDown, Activity, Clock, Globe } from 'lucide-react';
+import { TrendingUp, TrendingDown, Activity, Clock } from 'lucide-react';
 
-export const TopTickerBar: React.FC = () => {
+export const TopTickerBar: React.FC = React.memo(() => {
   const {
     quotes,
     selectedSymbol,
@@ -18,12 +18,12 @@ export const TopTickerBar: React.FC = () => {
   };
 
   // Duplicate quotes list to create a seamless infinite looping ticker marquee
-  const tickerItems = [...quotes, ...quotes];
+  const tickerItems = useMemo(() => [...quotes, ...quotes], [quotes]);
 
   return (
     <div
       id="live-market-ticker"
-      className="bg-[#0A0B0D] border-b border-white/5 overflow-hidden py-1 select-none text-[11px] font-mono relative z-30 flex items-center"
+      className="bg-[#0A0B0D] border-b border-white/5 overflow-hidden py-1 select-none text-[11px] font-mono relative z-30 flex items-center gpu-layer"
     >
       <div className="bg-[#0E1013] border-r border-white/10 px-2.5 py-0.5 z-10 flex items-center gap-2 shrink-0 shadow-md">
         <div className="flex items-center gap-1.5">
@@ -49,7 +49,7 @@ export const TopTickerBar: React.FC = () => {
       </div>
 
       <div className="overflow-hidden w-full relative flex">
-        <div className="animate-ticker flex items-center gap-6 whitespace-nowrap will-change-transform">
+        <div className="animate-ticker flex items-center gap-6 whitespace-nowrap will-change-transform gpu-layer">
           {tickerItems.map((q, idx) => {
             const isPositive = (q.change24h || 0) >= 0;
             const isSelected = selectedSymbol === q.symbol;
@@ -91,4 +91,4 @@ export const TopTickerBar: React.FC = () => {
       </div>
     </div>
   );
-};
+});
