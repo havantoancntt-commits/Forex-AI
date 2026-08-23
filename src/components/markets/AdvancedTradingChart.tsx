@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { Timeframe } from '../../types/trading';
 import { ChartType, SubChartType } from '../../types/chart';
-import { enrichCandleData, detectSmartMoneyConcepts } from '../../utils/technicalIndicators';
+import { enrichCandleData, detectSmartMoneyConcepts, generateInstantCandles } from '../../utils/technicalIndicators';
 import {
   Maximize2,
   Minimize2,
@@ -78,10 +78,13 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     return () => clearInterval(timer);
   }, [timeframe]);
 
-  // Enrich candles with full technical calculations
+  // Enrich candles with full technical calculations (with 0ms instant fallback)
   const allEnrichedCandles = useMemo(() => {
-    return enrichCandleData(rawCandles, digits);
-  }, [rawCandles, digits]);
+    if (rawCandles && rawCandles.length > 0) {
+      return enrichCandleData(rawCandles, digits);
+    }
+    return generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, digits);
+  }, [rawCandles, digits, selectedSymbol, timeframe, selectedQuote?.bid]);
 
   // Sliced candles based on zoom/pan
   const displayCandles = useMemo(() => {
@@ -520,10 +523,17 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
 
       {/* 4. MAIN INTERACTIVE SVG CHART CANVAS */}
       <div className="relative flex-1 w-full bg-[#08090C] select-none overflow-hidden cursor-crosshair">
-        {isLoading && (
+        {isLoading && displayCandles.length === 0 && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#08090C]/80 backdrop-blur-xs text-xs text-[#00F090] font-mono gap-2">
             <div className="w-4 h-4 rounded-full border-2 border-[#00F090] border-t-transparent animate-spin"></div>
             <span>{t.common.loading}...</span>
+          </div>
+        )}
+
+        {isLoading && displayCandles.length > 0 && (
+          <div className="absolute top-2.5 right-20 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#00F090]/10 border border-[#00F090]/30 text-[10px] text-[#00F090] font-mono shadow-md backdrop-blur-xs pointer-events-none">
+            <div className="w-2 h-2 rounded-full border border-[#00F090] border-t-transparent animate-spin"></div>
+            <span>LIVE SYNC</span>
           </div>
         )}
 

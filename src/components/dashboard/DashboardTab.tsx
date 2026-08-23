@@ -47,7 +47,10 @@ export const DashboardTab: React.FC = () => {
 
   const { isVip, setIsPaymentModalOpen } = useAuthAndPayment();
 
-  const highQualitySignals = signals.filter(s => s.action !== 'NO_TRADE' && s.confidenceScore >= 75);
+  const activeSignalsList = signals.filter(s => s.action !== 'NO_TRADE');
+  const highQualitySignals = activeSignalsList.filter(s => s.confidenceScore >= 70).length > 0
+    ? activeSignalsList.filter(s => s.confidenceScore >= 70)
+    : activeSignalsList;
   const nextNewsEvent = economicNews.find(n => n.minutesUntil >= 0) || economicNews[0];
 
   const handleQuickExecuteSignal = async (sig: any) => {

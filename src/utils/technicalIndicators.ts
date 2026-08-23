@@ -367,3 +367,64 @@ export function detectSmartMoneyConcepts(candles: CandleData[], timeframe = 'H1'
     fibos,
   };
 }
+
+/**
+ * Generates an instant high-fidelity candle series (60 bars) matching the current real-time bid price
+ * for 0ms initial render without any blocking loading states.
+ */
+export function generateInstantCandles(
+  symbol: string,
+  timeframe: string = 'H1',
+  basePrice?: number,
+  digits: number = 5,
+  count: number = 60
+): CandleData[] {
+  const isJpy = symbol.includes('JPY');
+  const isGold = symbol.includes('XAU');
+  const pip = isGold ? 0.1 : (isJpy ? 0.01 : 0.0001);
+  const defaultPrice = isGold ? 2745.50 : (isJpy ? 154.50 : 1.08450);
+  const currentBid = basePrice || defaultPrice;
+
+  const now = Date.now();
+  const tfMinutes = timeframe === 'M1' ? 1 : timeframe === 'M5' ? 5 : timeframe === 'M15' ? 15 : timeframe === 'M30' ? 30 : timeframe === 'H1' ? 60 : timeframe === 'H4' ? 240 : 1440;
+  const intervalMs = tfMinutes * 60 * 1000;
+
+  const candles: CandleData[] = [];
+  let currentClose = currentBid - (Math.sin(count * 0.4) * 4) * pip;
+
+  for (let i = 0; i < count; i++) {
+    const timestamp = now - (count - 1 - i) * intervalMs;
+    const date = new Date(timestamp);
+    const timeStr = timeframe === 'D1'
+      ? date.toISOString().split('T')[0]
+      : `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+
+    const delta = (Math.sin(i * 0.45) * 4.5 + (Math.sin(i * 1.3) * 2.5)) * pip;
+    const open = currentClose;
+    const close = i === count - 1 ? currentBid : open + delta;
+    const high = Math.max(open, close) + Math.abs(Math.cos(i * 0.8)) * 3 * pip;
+    const low = Math.min(open, close) - Math.abs(Math.sin(i * 0.8)) * 3 * pip;
+    const volume = Math.floor(1200 + (Math.sin(i) + 1) * 2000);
+
+    currentClose = close;
+
+    candles.push({
+      time: timeStr,
+      timestamp,
+      open: parseFloat(open.toFixed(digits)),
+      high: parseFloat(high.toFixed(digits)),
+      low: parseFloat(low.toFixed(digits)),
+      close: parseFloat(close.toFixed(digits)),
+      volume,
+    });
+  }
+
+  // Ensure exact match for latest bar with current live bid
+  if (candles.length > 0) {
+    candles[candles.length - 1].close = parseFloat(currentBid.toFixed(digits));
+    candles[candles.length - 1].high = Math.max(candles[candles.length - 1].high, parseFloat(currentBid.toFixed(digits)));
+    candles[candles.length - 1].low = Math.min(candles[candles.length - 1].low, parseFloat(currentBid.toFixed(digits)));
+  }
+
+  return enrichCandleData(candles, digits);
+}

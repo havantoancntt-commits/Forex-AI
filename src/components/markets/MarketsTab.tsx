@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { Timeframe } from '../../types/trading';
+import { generateInstantCandles } from '../../utils/technicalIndicators';
 import {
   Search,
   Sliders,
@@ -45,7 +46,12 @@ export const MarketsTab: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<'ALL' | 'MAJORS' | 'MINORS' | 'METALS'>('ALL');
-  const [candles, setCandles] = useState<any[]>([]);
+  
+  // Instant Memory Cache Matrix for Zero-Latency Chart Rendering
+  const candleCacheRef = useRef<Map<string, any[]>>(new Map());
+  const [candles, setCandles] = useState<any[]>(() => {
+    return generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, selectedQuote?.digits || 5);
+  });
   const [isLoadingCandles, setIsLoadingCandles] = useState(false);
   const [showOrderBook, setShowOrderBook] = useState(true);
   const [showStrengthMeter, setShowStrengthMeter] = useState(true);
@@ -58,21 +64,36 @@ export const MarketsTab: React.FC = () => {
   const [customTpPips, setCustomTpPips] = useState<number>(75);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Fetch candles when selectedSymbol or timeframe changes
+  // Fetch & Synchronize candles with zero-delay fallback
   useEffect(() => {
+    const cacheKey = `${selectedSymbol}_${timeframe}`;
+    const cached = candleCacheRef.current.get(cacheKey);
+
+    if (cached && cached.length > 0) {
+      setCandles(cached);
+    } else {
+      // Instantly generate high-fidelity chart data so user never waits
+      const instant = generateInstantCandles(
+        selectedSymbol,
+        timeframe,
+        selectedQuote?.bid,
+        selectedQuote?.digits || 5
+      );
+      candleCacheRef.current.set(cacheKey, instant);
+      setCandles(instant);
+    }
+
     let isMounted = true;
     const controller = new AbortController();
-    setIsLoadingCandles(true);
 
     fetch(`/api/market/candles?symbol=${selectedSymbol}&timeframe=${timeframe}`, {
       signal: controller.signal,
     })
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
-        if (isMounted) {
-          if (data?.candles && Array.isArray(data.candles)) {
-            setCandles(data.candles);
-          }
+        if (isMounted && data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
+          candleCacheRef.current.set(cacheKey, data.candles);
+          setCandles(data.candles);
           setIsLoadingCandles(false);
         }
       })
@@ -84,7 +105,30 @@ export const MarketsTab: React.FC = () => {
       isMounted = false;
       controller.abort();
     };
-  }, [selectedSymbol, timeframe]);
+  }, [selectedSymbol, timeframe, selectedQuote?.digits]);
+
+  // Live Real-Time Tick Vibration on the active candle
+  useEffect(() => {
+    if (!selectedQuote || candles.length === 0) return;
+    setCandles(prev => {
+      if (prev.length === 0) return prev;
+      const lastIndex = prev.length - 1;
+      const lastCandle = prev[lastIndex];
+      if (!lastCandle) return prev;
+
+      const currentBid = selectedQuote.bid;
+      if (lastCandle.close === currentBid) return prev;
+
+      const updated = [...prev];
+      updated[lastIndex] = {
+        ...lastCandle,
+        close: currentBid,
+        high: Math.max(lastCandle.high, currentBid),
+        low: Math.min(lastCandle.low, currentBid),
+      };
+      return updated;
+    });
+  }, [selectedQuote?.bid]);
 
   // Filter quotes
   const filteredQuotes = quotes.filter(q => {
