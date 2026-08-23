@@ -28,6 +28,13 @@ import {
   downloadJournalCsv,
 } from '../utils/dataVaultManager';
 import { Language, TranslationDict, translations } from '../i18n/translations';
+import {
+  INITIAL_QUOTES,
+  INITIAL_CURRENCY_STRENGTHS,
+  INITIAL_MARKET_SESSIONS,
+  INITIAL_SIGNALS,
+  INITIAL_ECONOMIC_NEWS,
+} from '../data/initialMarketData';
 
 interface TradingContextType {
   language: Language;
@@ -209,13 +216,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const t = translations[language] || translations.en;
 
-  const [quotes, setQuotes] = useState<ForexPairQuote[]>([]);
-  const [currencyStrengths, setCurrencyStrengths] = useState<CurrencyStrength[]>([]);
-  const [marketSessions, setMarketSessions] = useState<GlobalForexMarketStatus | null>(null);
+  const [quotes, setQuotes] = useState<ForexPairQuote[]>(INITIAL_QUOTES);
+  const [currencyStrengths, setCurrencyStrengths] = useState<CurrencyStrength[]>(INITIAL_CURRENCY_STRENGTHS);
+  const [marketSessions, setMarketSessions] = useState<GlobalForexMarketStatus | null>(INITIAL_MARKET_SESSIONS);
   const [isMarketClockModalOpen, setIsMarketClockModalOpen] = useState<boolean>(false);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('EURUSD');
   const [timeframe, setTimeframe] = useState<Timeframe>('H1');
-  const [signals, setSignals] = useState<AISignal[]>([]);
+  const [signals, setSignals] = useState<AISignal[]>(INITIAL_SIGNALS);
   const [positions, setPositions] = useState<Position[]>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -246,7 +253,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [systemHealth, setSystemHealth] = useState<SystemHealth>(defaultHealth);
   const [executionMode, setExecutionModeState] = useState<ExecutionMode>('manual');
   const [accountMode, setAccountModeState] = useState<AccountMode>('paper');
-  const [economicNews, setEconomicNews] = useState<EconomicNewsEvent[]>([]);
+  const [economicNews, setEconomicNews] = useState<EconomicNewsEvent[]>(INITIAL_ECONOMIC_NEWS);
   const [journalLogs, setJournalLogs] = useState<JournalEntry[]>(() => {
     if (typeof window !== 'undefined') {
       try {

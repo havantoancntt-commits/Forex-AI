@@ -522,15 +522,8 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
       </div>
 
       {/* 4. MAIN INTERACTIVE SVG CHART CANVAS */}
-      <div className="relative flex-1 w-full bg-[#08090C] select-none overflow-hidden cursor-crosshair">
-        {isLoading && displayCandles.length === 0 && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#08090C]/80 backdrop-blur-xs text-xs text-[#00F090] font-mono gap-2">
-            <div className="w-4 h-4 rounded-full border-2 border-[#00F090] border-t-transparent animate-spin"></div>
-            <span>{t.common.loading}...</span>
-          </div>
-        )}
-
-        {isLoading && displayCandles.length > 0 && (
+      <div className="relative w-full h-[400px] sm:h-[450px] lg:h-[480px] bg-[#08090C] select-none overflow-hidden cursor-crosshair">
+        {isLoading && (
           <div className="absolute top-2.5 right-20 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#00F090]/10 border border-[#00F090]/30 text-[10px] text-[#00F090] font-mono shadow-md backdrop-blur-xs pointer-events-none">
             <div className="w-2 h-2 rounded-full border border-[#00F090] border-t-transparent animate-spin"></div>
             <span>LIVE SYNC</span>
