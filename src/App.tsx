@@ -12,9 +12,11 @@ import { OnboardingModal } from './components/onboarding/OnboardingModal';
 import { MarketClockModal } from './components/markets/MarketClockModal';
 import { GoogleAuthModal } from './components/auth/GoogleAuthModal';
 import { UsdtPaymentModal } from './components/payment/UsdtPaymentModal';
+import { AdminPaymentAuditModal } from './components/payment/AdminPaymentAuditModal';
 import { TermsOfServiceModal } from './components/common/TermsOfServiceModal';
 import { LanguageSelectorModal } from './components/common/LanguageSelectorModal';
 import { DataVaultModal } from './components/common/DataVaultModal';
+import { GlobalShareViralModal } from './components/common/GlobalShareViralModal';
 
 // Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
@@ -38,6 +40,8 @@ const MainContent: React.FC = () => {
     setIsLanguageModalOpen,
     isDataVaultModalOpen,
     setIsDataVaultModalOpen,
+    isGlobalShareModalOpen,
+    setIsGlobalShareModalOpen,
   } = useTrading();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -104,6 +108,7 @@ const MainContent: React.FC = () => {
       <MarketClockModal />
       <GoogleAuthModal />
       <UsdtPaymentModal />
+      <AdminPaymentAuditModal />
       <TermsOfServiceModal />
       <LanguageSelectorModal
         isOpen={isLanguageModalOpen}
@@ -112,6 +117,10 @@ const MainContent: React.FC = () => {
       <DataVaultModal
         isOpen={isDataVaultModalOpen}
         onClose={() => setIsDataVaultModalOpen(false)}
+      />
+      <GlobalShareViralModal
+        isOpen={isGlobalShareModalOpen}
+        onClose={() => setIsGlobalShareModalOpen(false)}
       />
     </div>
   );

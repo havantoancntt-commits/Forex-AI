@@ -19,6 +19,7 @@ import {
   X,
   Scale,
   Globe,
+  Share2,
 } from 'lucide-react';
 
 export const BottomNav: React.FC = () => {
@@ -31,6 +32,7 @@ export const BottomNav: React.FC = () => {
     t,
     language,
     setIsLanguageModalOpen,
+    setIsGlobalShareModalOpen,
   } = useTrading();
   const { setIsTermsModalOpen } = useAuthAndPayment();
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
@@ -180,8 +182,24 @@ export const BottomNav: React.FC = () => {
               })}
             </div>
 
-            {/* Legal & Terms & Language in Drawer */}
+            {/* Legal & Terms & Language & Global Share in Drawer */}
             <div className="pt-2 border-t border-white/10 flex flex-col gap-2">
+              <button
+                onClick={() => {
+                  setIsMoreMenuOpen(false);
+                  setIsGlobalShareModalOpen(true);
+                }}
+                className="w-full flex items-center justify-between p-2.5 rounded-xl bg-gradient-to-r from-[#00FF88]/20 via-[#00D4FF]/10 to-transparent hover:from-[#00FF88]/30 border border-[#00FF88]/40 text-[#00FF88] text-xs font-mono font-bold transition-all cursor-pointer shadow-[0_0_15px_rgba(0,255,136,0.15)]"
+              >
+                <div className="flex items-center gap-2">
+                  <Share2 className="w-4 h-4 text-[#00FF88]" />
+                  <span>Global Share & Thẻ PnL Viral</span>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-[#00FF88] text-[#08090C] text-[10px] font-black uppercase font-mono">
+                  50% VIP
+                </span>
+              </button>
+
               <button
                 onClick={() => {
                   setIsMoreMenuOpen(false);

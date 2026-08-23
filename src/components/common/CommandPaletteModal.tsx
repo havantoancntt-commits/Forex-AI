@@ -46,7 +46,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen
     setIsDataVaultModalOpen,
     t,
   } = useTrading();
-  const { setIsTermsModalOpen } = useAuthAndPayment();
+  const { setIsTermsModalOpen, setIsPaymentModalOpen, setIsAdminPaymentModalOpen } = useAuthAndPayment();
 
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -198,6 +198,28 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen
               {language === 'vi' ? 'Hành động nhanh' : 'Quick Actions'}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              <button
+                onClick={() => {
+                  setIsPaymentModalOpen(true);
+                  onClose();
+                }}
+                className="flex items-center gap-2 p-2 rounded-lg hover:bg-[#00FF88]/15 text-[#00FF88] border border-[#00FF88]/30 font-bold"
+              >
+                <span>👑</span>
+                <span>{language === 'vi' ? 'Thanh Toán USDT Tự Động (TRC20/BEP20/ERC20)' : 'Automated USDT Payment & VIP Activation'}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsAdminPaymentModalOpen(true);
+                  onClose();
+                }}
+                className="flex items-center gap-2 p-2 rounded-lg hover:bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold"
+              >
+                <span>📊</span>
+                <span>{language === 'vi' ? 'Hub Quản Trị & Đối Soát Doanh Thu USDT' : 'Admin USDT Payment & Reconciliation Hub'}</span>
+              </button>
+
               <button
                 onClick={() => {
                   setIsDataVaultModalOpen(true);

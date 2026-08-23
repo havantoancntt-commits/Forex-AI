@@ -1,6 +1,6 @@
 {
   "name": "ForexAI Auto Trading Terminal",
-  "description": "ForexAI™ Quantum Terminal: The world's #1 Institutional AI Forex Trading Terminal & Algorithmic Execution Platform. Real-time ECN Depth of Market (DOM), Smart Money Concept (SMC/ICT) multi-timeframe confluence, FTMO prop firm risk management, live radar sessions, and automated quantitative strategies.",
+  "description": "ForexAI™ Quantum Terminal: The world's #1 Institutional AI Forex Trading Terminal with Real-time Multi-Chain USDT Automated Reconciliation & VIP Activation Engine (TRC20/BEP20/ERC20), Level 2 ECN DOM, Smart Money AI confluence, and FTMO risk guardian.",
   "requestFramePermissions": ["notifications"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

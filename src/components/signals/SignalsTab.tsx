@@ -19,10 +19,11 @@ import {
   ChevronDown,
   ChevronUp,
   Crown,
+  Share2,
 } from 'lucide-react';
 
 export const SignalsTab: React.FC = () => {
-  const { signals, executeOrder, riskSettings, t } = useTrading();
+  const { signals, executeOrder, riskSettings, t, setIsGlobalShareModalOpen } = useTrading();
   const { isVip, setIsPaymentModalOpen, setIsAuthModalOpen } = useAuthAndPayment();
   const [tierFilter, setTierFilter] = useState<string>('ALL');
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>('SIG-EURUSD-001');
@@ -258,13 +259,24 @@ export const SignalsTab: React.FC = () => {
                   <div className="text-xs text-white/50 font-mono">
                     Mức vô hiệu: <strong className="text-[#FF3B3B]">{sig.invalidationLevel}</strong> • Kích hoạt Trailing: <strong className="text-white">+{sig.trailingStopTriggerPips}p</strong>
                   </div>
-                  <button
-                    onClick={() => handleExecute(sig)}
-                    className="w-full sm:w-auto py-2.5 px-5 rounded-xl bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 transition-all whitespace-nowrap"
-                  >
-                    <Zap className="w-4 h-4 fill-current" />
-                    <span>{t.signals.executeBtn} (0.50 Lot)</span>
-                  </button>
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <button
+                      onClick={() => setIsGlobalShareModalOpen(true)}
+                      className="flex-1 sm:flex-none py-2.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 hover:border-[#00FF88]/40 text-white font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-95 transition-all whitespace-nowrap"
+                      title="Chia sẻ tín hiệu này lên X/Telegram & Kiếm hoa hồng"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-[#00FF88]" />
+                      <span>Chia sẻ</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleExecute(sig)}
+                      className="flex-2 sm:flex-none py-2.5 px-5 rounded-xl bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 transition-all whitespace-nowrap"
+                    >
+                      <Zap className="w-4 h-4 fill-current" />
+                      <span>{t.signals.executeBtn} (0.50 Lot)</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

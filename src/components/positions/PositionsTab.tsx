@@ -23,10 +23,11 @@ import {
   Zap,
   Check,
   RotateCcw,
+  Share2,
 } from 'lucide-react';
 
 export const PositionsTab: React.FC = () => {
-  const { positions, journalLogs, closePosition, closeAllPositions, modifyPosition, account, language, t } = useTrading();
+  const { positions, journalLogs, closePosition, closeAllPositions, modifyPosition, account, language, t, setIsGlobalShareModalOpen } = useTrading();
   const [activeSubTab, setActiveSubTab] = useState<'OPEN' | 'HISTORY'>('OPEN');
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
   const [modSl, setModSl] = useState<number>(0);
@@ -216,13 +217,23 @@ export const PositionsTab: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Live P&L Display */}
-                    <div className="text-right font-mono">
-                      <div className={`text-base sm:text-lg font-black tracking-tight ${isProfit ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
-                        {isProfit ? '+' : ''}${pos.pnl.toFixed(2)}
-                      </div>
-                      <div className="text-[11px] text-white/50 font-semibold">
-                        {pos.pnlPips >= 0 ? '+' : ''}{pos.pnlPips} pips
+                    {/* Live P&L Display & Share Action */}
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={() => setIsGlobalShareModalOpen(true)}
+                        className="p-1.5 rounded-lg bg-white/5 hover:bg-[#00FF88]/20 border border-white/10 hover:border-[#00FF88]/40 text-white/70 hover:text-[#00FF88] transition-all cursor-pointer"
+                        title="Tạo thẻ PnL Viral & Chia sẻ kết quả"
+                      >
+                        <Share2 className="w-4 h-4" />
+                      </button>
+
+                      <div className="text-right font-mono">
+                        <div className={`text-base sm:text-lg font-black tracking-tight ${isProfit ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
+                          {isProfit ? '+' : ''}${pos.pnl.toFixed(2)}
+                        </div>
+                        <div className="text-[11px] text-white/50 font-semibold">
+                          {pos.pnlPips >= 0 ? '+' : ''}{pos.pnlPips} pips
+                        </div>
                       </div>
                     </div>
                   </div>

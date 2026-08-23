@@ -4,6 +4,8 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import { paymentRouter } from './server/payments/routes';
+import { ReconciliationEngine } from './server/payments/reconciliationEngine';
 
 dotenv.config();
 
@@ -2055,6 +2057,10 @@ Instructions:
       executionType: 'STP/ECN Market Execution',
     });
   });
+
+  // Mount Production Multi-Chain USDT Automated Payment & Reconciliation API
+  app.use('/api/payments', paymentRouter);
+  ReconciliationEngine.startWorker();
 
   // 14. In-Memory / PostgreSQL Synced Customer & Payment Database
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;

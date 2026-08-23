@@ -36,6 +36,8 @@ interface TradingContextType {
   setIsLanguageModalOpen: (open: boolean) => void;
   isDataVaultModalOpen: boolean;
   setIsDataVaultModalOpen: (open: boolean) => void;
+  isGlobalShareModalOpen: boolean;
+  setIsGlobalShareModalOpen: (open: boolean) => void;
   backupStatus: BackupStatus;
   snapshots: DataBackupSnapshot[];
   createCheckpointSnapshot: (name?: string) => Promise<boolean>;
@@ -256,6 +258,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isEmergencyModalOpen, setIsEmergencyModalOpen] = useState<boolean>(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
   const [isLiveConfirmModalOpen, setIsLiveConfirmModalOpen] = useState<boolean>(false);
+  const [isGlobalShareModalOpen, setIsGlobalShareModalOpen] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(true);
   const prevQuotesMapRef = useRef<Map<string, number>>(new Map());
@@ -1046,6 +1049,8 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setIsLanguageModalOpen,
         isDataVaultModalOpen,
         setIsDataVaultModalOpen,
+        isGlobalShareModalOpen,
+        setIsGlobalShareModalOpen,
         backupStatus,
         snapshots,
         createCheckpointSnapshot,

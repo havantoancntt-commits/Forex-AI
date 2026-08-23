@@ -1,5 +1,13 @@
-import React, { useState } from 'react';
-import { useAuthAndPayment, OFFICIAL_USDT_WALLETS } from '../../context/AuthAndPaymentContext';
+import React, { useState, useEffect, useRef } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  useAuthAndPayment,
+  OFFICIAL_USDT_WALLETS,
+  USDT_TOKEN_CONTRACTS,
+  EXPLORER_TX_URLS,
+  PaymentNetwork,
+  PlanKey,
+} from '../../context/AuthAndPaymentContext';
 import { VipCountdownCard } from '../common/VipCountdownCard';
 import {
   X,
@@ -13,13 +21,16 @@ import {
   ExternalLink,
   Zap,
   Activity,
-  DollarSign,
-  Layers,
   Sparkles,
   AlertCircle,
   FileCheck,
   Crown,
   RefreshCw,
+  TrendingUp,
+  Sliders,
+  ChevronRight,
+  HelpCircle,
+  Layers,
 } from 'lucide-react';
 import { soundEngine } from '../../utils/audioEngine';
 
@@ -27,91 +38,169 @@ export const UsdtPaymentModal: React.FC = () => {
   const {
     isPaymentModalOpen,
     setIsPaymentModalOpen,
+    setIsAdminPaymentModalOpen,
     setIsTermsModalOpen,
     user,
     isVip,
-    createDepositOrder,
-    submitTxHashAudit,
-    transactions,
+    orders,
+    activeOrder,
+    setActiveOrder,
+    createPaymentOrder,
+    submitTxHashToOrder,
+    pollOrderStatus,
   } = useAuthAndPayment();
 
-  const [network, setNetwork] = useState<'BEP20' | 'ERC20'>('BEP20');
-  const [depositAmount, setDepositAmount] = useState<number>(100);
-  const [selectedPlanKey, setSelectedPlanKey] = useState<'VIP_1_MONTH' | 'VIP_ANNUAL'>('VIP_1_MONTH');
-  const [copied, setCopied] = useState(false);
+  const [network, setNetwork] = useState<PaymentNetwork>('TRC20');
+  const [selectedPlanKey, setSelectedPlanKey] = useState<PlanKey>('VIP_1_MONTH');
+  const [currentStep, setCurrentStep] = useState<'SELECT' | 'PAY' | 'AUDIT'>('SELECT');
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [txHashInput, setTxHashInput] = useState('');
   const [fromAddressInput, setFromAddressInput] = useState('');
   const [isAuditing, setIsAuditing] = useState(false);
-  const [auditResult, setAuditResult] = useState<{ success: boolean; message: string } | null>(null);
-  const [currentStep, setCurrentStep] = useState<'SELECT' | 'PAY' | 'AUDIT'>('SELECT');
-  const [activeTxId, setActiveTxId] = useState<string | null>(null);
+  const [auditMessage, setAuditMessage] = useState<{ type: 'success' | 'error' | 'warning' | 'info'; text: string } | null>(null);
+  const [timeLeftSeconds, setTimeLeftSeconds] = useState<number>(3600);
+  const [showQrExpanded, setShowQrExpanded] = useState<boolean>(false);
+
+  const pollingRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Expiration countdown timer
+  useEffect(() => {
+    if (!activeOrder || activeOrder.status === 'PAID' || activeOrder.status === 'EXPIRED') return;
+
+    const updateTimer = () => {
+      const remainingMs = Math.max(0, activeOrder.expiresAt - Date.now());
+      const remainingSec = Math.floor(remainingMs / 1000);
+      setTimeLeftSeconds(remainingSec);
+
+      if (remainingSec <= 0 && activeOrder.status === 'PENDING') {
+        pollOrderStatus(activeOrder.orderId);
+      }
+    };
+
+    updateTimer();
+    const interval = setInterval(updateTimer, 1000);
+    return () => clearInterval(interval);
+  }, [activeOrder, pollOrderStatus]);
+
+  // Real-time status polling when waiting on an active order
+  useEffect(() => {
+    if (!isPaymentModalOpen || !activeOrder || activeOrder.status === 'PAID' || activeOrder.status === 'EXPIRED') {
+      if (pollingRef.current) clearInterval(pollingRef.current);
+      return;
+    }
+
+    const checkStatus = async () => {
+      const updated = await pollOrderStatus(activeOrder.orderId);
+      if (updated && updated.status === 'PAID') {
+        soundEngine.playTakeProfitHit();
+        setAuditMessage({
+          type: 'success',
+          text: `Đã xác thực 100% on-chain trên mạng ${updated.network}! Gói VIP đã được kích hoạt thành công.`,
+        });
+      }
+    };
+
+    pollingRef.current = setInterval(checkStatus, 6000);
+    return () => {
+      if (pollingRef.current) clearInterval(pollingRef.current);
+    };
+  }, [isPaymentModalOpen, activeOrder, pollOrderStatus]);
 
   if (!isPaymentModalOpen) return null;
 
-  const currentWallet = OFFICIAL_USDT_WALLETS[network];
+  const currentWallet = activeOrder?.receivingAddress || OFFICIAL_USDT_WALLETS[network];
+  const currentContract = activeOrder?.tokenContract || USDT_TOKEN_CONTRACTS[network];
+  const activeAmount = activeOrder ? activeOrder.amount : selectedPlanKey === 'VIP_LIFETIME' ? 1500 : selectedPlanKey === 'VIP_ANNUAL' ? 500 : 100;
 
-  const handleCopyWallet = () => {
-    navigator.clipboard.writeText(currentWallet);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = (text: string, fieldId: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedField(fieldId);
+    soundEngine.playTick();
+    setTimeout(() => setCopiedField(null), 2000);
   };
 
-  const handleCreateOrder = async (amt: number, planKey: 'VIP_1_MONTH' | 'VIP_ANNUAL') => {
-    setDepositAmount(amt);
+  const handleSelectPackageAndCreateOrder = async (planKey: PlanKey, chosenNetwork: PaymentNetwork) => {
     setSelectedPlanKey(planKey);
-    const order = await createDepositOrder(network, amt, planKey);
-    setActiveTxId(order.id);
-    setCurrentStep('PAY');
+    setNetwork(chosenNetwork);
+    setAuditMessage(null);
+    setTxHashInput('');
+
+    try {
+      const order = await createPaymentOrder(chosenNetwork, planKey);
+      setActiveOrder(order);
+      setCurrentStep('PAY');
+      soundEngine.playOrderPlaced();
+    } catch (e) {
+      console.error(e);
+      setCurrentStep('PAY');
+    }
   };
 
   const handleStartAudit = async () => {
     if (!txHashInput.trim()) {
-      alert('Vui lòng nhập mã Hash (TXID) giao dịch Blockchain để đối soát!');
+      setAuditMessage({ type: 'warning', text: 'Vui lòng dán mã băm TxHash / Transaction ID từ sàn hoặc ví của bạn!' });
+      return;
+    }
+
+    if (!activeOrder) {
+      setAuditMessage({ type: 'error', text: 'Không tìm thấy đơn hàng đang hoạt động. Vui lòng tạo đơn mới.' });
       return;
     }
 
     setIsAuditing(true);
-    setAuditResult(null);
+    setAuditMessage({ type: 'info', text: `Đang kết nối node mạng ${activeOrder.network} & truy vấn sổ cái Blockchain...` });
 
-    // Run smart audit
-    const res = await submitTxHashAudit(
-      activeTxId || `TX_${Date.now()}`,
-      txHashInput,
-      fromAddressInput,
-      selectedPlanKey
-    );
-    setIsAuditing(false);
-    setAuditResult(res);
+    try {
+      const res = await submitTxHashToOrder(activeOrder.orderId, txHashInput.trim(), fromAddressInput.trim());
+      setIsAuditing(false);
 
-    if (res.success) {
-      soundEngine.playTakeProfitHit();
-      setCurrentStep('AUDIT');
+      if (res.status === 'PAID') {
+        soundEngine.playTakeProfitHit();
+        setAuditMessage({ type: 'success', text: res.message });
+      } else if (res.status === 'VERIFYING') {
+        soundEngine.playTick();
+        setAuditMessage({ type: 'info', text: res.message });
+      } else if (res.status === 'UNDERPAID' || res.status === 'OVERPAID' || res.status === 'MANUAL_REVIEW') {
+        soundEngine.playStopLossHit();
+        setAuditMessage({ type: 'warning', text: res.message });
+      } else {
+        setAuditMessage({ type: 'error', text: res.message });
+      }
+    } catch (e: any) {
+      setIsAuditing(false);
+      setAuditMessage({ type: 'error', text: e.message || 'Lỗi khi gửi yêu cầu đối soát tới máy chủ.' });
     }
   };
 
-  // Pre-configured VIP Renewal & Subscription Tiers
+  const formatMinutes = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  };
+
+  // Subscription Tiers
   const quantPackages = [
     {
       id: 'VIP_1_MONTH' as const,
-      name: 'GÓI VIP QUANTUM (1 THÁNG GIA HẠN)',
+      name: 'Gói VIP Quantum 1 Tháng',
       priceUsdt: 100,
       badge: 'CHU KỲ 30 NGÀY',
-      period: '/ 1 Tháng (30 Ngày)',
+      period: '/ 30 Ngày',
       popular: true,
       features: [
         'Mở khóa toàn bộ 28 Cặp Tiền Tệ + Vàng Spot (XAUUSD)',
-        'Đồng pha Đa khung thời gian M1-D1',
-        'Bộ lọc Khớp lệnh Sổ Level 2 DOM & Thanh khoản',
-        'Tích hợp Đếm ngược thời gian VIP theo từng giây',
-        'Gia hạn linh hoạt hàng tháng qua ví USDT BEP20/ERC20',
+        'Đồng pha Đa khung thời gian M1-D1 AI Confluence',
+        'Bộ lọc Khớp lệnh Sổ Level 2 DOM & Phân tích khối lượng',
+        'Đếm ngược thời gian VIP theo từng giây',
+        'Gia hạn linh hoạt hàng tháng qua TRC20 / BEP20 / ERC20',
       ],
     },
     {
       id: 'VIP_ANNUAL' as const,
-      name: 'GÓI VIP ĐỊNH CHẾ (1 NĂM / 365 NGÀY)',
+      name: 'Gói VIP Thể Chế 1 Năm',
       priceUsdt: 500,
       badge: 'TIẾT KIỆM 60%',
-      period: '/ 1 Năm (365 Ngày)',
+      period: '/ 365 Ngày (Tặng 2 Tháng)',
       popular: false,
       features: [
         'Toàn bộ quyền lợi gói VIP Quantum trong 365 ngày',
@@ -121,134 +210,238 @@ export const UsdtPaymentModal: React.FC = () => {
         'Ưu tiên kết nối máy chủ máy học Dedicated Quant Server',
       ],
     },
+    {
+      id: 'VIP_LIFETIME' as const,
+      name: 'Gói VIP Vĩnh Viễn (Lifetime)',
+      priceUsdt: 1500,
+      badge: 'TRỌN ĐỜI 10 NĂM',
+      period: '/ Vĩnh Viễn',
+      popular: false,
+      features: [
+        'Quyền truy cập toàn bộ các bản cập nhật thuật toán trong 10 năm',
+        'Kết nối Fix API Bridge tới Quỹ Prop Firm (FTMO / MFF)',
+        'Tham gia Hội đồng Cố vấn Định lượng Cấp cao',
+        'Kênh tín hiệu nội bộ Zero-Latency',
+      ],
+    },
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200 overflow-y-auto">
-      <div className="relative w-full max-w-2xl bg-[#0D0F14] border border-[#00FF88]/30 rounded-2xl p-4 sm:p-6 shadow-[0_0_50px_rgba(0,255,136,0.15)] font-mono my-auto">
-        {/* Glow ambient background */}
-        <div className="absolute top-0 right-0 w-64 h-64 bg-[#00FF88]/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 left-0 w-64 h-64 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200 overflow-y-auto font-sans">
+      <div className="relative w-full max-w-3xl bg-[#0D0F14] border border-[#00FF88]/30 rounded-2xl p-4 sm:p-6 shadow-[0_0_60px_rgba(0,255,136,0.18)] my-auto max-h-[92vh] overflow-y-auto">
+        {/* Glow ambient effects */}
+        <div className="absolute top-0 right-0 w-80 h-80 bg-[#00FF88]/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 left-0 w-80 h-80 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
 
         {/* Top Header */}
-        <div className="flex items-center justify-between border-b border-white/10 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#00FF88]/15 border border-[#00FF88]/40 flex items-center justify-center text-[#00FF88] shadow-[0_0_12px_rgba(0,255,136,0.2)]">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#00FF88]/20 to-cyan-500/20 border border-[#00FF88]/40 flex items-center justify-center text-[#00FF88] shadow-[0_0_15px_rgba(0,255,136,0.25)] shrink-0">
               <Crown className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold text-white tracking-wide flex items-center gap-2">
-                <span>KÍCH HOẠT & GIA HẠN GÓI VIP 1 THÁNG</span>
-                <span className="text-[9px] bg-[#00FF88]/15 text-[#00FF88] px-2 py-0.5 rounded border border-[#00FF88]/30">
-                  AUTO RECONCILIATION
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm sm:text-base font-bold text-white tracking-wide">
+                  CỔNG THANH TOÁN USDT TỰ ĐỘNG MULTI-CHAIN
+                </h2>
+                <span className="text-[9px] font-mono bg-[#00FF88]/15 text-[#00FF88] px-2 py-0.5 rounded-full border border-[#00FF88]/30 font-bold uppercase tracking-wider">
+                  REAL-TIME ON-CHAIN RECONCILIATION
                 </span>
-              </h2>
-              <p className="text-[10px] text-white/40 font-sans">
-                Thanh toán USDT BEP20/ERC20 • Hệ thống AI kiểm tra TxHash tự động và gia hạn ngay lập tức
+              </div>
+              <p className="text-xs text-white/50 mt-0.5">
+                Hỗ trợ TRC20 • BEP20 • ERC20 • Máy học tự động đối soát sổ cái & kích hoạt tức thì
               </p>
             </div>
           </div>
 
-          <button
-            onClick={() => setIsPaymentModalOpen(false)}
-            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/50 hover:text-white transition-all cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setIsPaymentModalOpen(false);
+                setIsAdminPaymentModalOpen(true);
+              }}
+              title="Mở Hub Quản Trị & Đối Soát Doanh Thu"
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-[#00FF88] transition-all cursor-pointer text-xs flex items-center gap-1 border border-white/10"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Admin Hub</span>
+            </button>
+            <button
+              onClick={() => setIsPaymentModalOpen(false)}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/50 hover:text-white transition-all cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Live Countdown status if user is VIP */}
+        {/* Live VIP Status Card if currently active */}
         {isVip && (
           <div className="mt-3">
             <VipCountdownCard compact />
           </div>
         )}
 
-        {/* Step Tabs */}
-        <div className="flex border-b border-white/5 my-3 text-xs">
+        {/* Multi-Step Navigation Tabs */}
+        <div className="flex border-b border-white/5 my-3.5 text-xs font-mono">
           <button
             onClick={() => setCurrentStep('SELECT')}
-            className={`flex-1 py-2 text-center font-bold transition-all border-b-2 cursor-pointer ${
+            className={`flex-1 py-2 text-center font-bold transition-all border-b-2 cursor-pointer flex items-center justify-center gap-1.5 ${
               currentStep === 'SELECT'
                 ? 'border-[#00FF88] text-[#00FF88] bg-[#00FF88]/5'
                 : 'border-transparent text-white/40 hover:text-white'
             }`}
           >
-            1. CHỌN GÓI VIP
+            <span>1. CHỌN GÓI & MẠNG</span>
           </button>
           <button
             onClick={() => setCurrentStep('PAY')}
-            className={`flex-1 py-2 text-center font-bold transition-all border-b-2 cursor-pointer ${
+            className={`flex-1 py-2 text-center font-bold transition-all border-b-2 cursor-pointer flex items-center justify-center gap-1.5 ${
               currentStep === 'PAY'
                 ? 'border-[#00FF88] text-[#00FF88] bg-[#00FF88]/5'
                 : 'border-transparent text-white/40 hover:text-white'
             }`}
           >
-            2. CHUYỂN USDT VÍ CHÍNH THỨC
+            <span>2. CHUYỂN USDT VÍ CHÍNH THỨC</span>
           </button>
           <button
             onClick={() => setCurrentStep('AUDIT')}
-            className={`flex-1 py-2 text-center font-bold transition-all border-b-2 cursor-pointer ${
+            className={`flex-1 py-2 text-center font-bold transition-all border-b-2 cursor-pointer flex items-center justify-center gap-1.5 ${
               currentStep === 'AUDIT'
                 ? 'border-[#00FF88] text-[#00FF88] bg-[#00FF88]/5'
                 : 'border-transparent text-white/40 hover:text-white'
             }`}
           >
-            3. ĐỐI SOÁT & GIA HẠN
+            <span>3. ĐỐI SOÁT & LỊCH SỬ</span>
           </button>
         </div>
 
-        {/* STEP 1: SELECT PACKAGE */}
+        {/* ========================================================================= */}
+        {/* STEP 1: SELECT PACKAGE & NETWORK */}
+        {/* ========================================================================= */}
         {currentStep === 'SELECT' && (
-          <div className="space-y-3 pt-1">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className="space-y-4 pt-1">
+            {/* Network Selector Pill */}
+            <div className="bg-[#14171E] p-3 rounded-xl border border-white/10 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-[#00FF88]" />
+                  <span>Chọn Mạng Lưới Blockchain Thanh Toán:</span>
+                </span>
+                <span className="text-[10px] text-white/40 font-mono">Xác thực độc lập On-Chain</span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNetwork('TRC20')}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer relative ${
+                    network === 'TRC20'
+                      ? 'bg-[#EF0027]/10 border-[#EF0027] text-white shadow-[0_0_15px_rgba(239,0,39,0.2)]'
+                      : 'bg-white/5 border-white/10 text-white/60 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">TRON TRC20</span>
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#EF0027]/20 text-[#EF0027] font-mono font-bold">
+                      PHÍ THẤP NHẤT
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-white/50 mt-1">19 Khối Xác Nhận • 6 Decimals</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNetwork('BEP20')}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer relative ${
+                    network === 'BEP20'
+                      ? 'bg-[#F3BA2F]/10 border-[#F3BA2F] text-white shadow-[0_0_15px_rgba(243,186,47,0.2)]'
+                      : 'bg-white/5 border-white/10 text-white/60 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">BNB CHAIN BEP20</span>
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#F3BA2F]/20 text-[#F3BA2F] font-mono font-bold">
+                      TỐC ĐỘ CAO
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-white/50 mt-1">15 Khối Xác Nhận • 18 Decimals</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNetwork('ERC20')}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer relative ${
+                    network === 'ERC20'
+                      ? 'bg-[#627EEA]/10 border-[#627EEA] text-white shadow-[0_0_15px_rgba(98,126,234,0.2)]'
+                      : 'bg-white/5 border-white/10 text-white/60 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">ETHEREUM ERC20</span>
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#627EEA]/20 text-[#627EEA] font-mono font-bold">
+                      THỂ CHẾ
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-white/50 mt-1">12 Khối Xác Nhận • 6 Decimals</div>
+                </button>
+              </div>
+            </div>
+
+            {/* Packages Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {quantPackages.map(pkg => (
                 <div
                   key={pkg.id}
-                  onClick={() => handleCreateOrder(pkg.priceUsdt, pkg.id)}
-                  className={`p-4 rounded-xl border transition-all cursor-pointer relative flex flex-col justify-between ${
+                  onClick={() => handleSelectPackageAndCreateOrder(pkg.id, network)}
+                  className={`p-4 rounded-xl border transition-all cursor-pointer relative flex flex-col justify-between group ${
                     pkg.popular
-                      ? 'bg-gradient-to-b from-[#151B24] to-[#0E1218] border-[#00FF88]/50 shadow-[0_0_25px_rgba(0,255,136,0.15)] ring-1 ring-[#00FF88]/30'
+                      ? 'bg-gradient-to-b from-[#151E28] to-[#0E131A] border-[#00FF88]/50 shadow-[0_0_25px_rgba(0,255,136,0.15)] ring-1 ring-[#00FF88]/30 hover:border-[#00FF88]'
                       : 'bg-[#111317] border-white/10 hover:border-white/25'
                   }`}
                 >
                   {pkg.popular && (
                     <span className="absolute -top-2.5 right-4 bg-[#00FF88] text-black font-black text-[9px] px-2.5 py-0.5 rounded-full uppercase tracking-wider shadow-sm">
-                      GÓI TIÊU CHUẨN 1 THÁNG
+                      PHỔ BIẾN NHẤT
                     </span>
                   )}
+
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] text-[#00FF88] font-bold uppercase">{pkg.badge}</span>
+                      <span className="text-[10px] text-[#00FF88] font-bold uppercase font-mono">{pkg.badge}</span>
                       <Crown className={`w-4 h-4 ${pkg.popular ? 'text-[#00FF88]' : 'text-amber-400'}`} />
                     </div>
+
                     <h3 className="text-xs font-bold text-white tracking-wide">{pkg.name}</h3>
-                    <div className="text-2xl font-black text-[#00FF88] flex items-baseline gap-1">
+
+                    <div className="text-2xl font-black text-[#00FF88] flex items-baseline gap-1 font-mono">
                       ${pkg.priceUsdt} <span className="text-xs text-white/50 font-normal">USDT</span>
-                      <span className="text-[11px] text-white/40 font-normal">{pkg.period}</span>
+                      <span className="text-[10px] text-white/40 font-normal">{pkg.period}</span>
                     </div>
 
                     <ul className="space-y-1.5 text-[11px] text-white/70 pt-2 border-t border-white/5">
                       {pkg.features.map((f, i) => (
                         <li key={i} className="flex items-start gap-1.5">
                           <Check className="w-3.5 h-3.5 text-[#00FF88] shrink-0 mt-0.5" />
-                          <span>{f}</span>
+                          <span className="leading-snug">{f}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
 
-                  <button className="w-full mt-4 py-2.5 rounded-lg bg-gradient-to-r from-[#00FF88] to-emerald-400 text-black text-xs font-bold transition-all hover:opacity-95 shadow-[0_0_12px_rgba(0,255,136,0.2)]">
-                    Chọn Gói & Tiếp Tục →
+                  <button className="w-full mt-4 py-2.5 rounded-lg bg-gradient-to-r from-[#00FF88] to-emerald-400 text-black text-xs font-bold transition-all group-hover:opacity-95 shadow-[0_0_12px_rgba(0,255,136,0.2)] flex items-center justify-center gap-1">
+                    <span>Chọn Gói ({network})</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
             </div>
 
+            {/* Trust Footer */}
             <div className="bg-[#12151B] p-3 rounded-xl border border-white/5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-white/60">
               <span className="flex items-center gap-1.5 text-[#00FF88]">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>Bảo mật Smart Contract & Chuẩn hóa rủi ro CFTC/ESMA</span>
+                <span>Idempotent Ledger • Chống ghi đè thanh toán • Không lưu Private Key</span>
               </span>
               <button
                 type="button"
@@ -264,127 +457,267 @@ export const UsdtPaymentModal: React.FC = () => {
           </div>
         )}
 
-        {/* STEP 2: TRANSFER USDT */}
+        {/* ========================================================================= */}
+        {/* STEP 2: TRANSFER USDT & LIVE STATUS */}
+        {/* ========================================================================= */}
         {currentStep === 'PAY' && (
           <div className="space-y-4 pt-1">
-            {/* Network Selector */}
-            <div className="flex items-center justify-between bg-[#14171E] p-2 rounded-xl border border-white/5">
-              <span className="text-xs text-white/60 px-2">Chọn Mạng Lưới:</span>
-              <div className="flex gap-1.5">
-                <button
-                  onClick={() => setNetwork('BEP20')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    network === 'BEP20'
-                      ? 'bg-[#F3BA2F] text-black shadow-md'
-                      : 'bg-white/5 text-white/60 hover:bg-white/10'
-                  }`}
-                >
-                  BEP20 (BNB Smart Chain - Phí Rẻ)
-                </button>
-                <button
-                  onClick={() => setNetwork('ERC20')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    network === 'ERC20'
-                      ? 'bg-[#627EEA] text-white shadow-md'
-                      : 'bg-white/5 text-white/60 hover:bg-white/10'
-                  }`}
-                >
-                  ERC20 (Ethereum)
-                </button>
+            {/* Order Summary & Expiration Header */}
+            <div className="bg-[#14171E] p-3.5 rounded-xl border border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[10px] text-white/40 uppercase font-mono">MÃ ĐƠN HÀNG HỆ THỐNG:</div>
+                <div className="text-xs font-bold text-cyan-300 font-mono flex items-center gap-2">
+                  <span>{activeOrder ? activeOrder.orderId : `ORD-USDT-${network}-PREVIEW`}</span>
+                  <button
+                    onClick={() => handleCopy(activeOrder?.orderId || '', 'order_id')}
+                    className="text-white/40 hover:text-[#00FF88]"
+                  >
+                    {copiedField === 'order_id' ? <Check className="w-3 h-3 text-[#00FF88]" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Status Badge */}
+              <div className="flex items-center gap-3">
+                <div className="text-right">
+                  <div className="text-[10px] text-white/40 uppercase font-mono">TRẠNG THÁI:</div>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`inline-block w-2 h-2 rounded-full ${
+                        activeOrder?.status === 'PAID'
+                          ? 'bg-[#00FF88] shadow-[0_0_8px_#00FF88]'
+                          : activeOrder?.status === 'VERIFYING' || activeOrder?.status === 'DETECTED'
+                          ? 'bg-cyan-400 animate-pulse'
+                          : activeOrder?.status === 'UNDERPAID' || activeOrder?.status === 'OVERPAID'
+                          ? 'bg-amber-400'
+                          : 'bg-yellow-400 animate-pulse'
+                      }`}
+                    />
+                    <span className="text-xs font-bold text-white font-mono">
+                      {activeOrder?.status === 'PAID'
+                        ? 'ĐÃ THANH TOÁN (100%)'
+                        : activeOrder?.status === 'VERIFYING'
+                        ? `ĐANG XÁC NHẬN (${activeOrder.confirmations}/${activeOrder.requiredConfirmations})`
+                        : activeOrder?.status === 'DETECTED'
+                        ? 'ĐÃ PHÁT HIỆN GIAO DỊCH'
+                        : activeOrder?.status === 'UNDERPAID'
+                        ? 'THANH TOÁN THIẾU'
+                        : activeOrder?.status === 'MANUAL_REVIEW'
+                        ? 'CHỜ DUYỆT THỦ CÔNG'
+                        : 'CHỜ CHUYỂN TIỀN'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Expiration Timer */}
+                <div className="bg-black/50 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5 font-mono text-xs text-amber-400">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{formatMinutes(timeLeftSeconds)}</span>
+                </div>
               </div>
             </div>
 
-            {/* Wallet Address Display Card */}
-            <div className="bg-[#12151B] p-4 rounded-xl border border-[#00FF88]/30 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-white/50">Địa chỉ ví nhận chính thức:</span>
-                <span className="text-[#00FF88] font-bold">Mạng {network}</span>
+            {/* Transfer Card with QR Code and Wallet Details */}
+            <div className="bg-[#12151B] p-4 sm:p-5 rounded-xl border border-[#00FF88]/30 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+                {/* QR Code Container */}
+                <div className="flex flex-col items-center justify-center p-3 bg-black/70 rounded-xl border border-white/10">
+                  <div className="p-2 bg-white rounded-lg shadow-md">
+                    <QRCodeSVG
+                      value={currentWallet}
+                      size={130}
+                      level="H"
+                      includeMargin={false}
+                    />
+                  </div>
+                  <div className="text-[10px] text-white/50 font-mono mt-2 flex items-center gap-1">
+                    <QrCode className="w-3 h-3 text-[#00FF88]" />
+                    <span>Quét mã ví USDT ({network})</span>
+                  </div>
+                </div>
+
+                {/* Wallet Address & Payment Details */}
+                <div className="md:col-span-2 space-y-3">
+                  {/* Amount to send */}
+                  <div className="bg-black/60 p-2.5 rounded-lg border border-white/10 flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] text-white/40 block font-mono">SỐ TIỀN CHÍNH XÁC CẦN GỬI:</span>
+                      <span className="text-base font-black text-[#00FF88] font-mono">
+                        ${activeAmount} USDT <span className="text-xs text-white/50 font-normal">({network})</span>
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => handleCopy(activeAmount.toString(), 'amount')}
+                      className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-white text-xs font-mono flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedField === 'amount' ? <Check className="w-3 h-3 text-[#00FF88]" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedField === 'amount' ? 'Đã chép' : 'Sao chép'}</span>
+                    </button>
+                  </div>
+
+                  {/* Receiving Address */}
+                  <div>
+                    <div className="flex items-center justify-between text-[10px] text-white/40 font-mono mb-1">
+                      <span>ĐỊA CHỈ VÍ NHẬN CHÍNH THỨC:</span>
+                      <span className="text-[#00FF88] font-bold">Mạng {network}</span>
+                    </div>
+                    <div className="flex items-center gap-2 bg-black/70 p-2.5 rounded-lg border border-white/15">
+                      <code className="text-xs text-cyan-300 font-mono break-all flex-1 select-all font-bold">
+                        {currentWallet}
+                      </code>
+                      <button
+                        onClick={() => handleCopy(currentWallet, 'wallet')}
+                        className="px-3 py-1.5 rounded-md bg-[#00FF88] text-black font-bold text-xs flex items-center gap-1 hover:bg-[#00FF88]/90 transition-all shrink-0 cursor-pointer font-mono shadow-[0_0_10px_rgba(0,255,136,0.3)]"
+                      >
+                        {copiedField === 'wallet' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'wallet' ? 'Đã Chép' : 'Sao Chép'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Official Token Contract Badge (Anti-Fake Token Shield) */}
+                  <div className="bg-black/40 p-2 rounded-lg border border-white/5 text-[10px] text-white/60 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-white/40 font-mono">Hợp đồng USDT chính thức:</span>
+                      <span className="text-cyan-400 font-mono truncate max-w-[180px]">{currentContract}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-white/40 font-mono">
+                      <span>Yêu cầu xác nhận khối:</span>
+                      <span className="text-white">{network === 'TRC20' ? '19 Blocks' : network === 'BEP20' ? '15 Blocks' : '12 Blocks'}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {/* Address with 1-click copy */}
-              <div className="flex items-center gap-2 bg-black/60 p-2.5 rounded-lg border border-white/10">
-                <code className="text-xs sm:text-sm text-cyan-300 font-mono break-all flex-1 select-all font-bold">
-                  {currentWallet}
-                </code>
-                <button
-                  onClick={handleCopyWallet}
-                  className="px-3 py-1.5 rounded-md bg-[#00FF88] text-black font-bold text-xs flex items-center gap-1 hover:bg-[#00FF88]/90 transition-all shrink-0 cursor-pointer"
+              {/* Fast TxHash Input inside Payment Step */}
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <label className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <FileCheck className="w-4 h-4 text-[#00FF88]" />
+                  <span>Đã chuyển tiền? Nhập mã Hash (TxHash / TXID) để đối soát tức thì:</span>
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder={`Dán mã TxHash ${network}... (Ví dụ: 0x9a8b... hoặc tron txid)`}
+                    value={txHashInput}
+                    onChange={e => setTxHashInput(e.target.value)}
+                    className="flex-1 bg-black/70 border border-white/15 rounded-lg px-3 py-2 text-xs text-cyan-300 font-mono focus:border-[#00FF88] focus:outline-none"
+                  />
+                  <button
+                    onClick={handleStartAudit}
+                    disabled={isAuditing}
+                    className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#00FF88] to-emerald-400 text-black font-bold text-xs flex items-center gap-1.5 hover:opacity-95 transition-all shadow-[0_0_15px_rgba(0,255,136,0.3)] shrink-0 cursor-pointer font-mono"
+                  >
+                    {isAuditing ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin" />
+                        <span>Đang Check...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Đối Soát Ngay</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Audit Feedback Message */}
+              {auditMessage && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-mono animate-in fade-in flex items-start gap-2 ${
+                    auditMessage.type === 'success'
+                      ? 'bg-[#00FF88]/15 border-[#00FF88]/40 text-[#00FF88]'
+                      : auditMessage.type === 'error'
+                      ? 'bg-[#FF3B3B]/15 border-[#FF3B3B]/40 text-[#FF3B3B]'
+                      : auditMessage.type === 'warning'
+                      ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                      : 'bg-cyan-400/15 border-cyan-400/40 text-cyan-300'
+                  }`}
                 >
-                  {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'Đã Chép' : 'Sao Chép'}</span>
-                </button>
-              </div>
-
-              {/* Important Notes */}
-              <div className="text-[11px] text-white/50 space-y-1 bg-black/30 p-2.5 rounded-lg border border-white/5">
-                <p className="flex items-center gap-1.5 text-amber-400 font-bold">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>Số tiền cần chuyển: ${depositAmount} USDT ({network})</span>
-                </p>
-                <p>• Chỉ chuyển token <strong>USDT</strong> qua mạng <strong>{network}</strong> tới đúng địa chỉ ví trên.</p>
-                <p>• Sau khi chuyển thành công trên ví hoặc sàn (Binance, OKX, Bybit, TrustWallet, MetaMask), hãy bấm nút bên dưới để dán mã TXID / TxHash.</p>
-              </div>
+                  <Activity className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="flex-1">
+                    <p className="font-bold">{auditMessage.text}</p>
+                    {activeOrder?.txHash && (
+                      <a
+                        href={`${EXPLORER_TX_URLS[activeOrder.network]}${activeOrder.txHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[10px] underline flex items-center gap-1 mt-1 opacity-80 hover:opacity-100"
+                      >
+                        <span>Xem chi tiết giao dịch trên Block Explorer ({activeOrder.network})</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Action Bar */}
+            {/* Step 2 Bottom Navigation */}
             <div className="flex justify-between items-center pt-2">
               <button
                 onClick={() => setCurrentStep('SELECT')}
-                className="px-4 py-2 rounded-lg bg-white/5 text-white/60 hover:text-white text-xs cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-white/5 text-white/60 hover:text-white text-xs cursor-pointer font-mono"
               >
-                ← Chọn Lại Gói
+                ← Chọn Lại Gói Khác
               </button>
 
               <button
                 onClick={() => setCurrentStep('AUDIT')}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00FF88] to-cyan-400 text-black font-bold text-xs flex items-center gap-2 hover:opacity-95 transition-all shadow-[0_0_15px_rgba(0,255,136,0.3)] cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-white/10 text-white hover:text-[#00FF88] text-xs flex items-center gap-1.5 cursor-pointer font-mono"
               >
-                <span>Tôi Đã Chuyển Tiền - Tiến Hành Đối Soát</span>
-                <ArrowRight className="w-4 h-4" />
+                <span>Xem Lịch Sử Đối Soát Sổ Cái</span>
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
         )}
 
-        {/* STEP 3: AUDIT & RECONCILIATION */}
+        {/* ========================================================================= */}
+        {/* STEP 3: AUDIT HISTORY & SƠ ĐỒ ĐỐI SOÁT */}
+        {/* ========================================================================= */}
         {currentStep === 'AUDIT' && (
           <div className="space-y-4 pt-1">
+            {/* Direct Verification Form */}
             <div className="bg-[#14171E] p-4 rounded-xl border border-white/10 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-white">
-                <FileCheck className="w-4 h-4 text-[#00FF88]" />
-                <span>HỆ THỐNG ĐỐI SOÁT GIAO DỊCH BLOCKCHAIN TỰ ĐỘNG</span>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Activity className="w-4 h-4 text-[#00FF88]" />
+                  <span>TRUNG TÂM KIỂM ĐỊNH GIAO DỊCH BLOCKCHAIN</span>
+                </span>
+                <span className="text-[10px] text-[#00FF88] bg-[#00FF88]/10 px-2 py-0.5 rounded border border-[#00FF88]/30 font-mono">
+                  RPC NODE ACTIVE
+                </span>
               </div>
-              <p className="text-[11px] text-white/50">
-                Nhập mã băm giao dịch (TxHash / Transaction ID) từ sàn hoặc ví để mạng nơ-ron đối soát đối chiếu trên BSCScan / Etherscan và kích hoạt / gia hạn thêm {selectedPlanKey === 'VIP_ANNUAL' ? '365' : '30'} ngày ngay lập tức.
-              </p>
 
               <div className="space-y-2">
-                <label className="text-[10px] text-white/40 block">MÃ TXHASH (BẮT BUỘC):</label>
+                <label className="text-[10px] text-white/40 block font-mono">MÃ TXHASH / TRANSACTION ID:</label>
                 <input
                   type="text"
-                  placeholder="Ví dụ: 0x7c2a4f6e8b1d9c3a0e5f4a7b2c9d1e3f5a8b7c6d4e2f0a1b3c5d7e9f1a2b3c4d"
+                  placeholder="Dán mã Hash (TXID) giao dịch của bạn tại đây..."
                   value={txHashInput}
                   onChange={e => setTxHashInput(e.target.value)}
-                  className="w-full bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-xs text-cyan-300 font-mono focus:border-[#00FF88] focus:outline-none"
+                  className="w-full bg-black/70 border border-white/15 rounded-lg px-3 py-2 text-xs text-cyan-300 font-mono focus:border-[#00FF88] focus:outline-none"
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="text-[10px] text-white/40 block">ĐỊA CHỈ VÍ GỬI CỦA BẠN (TÙY CHỌN):</label>
+                <label className="text-[10px] text-white/40 block font-mono">ĐỊA CHỈ VÍ GỬI CỦA BẠN (TÙY CHỌN):</label>
                 <input
                   type="text"
-                  placeholder="Ví dụ: 0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B"
+                  placeholder="Ví dụ: T... hoặc 0x..."
                   value={fromAddressInput}
                   onChange={e => setFromAddressInput(e.target.value)}
-                  className="w-full bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-xs text-white/80 font-mono focus:border-[#00FF88] focus:outline-none"
+                  className="w-full bg-black/70 border border-white/15 rounded-lg px-3 py-2 text-xs text-white/80 font-mono focus:border-[#00FF88] focus:outline-none"
                 />
               </div>
 
-              {/* Smart Audit Trigger */}
               <button
                 onClick={handleStartAudit}
                 disabled={isAuditing}
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00FF88] via-emerald-400 to-[#00D4FF] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 hover:opacity-95 transition-all shadow-[0_0_20px_rgba(0,255,136,0.3)] cursor-pointer"
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00FF88] via-emerald-400 to-[#00D4FF] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 hover:opacity-95 transition-all shadow-[0_0_20px_rgba(0,255,136,0.3)] cursor-pointer font-mono"
               >
                 {isAuditing ? (
                   <>
@@ -394,69 +727,100 @@ export const UsdtPaymentModal: React.FC = () => {
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    <span>XÁC THỰC & GIA HẠN GÓI VIP NGAY</span>
+                    <span>XÁC THỰC SỔ CÁI & GIA HẠN NGAY</span>
                   </>
                 )}
               </button>
 
-              {/* Audit Result Banner */}
-              {auditResult && (
+              {auditMessage && (
                 <div
-                  className={`p-3 rounded-xl border text-xs font-mono animate-in fade-in ${
-                    auditResult.success
+                  className={`p-3 rounded-xl border text-xs font-mono animate-in fade-in flex items-start gap-2 ${
+                    auditMessage.type === 'success'
                       ? 'bg-[#00FF88]/15 border-[#00FF88]/40 text-[#00FF88]'
-                      : 'bg-[#FF3B3B]/15 border-[#FF3B3B]/40 text-[#FF3B3B]'
+                      : auditMessage.type === 'error'
+                      ? 'bg-[#FF3B3B]/15 border-[#FF3B3B]/40 text-[#FF3B3B]'
+                      : 'bg-cyan-400/15 border-cyan-400/40 text-cyan-300'
                   }`}
                 >
-                  <div className="flex items-center gap-2 font-bold">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{auditResult.message}</span>
-                  </div>
-                  <div className="text-[10px] opacity-80 mt-1">
-                    Thời hạn VIP đã được cập nhật thành công và hiển thị trên đồng hồ đếm ngược của tài khoản.
-                  </div>
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{auditMessage.text}</span>
                 </div>
               )}
             </div>
 
-            {/* Recent Transaction History */}
-            {transactions.length > 0 && (
-              <div className="space-y-2">
-                <span className="text-[10px] text-white/40 uppercase tracking-wider block">
-                  LỊCH SỬ GIAO DỊCH & ĐỐI SOÁT CỦA BẠN:
-                </span>
-                <div className="max-h-36 overflow-y-auto space-y-1.5">
-                  {transactions.map(tx => (
+            {/* Orders Ledger History */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[10px] text-white/40 font-mono">
+                <span>LỊCH SỬ ĐỐI SOÁT ĐƠN HÀNG CỦA BẠN:</span>
+                <span>{orders.length} bản ghi</span>
+              </div>
+
+              <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                {orders.length === 0 ? (
+                  <div className="text-center py-6 text-xs text-white/30 font-mono bg-black/30 rounded-xl border border-white/5">
+                    Chưa có lịch sử giao dịch. Hãy tạo đơn hàng ở Bước 1.
+                  </div>
+                ) : (
+                  orders.map(o => (
                     <div
-                      key={tx.id}
-                      className="bg-[#12151B] p-2.5 rounded-lg border border-white/5 flex items-center justify-between text-xs"
+                      key={o.orderId}
+                      className="bg-[#12151B] p-3 rounded-xl border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
                     >
-                      <div>
-                        <div className="font-bold text-white flex items-center gap-1.5">
-                          <span>${tx.amount} USDT</span>
-                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-white/5 text-white/60">
-                            {tx.network}
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white">${o.amount} USDT</span>
+                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-white/5 text-white/70">
+                            {o.network}
                           </span>
-                          <span className="text-[9px] text-[#00FF88]">{tx.planPurchased}</span>
+                          <span className="text-[10px] text-[#00FF88]">{o.planName}</span>
                         </div>
-                        <div className="text-[9px] text-white/40 font-mono truncate max-w-xs">
-                          {tx.txHash || tx.id}
+                        <div className="text-[10px] text-white/40 truncate max-w-xs">{o.orderId}</div>
+                        {o.txHash && (
+                          <a
+                            href={`${EXPLORER_TX_URLS[o.network]}${o.txHash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[9px] text-cyan-400 underline flex items-center gap-1 truncate max-w-xs"
+                          >
+                            <span>Hash: {o.txHash}</span>
+                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="text-right">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                            o.status === 'PAID'
+                              ? 'bg-[#00FF88]/15 text-[#00FF88] border-[#00FF88]/40'
+                              : o.status === 'VERIFYING' || o.status === 'DETECTED'
+                              ? 'bg-cyan-400/15 text-cyan-400 border-cyan-400/40'
+                              : o.status === 'UNDERPAID'
+                              ? 'bg-amber-400/15 text-amber-400 border-amber-400/40'
+                              : 'bg-white/5 text-white/50 border-white/10'
+                          }`}
+                        >
+                          {o.status}
+                        </span>
+                        <div className="text-[9px] text-white/30 mt-1">
+                          {new Date(o.createdAt).toLocaleDateString('vi-VN')}
                         </div>
                       </div>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                          tx.status === 'CONFIRMED'
-                            ? 'bg-[#00FF88]/15 text-[#00FF88] border-[#00FF88]/40'
-                            : 'bg-amber-400/15 text-amber-400 border-amber-400/40'
-                        }`}
-                      >
-                        {tx.status === 'CONFIRMED' ? 'ĐÃ ĐỐI SOÁT' : 'CHỜ XÁC NHẬN'}
-                      </span>
                     </div>
-                  ))}
-                </div>
+                  ))
+                )}
               </div>
-            )}
+            </div>
+
+            {/* Back Button */}
+            <div className="flex justify-start pt-2">
+              <button
+                onClick={() => setCurrentStep('PAY')}
+                className="px-4 py-2 rounded-lg bg-white/5 text-white/60 hover:text-white text-xs cursor-pointer font-mono"
+              >
+                ← Quay lại trang Thanh Toán
+              </button>
+            </div>
           </div>
         )}
       </div>

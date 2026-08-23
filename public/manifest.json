@@ -1,0 +1,19 @@
+{
+  "short_name": "ForexAI",
+  "name": "ForexAI™ Quantum Terminal | World #1 AI Forex Trading Terminal",
+  "description": "Institutional AI Forex Auto Trading, Real-time DOM, SMC/ICT Confluence, and FTMO Prop Firm Protection.",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='128' fill='%230A0B0D'/%3E%3Cpath d='M256 64L384 256H288V448L128 256H224V64Z' fill='%2300FF88'/%3E%3C/svg%3E",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#0A0B0D",
+  "theme_color": "#00FF88",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "categories": ["finance", "business", "productivity"]
+}

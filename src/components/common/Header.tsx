@@ -27,6 +27,7 @@ import {
   ChevronDown,
   Cloud,
   ShieldCheck,
+  Share2,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getLanguageInfo } from '../../i18n/languages';
 
@@ -42,6 +43,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
     setIsLanguageModalOpen,
     isDataVaultModalOpen,
     setIsDataVaultModalOpen,
+    setIsGlobalShareModalOpen,
     backupStatus,
     t,
     systemHealth,
@@ -60,7 +62,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
   const [isQuickLangMenuOpen, setIsQuickLangMenuOpen] = React.useState(false);
   const currentLangInfo = getLanguageInfo(language);
 
-  const { user, setIsAuthModalOpen, setIsPaymentModalOpen, setIsTermsModalOpen } = useAuthAndPayment();
+  const { user, setIsAuthModalOpen, setIsPaymentModalOpen, setIsAdminPaymentModalOpen, setIsTermsModalOpen } = useAuthAndPayment();
 
   return (
     <header
@@ -224,6 +226,18 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
             </button>
           </div>
 
+          {/* Global Share & Viral Growth Hub Button */}
+          <button
+            id="header-global-share-btn"
+            onClick={() => setIsGlobalShareModalOpen(true)}
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#00FF88]/20 via-[#00D4FF]/15 to-transparent border border-[#00FF88]/40 hover:border-[#00FF88] text-[#00FF88] font-mono text-[10px] font-bold transition-all shadow-[0_0_12px_rgba(0,255,136,0.2)] shrink-0 cursor-pointer group"
+            title="Chia sẻ toàn cầu, Thẻ PnL Viral, Kiếm hoa hồng 50% & Nhúng Widget"
+          >
+            <Share2 className="w-3.5 h-3.5 text-[#00FF88] group-hover:rotate-12 transition-transform" />
+            <span className="hidden sm:inline">GLOBAL SHARE</span>
+            <span className="px-1 py-0.2 rounded bg-[#00FF88] text-black text-[8px] font-black uppercase">50%</span>
+          </button>
+
           {/* Cloud Data Vault Anti-Loss Button */}
           <button
             id="header-data-vault-btn"
@@ -236,16 +250,16 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
           </button>
 
-          {/* VIP Package Status & Renewal Trigger */}
+          {/* USDT Payment & VIP Activation Trigger */}
           <button
-            id="header-vip-status-btn"
-            onClick={() => setIsAuthModalOpen(true)}
-            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#00FF88]/15 via-emerald-500/10 to-transparent border border-[#00FF88]/40 hover:border-[#00FF88] text-[#00FF88] font-mono text-[10px] font-bold transition-all shadow-[0_0_12px_rgba(0,255,136,0.15)] shrink-0 cursor-pointer"
-            title="Thời hạn Gói VIP 1 Tháng & Đếm ngược thời gian"
+            id="header-usdt-payment-btn"
+            onClick={() => setIsPaymentModalOpen(true)}
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#00FF88]/20 to-emerald-500/10 border border-[#00FF88]/50 hover:border-[#00FF88] text-[#00FF88] font-mono text-[10px] font-bold transition-all shadow-[0_0_12px_rgba(0,255,136,0.2)] shrink-0 cursor-pointer"
+            title="Thanh toán & Đối soát USDT Tự Động (TRC20 / BEP20 / ERC20)"
           >
             <Crown className="w-3.5 h-3.5 text-[#00FF88]" />
-            <span className="hidden sm:inline">GÓI VIP 1 THÁNG</span>
-            <span className="sm:hidden">VIP</span>
+            <span className="hidden sm:inline">NÂNG CẤP VIP (USDT)</span>
+            <span className="sm:hidden">USDT VIP</span>
           </button>
 
           {/* Google Auth User Button */}
