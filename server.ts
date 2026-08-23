@@ -364,7 +364,54 @@ interface StoredPosition {
   strategyName?: string;
 }
 
-let openPositions: StoredPosition[] = [];
+let openPositions: StoredPosition[] = [
+  {
+    id: 'POS-LIVE-001',
+    symbol: 'EURUSD',
+    type: 'BUY',
+    openPrice: 1.08320,
+    currentPrice: 1.08452,
+    lots: 1.0,
+    stopLoss: 1.07950,
+    takeProfit: 1.09250,
+    takeProfit2: 1.09650,
+    trailingStopActive: true,
+    trailingStopPips: 25,
+    isBreakEven: false,
+    openTime: Date.now() - 14400000,
+    pnl: 132.0,
+    pnlPips: 13.2,
+    pnlPercentage: 6.6,
+    commission: -3.5,
+    swap: 0.0,
+    accountMode: 'paper',
+    strategyName: 'Institutional Order Block Flow',
+    signalId: 'SIG-EURUSD-001',
+  },
+  {
+    id: 'POS-LIVE-002',
+    symbol: 'XAUUSD',
+    type: 'BUY',
+    openPrice: 2738.50,
+    currentPrice: 2748.50,
+    lots: 0.5,
+    stopLoss: 2724.00,
+    takeProfit: 2785.00,
+    takeProfit2: 2810.00,
+    trailingStopActive: true,
+    trailingStopPips: 80,
+    isBreakEven: true,
+    openTime: Date.now() - 7200000,
+    pnl: 500.0,
+    pnlPips: 100.0,
+    pnlPercentage: 25.0,
+    commission: -2.5,
+    swap: 0.0,
+    accountMode: 'paper',
+    strategyName: 'AI Multi-Timeframe Momentum',
+    signalId: 'SIG-XAUUSD-002',
+  },
+];
 
 let tradeJournalLogs: any[] = [
   {
@@ -907,95 +954,103 @@ function calculateCurrencyStrengthMatrix() {
   }).sort((a, b) => b.score - a.score);
 }
 
-// Background Live Institutional Rate Fetcher (using public open exchange rate feeds)
+// Background Live Institutional Rate Fetcher (Multi-source High-Availability with Fallback)
 async function fetchLiveInstitutionalExchangeRates() {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch('https://api.frankfurter.app/latest?from=USD', { signal: controller.signal });
-    clearTimeout(timeoutId);
+  const sources = [
+    'https://open.er-api.com/v6/latest/USD',
+    'https://api.frankfurter.app/latest?from=USD',
+    'https://api.exchangerate-api.com/v4/latest/USD',
+  ];
 
-    if (res.ok) {
-      const data: any = await res.json();
-      if (data?.rates) {
+  for (const url of sources) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data: any = await res.json();
         const rates = data.rates;
-        
-        // Update EURUSD (1 / rates.EUR)
-        if (rates.EUR && rates.EUR > 0) {
-          const eurusd = 1 / rates.EUR;
-          const pair = FOREX_PAIRS['EURUSD'];
-          const delta = (eurusd - pair.bid) * 0.3; // smooth convergence
-          pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+        if (rates) {
+          // Update EURUSD
+          if (rates.EUR && rates.EUR > 0) {
+            const eurusd = 1 / rates.EUR;
+            const pair = FOREX_PAIRS['EURUSD'];
+            const delta = (eurusd - pair.bid) * 0.4;
+            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Update GBPUSD (1 / rates.GBP)
-        if (rates.GBP && rates.GBP > 0) {
-          const gbpusd = 1 / rates.GBP;
-          const pair = FOREX_PAIRS['GBPUSD'];
-          const delta = (gbpusd - pair.bid) * 0.3;
-          pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+          // Update GBPUSD
+          if (rates.GBP && rates.GBP > 0) {
+            const gbpusd = 1 / rates.GBP;
+            const pair = FOREX_PAIRS['GBPUSD'];
+            const delta = (gbpusd - pair.bid) * 0.4;
+            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Update USDJPY
-        if (rates.JPY && rates.JPY > 0) {
-          const pair = FOREX_PAIRS['USDJPY'];
-          const delta = (rates.JPY - pair.bid) * 0.3;
-          pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+          // Update USDJPY
+          if (rates.JPY && rates.JPY > 0) {
+            const pair = FOREX_PAIRS['USDJPY'];
+            const delta = (rates.JPY - pair.bid) * 0.4;
+            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Update AUDUSD (1 / rates.AUD)
-        if (rates.AUD && rates.AUD > 0) {
-          const audusd = 1 / rates.AUD;
-          const pair = FOREX_PAIRS['AUDUSD'];
-          const delta = (audusd - pair.bid) * 0.3;
-          pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+          // Update AUDUSD
+          if (rates.AUD && rates.AUD > 0) {
+            const audusd = 1 / rates.AUD;
+            const pair = FOREX_PAIRS['AUDUSD'];
+            const delta = (audusd - pair.bid) * 0.4;
+            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Update USDCAD
-        if (rates.CAD && rates.CAD > 0) {
-          const pair = FOREX_PAIRS['USDCAD'];
-          const delta = (rates.CAD - pair.bid) * 0.3;
-          pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+          // Update USDCAD
+          if (rates.CAD && rates.CAD > 0) {
+            const pair = FOREX_PAIRS['USDCAD'];
+            const delta = (rates.CAD - pair.bid) * 0.4;
+            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Update USDCHF
-        if (rates.CHF && rates.CHF > 0) {
-          const pair = FOREX_PAIRS['USDCHF'];
-          const delta = (rates.CHF - pair.bid) * 0.3;
-          pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+          // Update USDCHF
+          if (rates.CHF && rates.CHF > 0) {
+            const pair = FOREX_PAIRS['USDCHF'];
+            const delta = (rates.CHF - pair.bid) * 0.4;
+            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Cross rate: EURJPY = EURUSD * USDJPY
-        if (FOREX_PAIRS['EURUSD'] && FOREX_PAIRS['USDJPY']) {
-          const eurjpy = FOREX_PAIRS['EURUSD'].bid * FOREX_PAIRS['USDJPY'].bid;
-          const pair = FOREX_PAIRS['EURJPY'];
-          pair.bid = parseFloat(eurjpy.toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
-        }
+          // Cross rate: EURJPY = EURUSD * USDJPY
+          if (FOREX_PAIRS['EURUSD'] && FOREX_PAIRS['USDJPY']) {
+            const eurjpy = FOREX_PAIRS['EURUSD'].bid * FOREX_PAIRS['USDJPY'].bid;
+            const pair = FOREX_PAIRS['EURJPY'];
+            pair.bid = parseFloat(eurjpy.toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
 
-        // Cross rate: GBPJPY = GBPUSD * USDJPY
-        if (FOREX_PAIRS['GBPUSD'] && FOREX_PAIRS['USDJPY']) {
-          const gbpjpy = FOREX_PAIRS['GBPUSD'].bid * FOREX_PAIRS['USDJPY'].bid;
-          const pair = FOREX_PAIRS['GBPJPY'];
-          pair.bid = parseFloat(gbpjpy.toFixed(pair.digits));
-          pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          // Cross rate: GBPJPY = GBPUSD * USDJPY
+          if (FOREX_PAIRS['GBPUSD'] && FOREX_PAIRS['USDJPY']) {
+            const gbpjpy = FOREX_PAIRS['GBPUSD'].bid * FOREX_PAIRS['USDJPY'].bid;
+            const pair = FOREX_PAIRS['GBPJPY'];
+            pair.bid = parseFloat(gbpjpy.toFixed(pair.digits));
+            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+          }
+          break; // Successfully updated from primary responsive source
         }
       }
+    } catch {
+      // Continue to next backup source if any
     }
-  } catch (err) {
-    // Gracefully handle network unavailability in offline/sandboxed environments
   }
 }
 
-// Trigger initial real rate fetch and set 45-second refresh interval
+// Trigger initial real rate fetch and set 30-second refresh interval
 fetchLiveInstitutionalExchangeRates();
-setInterval(fetchLiveInstitutionalExchangeRates, 45000);
+setInterval(fetchLiveInstitutionalExchangeRates, 30000);
 
 // Background high-precision sub-second tick engine (every 800ms)
 setInterval(() => {
@@ -1442,14 +1497,10 @@ async function startServer() {
   // 0. ULTIMATE HIGH-CONCURRENCY UNIFIED FEED (1 single round-trip replaces 6 separate HTTP calls)
   app.get('/api/market/unified-feed', (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1, stale-while-revalidate=2');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('X-Cache-Engine', 'IN_MEMORY_L1_SUB_MS');
 
     if (cachedUnifiedFeedEntry) {
-      if (req.headers['if-none-match'] === cachedUnifiedFeedEntry.etag) {
-        return res.status(304).end();
-      }
-      res.setHeader('ETag', cachedUnifiedFeedEntry.etag);
       return res.send(cachedUnifiedFeedEntry.jsonString);
     }
 
@@ -1469,14 +1520,10 @@ async function startServer() {
   // 1. API: Quotes (Enriched with Level 2 Order Book Depth & In-Memory Micro-Cache)
   app.get('/api/market/quotes', (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1, stale-while-revalidate=2');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('X-Cache-Engine', 'IN_MEMORY_L1_SUB_MS');
 
     if (cachedQuotesEntry) {
-      if (req.headers['if-none-match'] === cachedQuotesEntry.etag) {
-        return res.status(304).end();
-      }
-      res.setHeader('ETag', cachedQuotesEntry.etag);
       return res.send(cachedQuotesEntry.jsonString);
     }
 
@@ -1487,13 +1534,9 @@ async function startServer() {
   // 1b. API: Real-time Currency Strength Heatmap
   app.get('/api/market/currency-strength', (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1, stale-while-revalidate=2');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
     if (cachedStrengthEntry) {
-      if (req.headers['if-none-match'] === cachedStrengthEntry.etag) {
-        return res.status(304).end();
-      }
-      res.setHeader('ETag', cachedStrengthEntry.etag);
       return res.send(cachedStrengthEntry.jsonString);
     }
 
@@ -1504,13 +1547,9 @@ async function startServer() {
   // 1c. API: Global Market Sessions Clock
   app.get('/api/market/sessions', (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1, stale-while-revalidate=2');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
     if (cachedSessionsEntry) {
-      if (req.headers['if-none-match'] === cachedSessionsEntry.etag) {
-        return res.status(304).end();
-      }
-      res.setHeader('ETag', cachedSessionsEntry.etag);
       return res.send(cachedSessionsEntry.jsonString);
     }
 
@@ -1529,13 +1568,9 @@ async function startServer() {
   // 3. API: Multi-Timeframe Confluence Analysis & AI Signals (High-Speed Cached)
   app.get('/api/ai/signals', (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1, stale-while-revalidate=2');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
     if (cachedSignalsEntry) {
-      if (req.headers['if-none-match'] === cachedSignalsEntry.etag) {
-        return res.status(304).end();
-      }
-      res.setHeader('ETag', cachedSignalsEntry.etag);
       return res.send(cachedSignalsEntry.jsonString);
     }
 
