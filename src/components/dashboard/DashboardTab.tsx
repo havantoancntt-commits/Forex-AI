@@ -1,8 +1,11 @@
 import React from 'react';
 import { useTrading } from '../../context/TradingContext';
+import { useAuthAndPayment } from '../../context/AuthAndPaymentContext';
 import { MarketClockRadarWidget } from '../markets/MarketClockRadarWidget';
 import { ProfToanArchitectShowcase } from '../common/ProfToanArchitectShowcase';
 import { InstitutionalQuantHub } from './InstitutionalQuantHub';
+import { VipSocialProofTicker } from '../common/VipSocialProofTicker';
+import { VipRoiBreakEvenCalculator } from '../common/VipRoiBreakEvenCalculator';
 import {
   Wallet,
   TrendingUp,
@@ -19,6 +22,7 @@ import {
   Sliders,
   CheckCircle2,
   Lock,
+  Crown,
 } from 'lucide-react';
 
 export const DashboardTab: React.FC = () => {
@@ -41,6 +45,8 @@ export const DashboardTab: React.FC = () => {
     t,
   } = useTrading();
 
+  const { isVip, setIsPaymentModalOpen } = useAuthAndPayment();
+
   const highQualitySignals = signals.filter(s => s.action !== 'NO_TRADE' && s.confidenceScore >= 75);
   const nextNewsEvent = economicNews.find(n => n.minutesUntil >= 0) || economicNews[0];
 
@@ -58,6 +64,9 @@ export const DashboardTab: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-20 max-w-7xl mx-auto px-3 sm:px-6 pt-4 text-[#E4E3E0]">
+      {/* 0. Live Institutional Social Proof & Verified PnL Ticker */}
+      <VipSocialProofTicker />
+
       {/* Flagship Architect & Institutional System Showcase by Prof.TOAN */}
       <ProfToanArchitectShowcase />
 
@@ -118,6 +127,11 @@ export const DashboardTab: React.FC = () => {
 
       {/* 2. Global Forex Sessions Precision Radar & 24/5 Live Clock */}
       <MarketClockRadarWidget />
+
+      {/* Interactive VIP Profit & Break-Even ROI Calculator for maximum conversion */}
+      {!isVip && (
+        <VipRoiBreakEvenCalculator onActivateClick={() => setIsPaymentModalOpen(true)} />
+      )}
 
       {/* 2.5 Institutional Quant Hub & Prop Firm Challenge Tracker */}
       <InstitutionalQuantHub />

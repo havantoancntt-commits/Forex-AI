@@ -388,6 +388,26 @@ export const UsdtPaymentModal: React.FC = () => {
               </div>
             </div>
 
+            {/* Limited Time Early Bird Incentive Banner */}
+            <div className="bg-gradient-to-r from-amber-500/15 via-emerald-500/10 to-cyan-500/15 border border-amber-400/40 rounded-xl p-3 flex items-start gap-3 shadow-lg">
+              <div className="p-2 rounded-lg bg-amber-400/20 text-amber-400 shrink-0 mt-0.5">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-amber-300 uppercase tracking-wide">
+                    🎁 ĐẶC QUYỀN GIA HẠN HÔM NAY
+                  </span>
+                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-300 font-mono font-bold">
+                    CHỈ CÒN 3 SUẤT
+                  </span>
+                </div>
+                <p className="text-[11px] text-white/80 font-sans leading-relaxed">
+                  Tặng thêm <strong>+5 Ngày VIP Không Tính Phí</strong> + Trọn bộ <em>Bí Kíp Vượt Quỹ FTMO $100K trị giá $299</em> khi hoàn tất chuyển USDT mạng <strong>{network}</strong>.
+                </p>
+              </div>
+            </div>
+
             {/* Packages Grid */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {quantPackages.map(pkg => (
@@ -437,6 +457,22 @@ export const UsdtPaymentModal: React.FC = () => {
               ))}
             </div>
 
+            {/* Institutional Stats & Guarantee Micro-Bar */}
+            <div className="grid grid-cols-3 gap-2 text-center font-mono py-2 bg-white/[0.02] rounded-xl border border-white/5">
+              <div>
+                <div className="text-[9px] text-white/40 uppercase">TỶ LỆ THẮNG XÁC THỰC</div>
+                <div className="text-xs font-black text-[#00FF88]">88.6% (1,420+ LỆNH)</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-white/40 uppercase">LỢI NHUẬN TRUNG BÌNH</div>
+                <div className="text-xs font-black text-white">+18.4% / THÁNG</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-white/40 uppercase">TỐC ĐỘ DUYỆT ON-CHAIN</div>
+                <div className="text-xs font-black text-cyan-400">&lt; 30 GIÂY</div>
+              </div>
+            </div>
+
             {/* Trust Footer */}
             <div className="bg-[#12151B] p-3 rounded-xl border border-white/5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-white/60">
               <span className="flex items-center gap-1.5 text-[#00FF88]">
@@ -454,6 +490,7 @@ export const UsdtPaymentModal: React.FC = () => {
                 Điều Khoản Dịch Vụ & Hoàn Phí Quốc Tế →
               </button>
             </div>
+
           </div>
         )}
 

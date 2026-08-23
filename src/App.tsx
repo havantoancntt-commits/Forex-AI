@@ -17,6 +17,7 @@ import { TermsOfServiceModal } from './components/common/TermsOfServiceModal';
 import { LanguageSelectorModal } from './components/common/LanguageSelectorModal';
 import { DataVaultModal } from './components/common/DataVaultModal';
 import { GlobalShareViralModal } from './components/common/GlobalShareViralModal';
+import { GlobalAppInstallModal } from './components/common/GlobalAppInstallModal';
 
 // Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
@@ -42,6 +43,8 @@ const MainContent: React.FC = () => {
     setIsDataVaultModalOpen,
     isGlobalShareModalOpen,
     setIsGlobalShareModalOpen,
+    isAppInstallModalOpen,
+    setIsAppInstallModalOpen,
   } = useTrading();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -121,6 +124,10 @@ const MainContent: React.FC = () => {
       <GlobalShareViralModal
         isOpen={isGlobalShareModalOpen}
         onClose={() => setIsGlobalShareModalOpen(false)}
+      />
+      <GlobalAppInstallModal
+        isOpen={isAppInstallModalOpen}
+        onClose={() => setIsAppInstallModalOpen(false)}
       />
     </div>
   );
