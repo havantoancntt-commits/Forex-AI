@@ -178,12 +178,17 @@ export const DashboardTab: React.FC = () => {
                     {isBullish ? '+' : ''}{(pair.changePercent24h ?? pair.change24h ?? 0).toFixed(2)}%
                   </span>
                 </div>
-                <div
-                  className={`text-sm font-mono font-semibold tabular-nums transition-colors duration-200 ${
-                    isUpTick ? 'text-[#00FF88]' : isDownTick ? 'text-[#FF3B3B]' : 'text-white'
-                  }`}
-                >
-                  {typeof pair.bid === 'number' ? pair.bid.toFixed(pair.digits || 5) : pair.bid}
+                <div className="flex items-center justify-between">
+                  <div
+                    className={`text-sm font-mono font-bold tabular-nums px-1.5 py-0.5 rounded transition-all duration-200 ${
+                      isUpTick ? 'text-[#00FF88] bg-[#00FF88]/15' : isDownTick ? 'text-[#FF3B3B] bg-[#FF3B3B]/15' : 'text-white'
+                    }`}
+                  >
+                    {typeof pair.bid === 'number' ? pair.bid.toFixed(pair.digits || 5) : pair.bid}
+                  </div>
+                  <span className={`text-[10px] font-mono font-bold ${isUpTick ? 'text-[#00FF88]' : isDownTick ? 'text-[#FF3B3B]' : 'text-white/30'}`}>
+                    {isUpTick ? '▲' : isDownTick ? '▼' : '•'}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between text-[9px] text-white/50 font-mono mt-2 pt-1.5 border-t border-white/5">
                   <span>Spr: {pair.spreadPips}p</span>

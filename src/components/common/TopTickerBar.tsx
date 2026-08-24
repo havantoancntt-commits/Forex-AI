@@ -65,10 +65,10 @@ export const TopTickerBar: React.FC = React.memo(() => {
                 }`}
               >
                 <span className="font-bold text-white text-[11px] tracking-tight">{q.symbol}</span>
-                <span className={`font-mono text-[11px] tabular-nums transition-colors duration-150 ${
-                  q.tickDirection === 'up' ? 'text-[#00FF88]' : q.tickDirection === 'down' ? 'text-[#FF3B3B]' : 'text-white/90'
+                <span className={`font-mono text-[11px] font-bold tabular-nums px-1 rounded transition-colors duration-150 ${
+                  q.tickDirection === 'up' ? 'text-[#00FF88] bg-[#00FF88]/15' : q.tickDirection === 'down' ? 'text-[#FF3B3B] bg-[#FF3B3B]/15' : 'text-white/90'
                 }`}>
-                  {q.bid.toFixed(q.digits || (q.symbol.includes('JPY') ? 3 : 5))}
+                  {typeof q.bid === 'number' ? q.bid.toFixed(q.digits || (q.symbol.includes('JPY') ? 3 : 5)) : q.bid}
                 </span>
                 <span
                   className={`flex items-center text-[10px] font-bold tabular-nums ${
@@ -81,7 +81,7 @@ export const TopTickerBar: React.FC = React.memo(() => {
                     <TrendingDown className="w-2.5 h-2.5 mr-0.5 inline" />
                   )}
                   {isPositive ? '+' : ''}
-                  {q.change24h?.toFixed(2)}%
+                  {(q.changePercent24h ?? q.change24h ?? 0).toFixed(2)}%
                 </span>
                 <span className="text-[9px] text-white/30 font-mono">
                   {(q.spreadPips || 0.4).toFixed(1)}p

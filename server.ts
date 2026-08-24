@@ -123,27 +123,50 @@ const FOREX_PAIRS: Record<string, InternalPairData> = {
     m5Trend: 'Bullish',
     session: 'London/NY Overlap',
   },
+  'XAUUSD': {
+    symbol: 'XAUUSD',
+    baseCurrency: 'XAU',
+    quoteCurrency: 'USD',
+    displayName: 'Gold Spot',
+    bid: 2748.50,
+    ask: 2748.68,
+    spreadPips: 1.8,
+    digits: 2,
+    pipSize: 0.1,
+    change24h: 18.40,
+    changePercent24h: 0.67,
+    high24h: 2758.90,
+    low24h: 2724.50,
+    volatilityPips: 344,
+    liquidityIndex: 99,
+    regime: 'High Volatility Spike',
+    primaryTrend: 'Bullish',
+    h1Trend: 'Bullish',
+    m15Trend: 'Bullish',
+    m5Trend: 'Bullish',
+    session: 'London/NY Overlap',
+  },
   'AUDUSD': {
     symbol: 'AUDUSD',
     baseCurrency: 'AUD',
     quoteCurrency: 'USD',
     displayName: 'AUD/USD',
-    bid: 0.65420,
-    ask: 0.65434,
-    spreadPips: 1.4,
+    bid: 0.65820,
+    ask: 0.65828,
+    spreadPips: 0.8,
     digits: 5,
     pipSize: 0.0001,
-    change24h: 0.00110,
-    changePercent24h: 0.17,
-    high24h: 0.65750,
-    low24h: 0.65180,
-    volatilityPips: 57,
-    liquidityIndex: 82,
-    regime: 'Weak Trend',
-    primaryTrend: 'Neutral',
-    h1Trend: 'Bullish',
-    m15Trend: 'Neutral',
-    m5Trend: 'Bearish',
+    change24h: 0.00180,
+    changePercent24h: 0.27,
+    high24h: 0.66120,
+    low24h: 0.65580,
+    volatilityPips: 54,
+    liquidityIndex: 88,
+    regime: 'Range / Consolidation',
+    primaryTrend: 'Bullish',
+    h1Trend: 'Neutral',
+    m15Trend: 'Bullish',
+    m5Trend: 'Neutral',
     session: 'London/NY Overlap',
   },
   'USDCAD': {
@@ -151,15 +174,15 @@ const FOREX_PAIRS: Record<string, InternalPairData> = {
     baseCurrency: 'USD',
     quoteCurrency: 'CAD',
     displayName: 'USD/CAD',
-    bid: 1.38150,
-    ask: 1.38166,
+    bid: 1.38920,
+    ask: 1.38936,
     spreadPips: 1.6,
     digits: 5,
     pipSize: 0.0001,
-    change24h: -0.00190,
-    changePercent24h: -0.14,
-    high24h: 1.38580,
-    low24h: 1.37920,
+    change24h: -0.00280,
+    changePercent24h: -0.20,
+    high24h: 1.39420,
+    low24h: 1.38610,
     volatilityPips: 66,
     liquidityIndex: 85,
     regime: 'Strong Bearish Trend',
@@ -190,29 +213,6 @@ const FOREX_PAIRS: Record<string, InternalPairData> = {
     h1Trend: 'Neutral',
     m15Trend: 'Bearish',
     m5Trend: 'Neutral',
-    session: 'London/NY Overlap',
-  },
-  'XAUUSD': {
-    symbol: 'XAUUSD',
-    baseCurrency: 'XAU',
-    quoteCurrency: 'USD',
-    displayName: 'XAU/USD (Gold)',
-    bid: 2748.50,
-    ask: 2748.85,
-    spreadPips: 3.5,
-    digits: 2,
-    pipSize: 0.1,
-    change24h: 18.60,
-    changePercent24h: 0.68,
-    high24h: 2758.20,
-    low24h: 2724.10,
-    volatilityPips: 341,
-    liquidityIndex: 96,
-    regime: 'Strong Bullish Trend',
-    primaryTrend: 'Bullish',
-    h1Trend: 'Bullish',
-    m15Trend: 'Bullish',
-    m5Trend: 'Bullish',
     session: 'London/NY Overlap',
   },
   'EURJPY': {
@@ -1005,9 +1005,9 @@ function calculateCurrencyStrengthMatrix() {
 // Background Live Institutional Rate Fetcher (Multi-source High-Availability with Fallback)
 async function fetchLiveInstitutionalExchangeRates() {
   const sources = [
-    'https://open.er-api.com/v6/latest/USD',
     'https://api.frankfurter.app/latest?from=USD',
     'https://api.exchangerate-api.com/v4/latest/USD',
+    'https://open.er-api.com/v6/latest/USD',
   ];
 
   for (const url of sources) {
@@ -1021,53 +1021,59 @@ async function fetchLiveInstitutionalExchangeRates() {
         const data: any = await res.json();
         const rates = data.rates;
         if (rates) {
-          // Update EURUSD
+          // Update EURUSD (sanity bounds 1.04 - 1.13)
           if (rates.EUR && rates.EUR > 0) {
-            const eurusd = 1 / rates.EUR;
-            const pair = FOREX_PAIRS['EURUSD'];
-            const delta = (eurusd - pair.bid) * 0.4;
-            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+            const rawEurUsd = 1 / rates.EUR;
+            if (rawEurUsd >= 1.04 && rawEurUsd <= 1.13) {
+              const pair = FOREX_PAIRS['EURUSD'];
+              const delta = (rawEurUsd - pair.bid) * 0.2;
+              pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+              pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+            }
           }
 
-          // Update GBPUSD
+          // Update GBPUSD (sanity bounds 1.24 - 1.35)
           if (rates.GBP && rates.GBP > 0) {
-            const gbpusd = 1 / rates.GBP;
-            const pair = FOREX_PAIRS['GBPUSD'];
-            const delta = (gbpusd - pair.bid) * 0.4;
-            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+            const rawGbpUsd = 1 / rates.GBP;
+            if (rawGbpUsd >= 1.24 && rawGbpUsd <= 1.35) {
+              const pair = FOREX_PAIRS['GBPUSD'];
+              const delta = (rawGbpUsd - pair.bid) * 0.2;
+              pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+              pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+            }
           }
 
-          // Update USDJPY
-          if (rates.JPY && rates.JPY > 0) {
+          // Update USDJPY (sanity bounds 145 - 162)
+          if (rates.JPY && rates.JPY >= 145 && rates.JPY <= 162) {
             const pair = FOREX_PAIRS['USDJPY'];
-            const delta = (rates.JPY - pair.bid) * 0.4;
+            const delta = (rates.JPY - pair.bid) * 0.2;
             pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
             pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
           }
 
-          // Update AUDUSD
+          // Update AUDUSD (sanity bounds 0.62 - 0.70)
           if (rates.AUD && rates.AUD > 0) {
-            const audusd = 1 / rates.AUD;
-            const pair = FOREX_PAIRS['AUDUSD'];
-            const delta = (audusd - pair.bid) * 0.4;
-            pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
-            pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+            const rawAudUsd = 1 / rates.AUD;
+            if (rawAudUsd >= 0.62 && rawAudUsd <= 0.70) {
+              const pair = FOREX_PAIRS['AUDUSD'];
+              const delta = (rawAudUsd - pair.bid) * 0.2;
+              pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
+              pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
+            }
           }
 
-          // Update USDCAD
-          if (rates.CAD && rates.CAD > 0) {
+          // Update USDCAD (sanity bounds 1.34 - 1.43)
+          if (rates.CAD && rates.CAD >= 1.34 && rates.CAD <= 1.43) {
             const pair = FOREX_PAIRS['USDCAD'];
-            const delta = (rates.CAD - pair.bid) * 0.4;
+            const delta = (rates.CAD - pair.bid) * 0.2;
             pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
             pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
           }
 
-          // Update USDCHF
-          if (rates.CHF && rates.CHF > 0) {
+          // Update USDCHF (sanity bounds 0.83 - 0.92)
+          if (rates.CHF && rates.CHF >= 0.83 && rates.CHF <= 0.92) {
             const pair = FOREX_PAIRS['USDCHF'];
-            const delta = (rates.CHF - pair.bid) * 0.4;
+            const delta = (rates.CHF - pair.bid) * 0.2;
             pair.bid = parseFloat((pair.bid + delta).toFixed(pair.digits));
             pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
           }
@@ -1100,11 +1106,13 @@ async function fetchLiveInstitutionalExchangeRates() {
 fetchLiveInstitutionalExchangeRates();
 setInterval(fetchLiveInstitutionalExchangeRates, 30000);
 
-// Background high-precision sub-second tick engine (every 800ms)
+// Background high-precision sub-second tick engine (every 500ms)
 setInterval(() => {
   Object.keys(FOREX_PAIRS).forEach(key => {
     const pair = FOREX_PAIRS[key];
-    const jitterPips = (Math.random() - 0.495) * 0.35;
+    // Dynamic realistic tick jitter
+    const jitterMultiplier = key === 'XAUUSD' ? 0.8 : 0.45;
+    const jitterPips = (Math.random() - 0.492) * jitterMultiplier;
     const priceDelta = jitterPips * pair.pipSize;
     pair.bid = parseFloat((pair.bid + priceDelta).toFixed(pair.digits));
     pair.ask = parseFloat((pair.bid + (pair.spreadPips * pair.pipSize)).toFixed(pair.digits));
@@ -1553,12 +1561,15 @@ setInterval(() => {
 async function startServer() {
   const app = express();
 
-  // High-Throughput GZIP / Brotli Compression (Reduces payload sizes by 80%)
+  // High-Throughput GZIP / Brotli Compression (Excludes SSE Stream to Prevent Buffering)
   app.use(
     compression({
       level: 6,
       threshold: 512,
       filter: (req, res) => {
+        if (req.path === '/api/market/stream' || req.headers.accept === 'text/event-stream') {
+          return false; // NEVER compress SSE streams - allows instant chunk delivery
+        }
         if (req.headers['x-no-compression']) return false;
         return compression.filter(req, res);
       },
