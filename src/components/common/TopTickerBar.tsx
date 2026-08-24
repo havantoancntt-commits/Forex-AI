@@ -65,11 +65,13 @@ export const TopTickerBar: React.FC = React.memo(() => {
                 }`}
               >
                 <span className="font-bold text-white text-[11px] tracking-tight">{q.symbol}</span>
-                <span className="font-mono text-white/90 text-[11px]">
+                <span className={`font-mono text-[11px] tabular-nums transition-colors duration-150 ${
+                  q.tickDirection === 'up' ? 'text-[#00FF88]' : q.tickDirection === 'down' ? 'text-[#FF3B3B]' : 'text-white/90'
+                }`}>
                   {q.bid.toFixed(q.digits || (q.symbol.includes('JPY') ? 3 : 5))}
                 </span>
                 <span
-                  className={`flex items-center text-[10px] font-bold ${
+                  className={`flex items-center text-[10px] font-bold tabular-nums ${
                     isPositive ? 'text-[#00FF88]' : 'text-[#FF3B3B]'
                   }`}
                 >

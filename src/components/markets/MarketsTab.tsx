@@ -576,16 +576,16 @@ export const MarketsTab: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="text-right font-mono">
+                <div className="text-right font-mono tabular-nums">
                   <div
-                    className={`text-xs font-bold transition-colors duration-300 ${
+                    className={`text-xs font-bold transition-colors duration-200 ${
                       isUpTick ? 'text-[#00FF88]' : isDownTick ? 'text-[#FF3B3B]' : 'text-white'
                     }`}
                   >
-                    {pair.bid}
+                    {typeof pair.bid === 'number' ? pair.bid.toFixed(pair.digits || 5) : pair.bid}
                   </div>
-                  <div className={`text-[10px] font-bold ${isBullish ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
-                    {isBullish ? '+' : ''}{pair.changePercent24h.toFixed(2)}%
+                  <div className={`text-[10px] font-bold tabular-nums ${isBullish ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
+                    {isBullish ? '+' : ''}{(pair.changePercent24h ?? pair.change24h ?? 0).toFixed(2)}%
                   </div>
                 </div>
               </div>

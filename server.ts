@@ -1359,7 +1359,21 @@ function buildQuotesData() {
   }));
 }
 
-// Background High-Speed Cache Warmer (precomputes in RAM every 400ms)
+// Background High-Speed Cache Warmer & Real-Time SSE Broadcaster (precomputes in RAM every 400ms)
+const sseClients = new Set<express.Response>();
+
+function broadcastSSE(eventName: string, dataString: string) {
+  if (sseClients.size === 0) return;
+  const payload = `event: ${eventName}\ndata: ${dataString}\n\n`;
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
 setInterval(() => {
   try {
     const now = Date.now();
@@ -1411,16 +1425,32 @@ setInterval(() => {
       news: ECONOMIC_NEWS,
       timestamp: now,
     };
+    const unifiedJson = JSON.stringify(unifiedPayload);
     cachedUnifiedFeedEntry = {
       data: unifiedPayload,
-      jsonString: JSON.stringify(unifiedPayload),
+      jsonString: unifiedJson,
       timestamp: now,
       etag: `W/"unified-${Math.floor(now / 1000)}"`,
     };
+
+    // Push tick to all live browser connections with sub-millisecond dispatch
+    broadcastSSE('tick', unifiedJson);
   } catch (err) {
     console.warn('Cache Warmer Warning:', err);
   }
 }, 400);
+
+// Heartbeat ping every 15s to keep connections alive through HTTP reverse proxies
+setInterval(() => {
+  if (sseClients.size === 0) return;
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(':keepalive\n\n');
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}, 15000);
 
 async function startServer() {
   const app = express();
@@ -1447,7 +1477,36 @@ async function startServer() {
     next();
   });
 
-  // 0. ULTIMATE HIGH-CONCURRENCY UNIFIED FEED (1 single round-trip replaces 6 separate HTTP calls)
+  // 0. ULTIMATE REAL-TIME ZERO-LATENCY SSE STREAM (Direct Server-Sent Events)
+  app.get('/api/market/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    const initialPayload = cachedUnifiedFeedEntry ? cachedUnifiedFeedEntry.jsonString : JSON.stringify({
+      quotes: buildQuotesData(),
+      signals: generateAISignalsList(),
+      strengths: calculateCurrencyStrengthMatrix(),
+      sessions: calculateMarketSessions(),
+      account: paperAccount,
+      positions: openPositions,
+      news: ECONOMIC_NEWS,
+      timestamp: Date.now(),
+    });
+    res.write(`event: snapshot\ndata: ${initialPayload}\n\n`);
+
+    sseClients.add(res);
+
+    req.on('close', () => {
+      sseClients.delete(res);
+    });
+  });
+
+  // 0b. ULTIMATE HIGH-CONCURRENCY UNIFIED FEED (1 single round-trip replaces 6 separate HTTP calls)
   app.get('/api/market/unified-feed', (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');

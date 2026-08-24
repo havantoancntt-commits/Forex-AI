@@ -172,18 +172,18 @@ export const DashboardTab: React.FC = () => {
                   isBullish ? 'border-l-[#00FF88]' : 'border-l-[#FF3B3B]'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-bold font-mono text-xs text-white">{pair.displayName}</span>
-                  <span className={`text-[10px] font-mono font-bold ${isBullish ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
-                    {isBullish ? '+' : ''}{pair.changePercent24h.toFixed(2)}%
+                <div className="flex items-center justify-between mb-1.5 font-mono tabular-nums">
+                  <span className="font-bold text-xs text-white">{pair.displayName}</span>
+                  <span className={`text-[10px] font-bold ${isBullish ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
+                    {isBullish ? '+' : ''}{(pair.changePercent24h ?? pair.change24h ?? 0).toFixed(2)}%
                   </span>
                 </div>
                 <div
-                  className={`text-sm font-mono font-semibold transition-colors duration-300 ${
+                  className={`text-sm font-mono font-semibold tabular-nums transition-colors duration-200 ${
                     isUpTick ? 'text-[#00FF88]' : isDownTick ? 'text-[#FF3B3B]' : 'text-white'
                   }`}
                 >
-                  {pair.bid}
+                  {typeof pair.bid === 'number' ? pair.bid.toFixed(pair.digits || 5) : pair.bid}
                 </div>
                 <div className="flex items-center justify-between text-[9px] text-white/50 font-mono mt-2 pt-1.5 border-t border-white/5">
                   <span>Spr: {pair.spreadPips}p</span>
