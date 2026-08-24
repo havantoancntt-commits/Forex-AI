@@ -78,13 +78,25 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     return () => clearInterval(timer);
   }, [timeframe]);
 
-  // Enrich candles with full technical calculations (with 0ms instant fallback)
+  // Enrich candles with full technical calculations (with 0ms instant fallback & live tick attachment)
   const allEnrichedCandles = useMemo(() => {
-    if (rawCandles && rawCandles.length > 0) {
-      return enrichCandleData(rawCandles, digits);
+    let sourceCandles = rawCandles && rawCandles.length > 0
+      ? rawCandles
+      : generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, digits);
+
+    if (sourceCandles && sourceCandles.length > 0 && selectedQuote && typeof selectedQuote.bid === 'number') {
+      const liveCandles = [...sourceCandles];
+      const lastIndex = liveCandles.length - 1;
+      const last = { ...liveCandles[lastIndex] };
+      last.close = selectedQuote.bid;
+      last.high = Math.max(last.high, selectedQuote.bid);
+      last.low = Math.min(last.low, selectedQuote.bid);
+      liveCandles[lastIndex] = last;
+      sourceCandles = liveCandles;
     }
-    return generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, digits);
-  }, [rawCandles, digits, selectedSymbol, timeframe]);
+
+    return enrichCandleData(sourceCandles, digits);
+  }, [rawCandles, digits, selectedSymbol, timeframe, selectedQuote?.bid]);
 
   // Sliced candles based on zoom/pan
   const displayCandles = useMemo(() => {

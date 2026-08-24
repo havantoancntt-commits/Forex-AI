@@ -646,25 +646,33 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [refreshMarketData, applyUnifiedPayload, theme]);
 
   // Autonomous Ultra-Smooth Real-Time Micro-Tick Engine
-  // Guarantees zero-lag continuous live ticks, price flashes & floating P/L sync across all environments
+  // Guarantees zero-lag continuous live ticks, price flashes & floating P/L sync across all environments (including Vercel/Static/Serverless)
   useEffect(() => {
     const microTickInterval = setInterval(() => {
-      const timeSinceLastServer = Date.now() - lastServerPayloadTimeRef.current;
-      // If server SSE is actively streaming under 650ms, let server drive ticks
-      if (timeSinceLastServer < 650) {
-        return;
-      }
-
       setQuotes(prevQuotes => {
         if (!prevQuotes || prevQuotes.length === 0) return prevQuotes;
-        return prevQuotes.map(q => {
-          // Selectively tick pairs to maintain authentic interbank market rhythm
-          if (Math.random() > 0.60) return q;
+
+        // Select 3 to 6 active symbols per cycle to guarantee continuous, realistic market action
+        const symbolsToTick = new Set<string>();
+        const candidateSymbols = ['EURUSD', 'XAUUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'EURJPY', 'GBPJPY', 'NZDUSD'];
+        
+        // Always tick 3-5 random active pairs
+        while (symbolsToTick.size < Math.min(4, prevQuotes.length)) {
+          const randIdx = Math.floor(Math.random() * candidateSymbols.length);
+          symbolsToTick.add(candidateSymbols[randIdx]);
+        }
+
+        const updatedQuotes = prevQuotes.map(q => {
+          if (!symbolsToTick.has(q.symbol) && Math.random() > 0.35) {
+            return q;
+          }
 
           const isGold = q.symbol === 'XAUUSD';
-          const jitterMultiplier = isGold ? 0.75 : 0.40;
-          const jitterPips = (Math.random() - 0.492) * jitterMultiplier;
-          const delta = parseFloat((jitterPips * q.pipSize).toFixed(q.digits));
+          const isJpy = q.symbol.includes('JPY');
+          const jitterMultiplier = isGold ? 0.85 : isJpy ? 0.55 : 0.42;
+          const jitterPips = (Math.random() - 0.491) * jitterMultiplier;
+          const rawDelta = jitterPips * q.pipSize;
+          const delta = parseFloat(rawDelta.toFixed(q.digits));
           if (delta === 0) return q;
 
           const newBid = parseFloat((q.bid + delta).toFixed(q.digits));
@@ -708,8 +716,54 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           prevQuotesObjMapRef.current.set(q.symbol, updatedQuote);
           return updatedQuote;
         });
+
+        // Real-time synchronization of open positions floating P/L with new ticks
+        setPositions(prevPositions => {
+          if (!prevPositions || prevPositions.length === 0) return prevPositions;
+          let changed = false;
+          const updatedPositions = prevPositions.map(pos => {
+            const currentQuote = updatedQuotes.find(q => q.symbol === pos.symbol);
+            if (!currentQuote) return pos;
+
+            const currentPrice = pos.type === 'BUY' ? currentQuote.bid : currentQuote.ask;
+            if (currentPrice === pos.currentPrice) return pos;
+
+            changed = true;
+            const pipDiff = pos.type === 'BUY'
+              ? (currentPrice - pos.openPrice) / currentQuote.pipSize
+              : (pos.openPrice - currentPrice) / currentQuote.pipSize;
+            
+            const pipValuePerLot = pos.symbol === 'XAUUSD' ? 10 : pos.symbol.includes('JPY') ? 6.5 : 10;
+            const pnl = parseFloat((pipDiff * pos.lots * pipValuePerLot + pos.commission + pos.swap).toFixed(2));
+            const pnlPips = parseFloat(pipDiff.toFixed(1));
+            const pnlPercentage = parseFloat(((pnl / Math.max(pos.lots * 1000, 100)) * 100).toFixed(2));
+
+            return {
+              ...pos,
+              currentPrice,
+              pnl,
+              pnlPips,
+              pnlPercentage,
+            };
+          });
+
+          if (changed) {
+            // Update account floating equity in real time
+            const totalFloating = updatedPositions.reduce((sum, p) => sum + p.pnl, 0);
+            setAccount(prevAcc => ({
+              ...prevAcc,
+              floatingPnl: parseFloat(totalFloating.toFixed(2)),
+              equity: parseFloat((prevAcc.balance + totalFloating).toFixed(2)),
+              freeMargin: parseFloat((prevAcc.balance + totalFloating - prevAcc.margin).toFixed(2)),
+            }));
+            return updatedPositions;
+          }
+          return prevPositions;
+        });
+
+        return updatedQuotes;
       });
-    }, 500);
+    }, 400);
 
     return () => clearInterval(microTickInterval);
   }, []);

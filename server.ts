@@ -1456,13 +1456,27 @@ let cachedSessionsEntry: CacheEntry<any> | null = null;
 let cachedSignalsEntry: CacheEntry<any> | null = null;
 
 function buildQuotesData() {
-  return Object.values(FOREX_PAIRS).map(p => ({
-    ...p,
-    isSpreadAbnormal: p.spreadPips > 3.0,
-    isPriceSpike: Math.abs(p.changePercent24h) > 1.2,
-    lastUpdated: Date.now(),
-    orderBook: generateOrderBook(p),
-  }));
+  const now = Date.now();
+  return Object.values(FOREX_PAIRS).map(p => {
+    // Dynamic time-based micro variance for high concurrency and serverless environments
+    const wave1 = Math.sin(now / 3200 + p.digits * 7);
+    const wave2 = Math.cos(now / 8500 + p.digits * 3);
+    const wavePips = (wave1 * 0.45 + wave2 * 0.35) * (p.symbol === 'XAUUSD' ? 2.5 : 1.0);
+    const dynamicBid = parseFloat((p.bid + (wavePips * p.pipSize)).toFixed(p.digits));
+    const dynamicAsk = parseFloat((dynamicBid + (p.spreadPips * p.pipSize)).toFixed(p.digits));
+
+    return {
+      ...p,
+      bid: dynamicBid,
+      ask: dynamicAsk,
+      high24h: Math.max(p.high24h, dynamicAsk),
+      low24h: Math.min(p.low24h, dynamicBid),
+      isSpreadAbnormal: p.spreadPips > 3.0,
+      isPriceSpike: Math.abs(p.changePercent24h) > 1.2,
+      lastUpdated: now,
+      orderBook: generateOrderBook({ ...p, bid: dynamicBid, ask: dynamicAsk }),
+    };
+  });
 }
 
 // Background High-Speed Cache Warmer & Real-Time SSE Broadcaster (precomputes in RAM every 400ms)
