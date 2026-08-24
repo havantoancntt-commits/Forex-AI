@@ -96,6 +96,7 @@ interface TradingContextType {
   toggleTheme: () => void;
   audioAlertsEnabled: boolean;
   setAudioAlertsEnabled: (enabled: boolean) => void;
+  playNotificationSound: (type: 'success' | 'alert' | 'halt') => void;
   executeOrder: (params: {
     symbol: string;
     type: 'BUY' | 'SELL';
@@ -1576,6 +1577,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         toggleTheme,
         audioAlertsEnabled,
         setAudioAlertsEnabled,
+        playNotificationSound,
         executeOrder,
         closePosition,
         closeAllPositions,
