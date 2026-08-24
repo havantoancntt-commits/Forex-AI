@@ -193,9 +193,13 @@ export const AutoTradeTab: React.FC = () => {
     const pair = quotes.find(q => q.symbol === targetSymbol) || quotes[0];
 
     const currentPrice = pair ? pair.bid : 1.0850;
+    const pipSize = pair?.pipSize || 0.0001;
+    const digits = pair?.digits || 5;
     const isBuy = (pair?.changePercent24h ?? 0) >= 0;
-    const sl = isBuy ? Number((currentPrice - 0.0025).toFixed(5)) : Number((currentPrice + 0.0025).toFixed(5));
-    const tp = isBuy ? Number((currentPrice + 0.0060).toFixed(5)) : Number((currentPrice - 0.0060).toFixed(5));
+    const slDist = 35 * pipSize;
+    const tpDist = 70 * pipSize;
+    const sl = isBuy ? Number((currentPrice - slDist).toFixed(digits)) : Number((currentPrice + slDist).toFixed(digits));
+    const tp = isBuy ? Number((currentPrice + tpDist).toFixed(digits)) : Number((currentPrice - tpDist).toFixed(digits));
 
     addAuditLog(`[Auto-Engine Test] Simulating autonomous 12-Point Gate evaluation on ${targetSymbol}...`, 'info');
 
@@ -214,7 +218,7 @@ export const AutoTradeTab: React.FC = () => {
         setTestNotification(t.autotrade.testExecutionSuccess);
         setTimeout(() => setTestNotification(null), 5000);
       }
-    }, 800);
+    }, 600);
   };
 
   const activeAutoSignals = signals.filter(

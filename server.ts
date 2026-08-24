@@ -364,54 +364,7 @@ interface StoredPosition {
   strategyName?: string;
 }
 
-let openPositions: StoredPosition[] = [
-  {
-    id: 'POS-LIVE-001',
-    symbol: 'EURUSD',
-    type: 'BUY',
-    openPrice: 1.08320,
-    currentPrice: 1.08452,
-    lots: 1.0,
-    stopLoss: 1.07950,
-    takeProfit: 1.09250,
-    takeProfit2: 1.09650,
-    trailingStopActive: true,
-    trailingStopPips: 25,
-    isBreakEven: false,
-    openTime: Date.now() - 14400000,
-    pnl: 132.0,
-    pnlPips: 13.2,
-    pnlPercentage: 6.6,
-    commission: -3.5,
-    swap: 0.0,
-    accountMode: 'paper',
-    strategyName: 'Institutional Order Block Flow',
-    signalId: 'SIG-EURUSD-001',
-  },
-  {
-    id: 'POS-LIVE-002',
-    symbol: 'XAUUSD',
-    type: 'BUY',
-    openPrice: 2738.50,
-    currentPrice: 2748.50,
-    lots: 0.5,
-    stopLoss: 2724.00,
-    takeProfit: 2785.00,
-    takeProfit2: 2810.00,
-    trailingStopActive: true,
-    trailingStopPips: 80,
-    isBreakEven: true,
-    openTime: Date.now() - 7200000,
-    pnl: 500.0,
-    pnlPips: 100.0,
-    pnlPercentage: 25.0,
-    commission: -2.5,
-    swap: 0.0,
-    accountMode: 'paper',
-    strategyName: 'AI Multi-Timeframe Momentum',
-    signalId: 'SIG-XAUUSD-002',
-  },
-];
+let openPositions: StoredPosition[] = [];
 
 let tradeJournalLogs: any[] = [
   {
@@ -1781,54 +1734,59 @@ Instructions:
 
   // 8. API: Execute Order (Paper / Demo)
   app.post('/api/trading/order', (req, res) => {
-    const { symbol, type, lots, stopLoss, takeProfit, takeProfit2, takeProfit3, strategyName, signalId } = req.body;
-    
-    const quote = FOREX_PAIRS[symbol] || FOREX_PAIRS['EURUSD'];
-    const openPrice = type === 'BUY' ? quote.ask : quote.bid;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const { symbol = 'EURUSD', type = 'BUY', lots = 0.5, stopLoss, takeProfit, takeProfit2, takeProfit3, strategyName, signalId } = req.body || {};
+      
+      const quote = FOREX_PAIRS[symbol] || FOREX_PAIRS['EURUSD'];
+      const openPrice = type === 'BUY' ? quote.ask : quote.bid;
 
-    // Strict Risk Engine Check: Enforce Single Position Per Symbol to prevent duplicate trades
-    const existingSameSymbol = openPositions.find(p => p.symbol === symbol);
-    if (existingSameSymbol) {
-      return res.status(400).json({ error: `Anti-Duplicate Protection: An active trade for ${symbol} is already open (POS ${existingSameSymbol.id}).` });
+      // Strict Risk Engine Check: Enforce Single Position Per Symbol to prevent duplicate trades
+      const existingSameSymbol = openPositions.find(p => p.symbol === symbol);
+      if (existingSameSymbol) {
+        return res.status(400).json({ error: `Vị thế cho ${symbol} hiện đang mở (Mã ${existingSameSymbol.id}).` });
+      }
+
+      if (openPositions.length >= 8) {
+        return res.status(400).json({ error: 'Đã đạt giới hạn tối đa 8 vị thế mở cùng lúc.' });
+      }
+
+      const validLots = Math.max(0.01, Math.min(Number(lots) || 0.5, 10));
+      const slDist = 35 * (quote.pipSize || 0.0001);
+      const tpDist = 70 * (quote.pipSize || 0.0001);
+      const validSl = stopLoss !== undefined && Number(stopLoss) > 0 ? Number(stopLoss) : (type === 'BUY' ? openPrice - slDist : openPrice + slDist);
+      const validTp = takeProfit !== undefined && Number(takeProfit) > 0 ? Number(takeProfit) : (type === 'BUY' ? openPrice + tpDist : openPrice - tpDist);
+
+      const newPosition: StoredPosition = {
+        id: `POS-${symbol}-${Date.now().toString().slice(-4)}`,
+        symbol,
+        type: type as 'BUY' | 'SELL',
+        lots: validLots,
+        openPrice,
+        currentPrice: openPrice,
+        stopLoss: validSl,
+        takeProfit: validTp,
+        takeProfit2: takeProfit2 ? Number(takeProfit2) : undefined,
+        takeProfit3: takeProfit3 ? Number(takeProfit3) : undefined,
+        trailingStopActive: true,
+        trailingStopPips: 25,
+        isBreakEven: false,
+        openTime: Date.now(),
+        pnl: 0,
+        pnlPips: 0,
+        pnlPercentage: 0,
+        commission: - validLots * 6,
+        swap: 0,
+        accountMode: 'paper',
+        signalId,
+        strategyName: strategyName || 'AI Auto-Execution',
+      };
+
+      openPositions.unshift(newPosition);
+      res.json({ success: true, position: newPosition, timestamp: Date.now() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Server order error' });
     }
-
-    const riskPerTrade = (paperAccount.balance * 0.01); // 1% max
-    const slDistance = Math.abs(openPrice - stopLoss) / quote.pipSize;
-    if (slDistance <= 0) {
-      return res.status(400).json({ error: 'Invalid Stop Loss level.' });
-    }
-
-    if (openPositions.length >= 6) {
-      return res.status(400).json({ error: 'Risk Engine Rejection: Maximum Open Positions (6) reached.' });
-    }
-
-    const newPosition: StoredPosition = {
-      id: `POS-${symbol}-${Date.now().toString().slice(-4)}`,
-      symbol,
-      type: type as 'BUY' | 'SELL',
-      lots: Number(lots) || 0.5,
-      openPrice,
-      currentPrice: openPrice,
-      stopLoss: Number(stopLoss),
-      takeProfit: Number(takeProfit),
-      takeProfit2: takeProfit2 ? Number(takeProfit2) : undefined,
-      takeProfit3: takeProfit3 ? Number(takeProfit3) : undefined,
-      trailingStopActive: true,
-      trailingStopPips: 25,
-      isBreakEven: false,
-      openTime: Date.now(),
-      pnl: 0,
-      pnlPips: 0,
-      pnlPercentage: 0,
-      commission: - (Number(lots) || 0.5) * 6,
-      swap: 0,
-      accountMode: 'paper',
-      signalId,
-      strategyName: strategyName || 'AI Auto-Execution',
-    };
-
-    openPositions.unshift(newPosition);
-    res.json({ success: true, position: newPosition, timestamp: Date.now() });
   });
 
   // 9. API: Close Position
