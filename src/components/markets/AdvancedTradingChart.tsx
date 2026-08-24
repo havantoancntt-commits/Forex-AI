@@ -84,7 +84,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
       return enrichCandleData(rawCandles, digits);
     }
     return generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, digits);
-  }, [rawCandles, digits, selectedSymbol, timeframe, selectedQuote?.bid]);
+  }, [rawCandles, digits, selectedSymbol, timeframe]);
 
   // Sliced candles based on zoom/pan
   const displayCandles = useMemo(() => {
@@ -94,10 +94,15 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     return allEnrichedCandles.slice(start, end);
   }, [allEnrichedCandles, visibleCount, scrollOffset]);
 
-  // Smart Money Concepts Detection on visible data
+  // Smart Money Concepts Detection on visible data (memoized to avoid re-evaluating on sub-pip micro-ticks)
+  const smcMemoKey = displayCandles.length > 2
+    ? `${displayCandles.length}_${displayCandles[0]?.timestamp}_${displayCandles[displayCandles.length - 2]?.close}`
+    : 'empty';
+
   const smcData = useMemo(() => {
     return detectSmartMoneyConcepts(displayCandles, timeframe);
-  }, [displayCandles, timeframe]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [smcMemoKey, timeframe]);
 
   // Relevant active signals & positions for selected symbol
   const activeSignal = signals.find(s => s.symbol === selectedSymbol && (s.status === 'ACTIVE' || s.status === 'WAITING'));

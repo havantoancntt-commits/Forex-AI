@@ -101,8 +101,23 @@ export const MarketsTab: React.FC = () => {
         if (isMounted) setIsLoadingCandles(false);
       });
 
+    // Background incremental sync every 5 seconds to lock closed bars
+    const syncInterval = setInterval(() => {
+      if (!isMounted) return;
+      fetch(`/api/market/candles?symbol=${selectedSymbol}&timeframe=${timeframe}`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (isMounted && data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
+            candleCacheRef.current.set(cacheKey, data.candles);
+            setCandles(data.candles);
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+
     return () => {
       isMounted = false;
+      clearInterval(syncInterval);
       controller.abort();
     };
   }, [selectedSymbol, timeframe, selectedQuote?.digits]);

@@ -132,12 +132,17 @@ export function calculateMACD(closes: number[], fastPeriod = 12, slowPeriod = 26
 }
 
 /**
- * Enriches raw candles with full technical indicators & Heikin-Ashi transformations
+ * Enriches raw candles with full technical indicators & Heikin-Ashi transformations with high-speed performance
  */
 export function enrichCandleData(rawCandles: any[], digits = 5): CandleData[] {
   if (!rawCandles || rawCandles.length === 0) return [];
 
-  const closes = rawCandles.map(c => Number(c.close));
+  const len = rawCandles.length;
+  const closes = new Array<number>(len);
+  for (let i = 0; i < len; i++) {
+    closes[i] = Number(rawCandles[i].close);
+  }
+
   const ema20 = calculateEMA(closes, 20);
   const ema50 = calculateEMA(closes, 50);
   const ema200 = calculateEMA(closes, 200);
@@ -145,36 +150,35 @@ export function enrichCandleData(rawCandles: any[], digits = 5): CandleData[] {
   const rsi = calculateRSI(closes, 14);
   const macd = calculateMACD(closes, 12, 26, 9);
 
-  // Heikin Ashi values
-  const haCandles: { haOpen: number; haHigh: number; haLow: number; haClose: number }[] = [];
+  const result: CandleData[] = new Array(len);
+  let prevHaOpen = 0;
+  let prevHaClose = 0;
 
-  for (let i = 0; i < rawCandles.length; i++) {
+  for (let i = 0; i < len; i++) {
     const c = rawCandles[i];
-    const haClose = (c.open + c.high + c.low + c.close) / 4;
-    let haOpen = c.open;
+    const open = Number(c.open);
+    const high = Number(c.high);
+    const low = Number(c.low);
+    const close = closes[i];
+
+    // Fast Heikin-Ashi
+    const haClose = (open + high + low + close) * 0.25;
+    let haOpen = open;
     if (i > 0) {
-      const prevHa = haCandles[i - 1];
-      haOpen = (prevHa.haOpen + prevHa.haClose) / 2;
+      haOpen = (prevHaOpen + prevHaClose) * 0.5;
     }
-    const haHigh = Math.max(c.high, haOpen, haClose);
-    const haLow = Math.min(c.low, haOpen, haClose);
+    const haHigh = Math.max(high, haOpen, haClose);
+    const haLow = Math.min(low, haOpen, haClose);
+    prevHaOpen = haOpen;
+    prevHaClose = haClose;
 
-    haCandles.push({
-      haOpen: parseFloat(haOpen.toFixed(digits)),
-      haHigh: parseFloat(haHigh.toFixed(digits)),
-      haLow: parseFloat(haLow.toFixed(digits)),
-      haClose: parseFloat(haClose.toFixed(digits)),
-    });
-  }
-
-  return rawCandles.map((c, i) => {
-    return {
+    result[i] = {
       time: c.time,
-      timestamp: c.timestamp || Date.now() - (rawCandles.length - i) * 60000,
-      open: parseFloat(Number(c.open).toFixed(digits)),
-      high: parseFloat(Number(c.high).toFixed(digits)),
-      low: parseFloat(Number(c.low).toFixed(digits)),
-      close: parseFloat(Number(c.close).toFixed(digits)),
+      timestamp: c.timestamp || (Date.now() - (len - i) * 60000),
+      open: parseFloat(open.toFixed(digits)),
+      high: parseFloat(high.toFixed(digits)),
+      low: parseFloat(low.toFixed(digits)),
+      close: parseFloat(close.toFixed(digits)),
       volume: c.volume || 1000,
       ema20: ema20[i] !== undefined ? parseFloat(ema20[i]!.toFixed(digits)) : undefined,
       ema50: ema50[i] !== undefined ? parseFloat(ema50[i]!.toFixed(digits)) : undefined,
@@ -186,10 +190,15 @@ export function enrichCandleData(rawCandles: any[], digits = 5): CandleData[] {
       macd: macd.macdLine[i] !== undefined ? parseFloat(macd.macdLine[i]!.toFixed(digits + 1)) : 0,
       signal: macd.signalLine[i] !== undefined ? parseFloat(macd.signalLine[i]!.toFixed(digits + 1)) : 0,
       histogram: macd.histogram[i] !== undefined ? parseFloat(macd.histogram[i]!.toFixed(digits + 1)) : 0,
-      atr: c.atr || 0.0015,
-      ...haCandles[i],
+      atr: c.atr || (0.0015),
+      haOpen: parseFloat(haOpen.toFixed(digits)),
+      haHigh: parseFloat(haHigh.toFixed(digits)),
+      haLow: parseFloat(haLow.toFixed(digits)),
+      haClose: parseFloat(haClose.toFixed(digits)),
     };
-  });
+  }
+
+  return result;
 }
 
 /**

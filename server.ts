@@ -465,40 +465,65 @@ const ECONOMIC_NEWS = [
   },
 ];
 
-// Helper to generate simulated candles for chart
-function generateCandles(symbol: string, timeframe: string, count = 60) {
+interface StoredCandle {
+  time: string;
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ema20?: number;
+  ema50?: number;
+  ema200?: number;
+  rsi?: number;
+  atr?: number;
+  upperBB?: number;
+  lowerBB?: number;
+}
+
+const CANDLE_STORES = new Map<string, StoredCandle[]>();
+const CANDLE_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1'];
+const CANDLE_INTERVAL_MS: Record<string, number> = {
+  M1: 60 * 1000,
+  M5: 5 * 60 * 1000,
+  M15: 15 * 60 * 1000,
+  M30: 30 * 60 * 1000,
+  H1: 60 * 60 * 1000,
+  H4: 4 * 60 * 60 * 1000,
+  D1: 24 * 60 * 60 * 1000,
+  W1: 7 * 24 * 60 * 60 * 1000,
+};
+
+function formatCandleTime(timestamp: number, timeframe: string): string {
+  const date = new Date(timestamp);
+  if (timeframe === 'D1' || timeframe === 'W1') {
+    return date.toISOString().split('T')[0];
+  }
+  return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+}
+
+// Generate continuous seed history for a symbol and timeframe
+function seedCandleHistory(symbol: string, timeframe: string, count = 65): StoredCandle[] {
   const pair = FOREX_PAIRS[symbol] || FOREX_PAIRS['EURUSD'];
   const basePrice = pair.bid;
   const pip = pair.pipSize;
-  const candles = [];
+  const intervalMs = CANDLE_INTERVAL_MS[timeframe] || 5 * 60 * 1000;
   const now = Date.now();
-  
-  let tfMinutes = 5;
-  if (timeframe === 'M1') tfMinutes = 1;
-  if (timeframe === 'M5') tfMinutes = 5;
-  if (timeframe === 'M15') tfMinutes = 15;
-  if (timeframe === 'M30') tfMinutes = 30;
-  if (timeframe === 'H1') tfMinutes = 60;
-  if (timeframe === 'H4') tfMinutes = 240;
-  if (timeframe === 'D1') tfMinutes = 1440;
-  if (timeframe === 'W1') tfMinutes = 10080;
+  const candles: StoredCandle[] = [];
 
-  const tfMs = tfMinutes * 60 * 1000;
-  let currentClose = basePrice - (count * 1.5 * pip * (Math.sin(count * 0.1)));
+  let currentClose = basePrice - (count * 0.8 * pip * Math.sin(count * 0.15));
 
   for (let i = count; i >= 0; i--) {
-    const timestamp = now - (i * tfMs);
-    const date = new Date(timestamp);
-    const timeStr = tfMinutes >= 1440 
-      ? date.toISOString().split('T')[0] 
-      : `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+    const timestamp = Math.floor((now - i * intervalMs) / intervalMs) * intervalMs;
+    const timeStr = formatCandleTime(timestamp, timeframe);
 
-    const delta = (Math.sin(i * 0.4) * 5 + (Math.random() - 0.48) * 6) * pip;
+    const delta = (Math.sin(i * 0.35) * 4.2 + (Math.sin(i * 1.1) * 2.2)) * pip;
     const open = currentClose;
-    const close = open + delta;
-    const high = Math.max(open, close) + Math.random() * 4 * pip;
-    const low = Math.min(open, close) - Math.random() * 4 * pip;
-    const volume = Math.floor(1000 + Math.random() * 4000);
+    const close = i === 0 ? basePrice : open + delta;
+    const high = Math.max(open, close) + Math.abs(Math.cos(i * 0.7)) * 2.5 * pip;
+    const low = Math.min(open, close) - Math.abs(Math.sin(i * 0.7)) * 2.5 * pip;
+    const volume = Math.floor(1200 + (Math.sin(i) + 1) * 1800);
 
     currentClose = close;
 
@@ -510,24 +535,94 @@ function generateCandles(symbol: string, timeframe: string, count = 60) {
       low: parseFloat(low.toFixed(pair.digits)),
       close: parseFloat(close.toFixed(pair.digits)),
       volume,
-      ema20: parseFloat((close - 2 * pip).toFixed(pair.digits)),
-      ema50: parseFloat((close - 5 * pip).toFixed(pair.digits)),
-      ema200: parseFloat((close - 12 * pip).toFixed(pair.digits)),
-      rsi: Math.floor(45 + Math.sin(i * 0.3) * 25 + Math.random() * 8),
-      atr: parseFloat((15 * pip).toFixed(pair.digits)),
-      upperBB: parseFloat((close + 18 * pip).toFixed(pair.digits)),
-      lowerBB: parseFloat((close - 18 * pip).toFixed(pair.digits)),
+      ema20: parseFloat((close - 1.5 * pip).toFixed(pair.digits)),
+      ema50: parseFloat((close - 4 * pip).toFixed(pair.digits)),
+      ema200: parseFloat((close - 9 * pip).toFixed(pair.digits)),
+      rsi: Math.floor(48 + Math.sin(i * 0.25) * 22),
+      atr: parseFloat((12 * pip).toFixed(pair.digits)),
+      upperBB: parseFloat((close + 14 * pip).toFixed(pair.digits)),
+      lowerBB: parseFloat((close - 14 * pip).toFixed(pair.digits)),
     });
   }
 
-  // Ensure latest close matches current bid
+  // Ensure active candle matches exact live bid
   if (candles.length > 0) {
-    candles[candles.length - 1].close = pair.bid;
-    candles[candles.length - 1].high = Math.max(candles[candles.length - 1].high, pair.bid);
-    candles[candles.length - 1].low = Math.min(candles[candles.length - 1].low, pair.bid);
+    const last = candles[candles.length - 1];
+    last.close = pair.bid;
+    last.high = Math.max(last.high, pair.bid);
+    last.low = Math.min(last.low, pair.bid);
   }
 
   return candles;
+}
+
+// Initialize all symbol/timeframe candle stores on startup
+function initAllCandleStores() {
+  Object.keys(FOREX_PAIRS).forEach(symbol => {
+    CANDLE_TIMEFRAMES.forEach(tf => {
+      const key = `${symbol}_${tf}`;
+      CANDLE_STORES.set(key, seedCandleHistory(symbol, tf, 65));
+    });
+  });
+}
+initAllCandleStores();
+
+// Update active candle in-memory on each sub-second tick
+function updateCandlesOnLiveTick(symbol: string, currentBid: number) {
+  const pair = FOREX_PAIRS[symbol];
+  if (!pair) return;
+  const now = Date.now();
+
+  CANDLE_TIMEFRAMES.forEach(tf => {
+    const key = `${symbol}_${tf}`;
+    let store = CANDLE_STORES.get(key);
+    if (!store || store.length === 0) {
+      store = seedCandleHistory(symbol, tf, 65);
+      CANDLE_STORES.set(key, store);
+    }
+
+    const intervalMs = CANDLE_INTERVAL_MS[tf] || 5 * 60 * 1000;
+    const last = store[store.length - 1];
+
+    if (now >= last.timestamp + intervalMs) {
+      // New candle bar started
+      const newTimestamp = Math.floor(now / intervalMs) * intervalMs;
+      const newCandle: StoredCandle = {
+        time: formatCandleTime(newTimestamp, tf),
+        timestamp: newTimestamp,
+        open: last.close,
+        high: Math.max(last.close, currentBid),
+        low: Math.min(last.close, currentBid),
+        close: currentBid,
+        volume: Math.floor(100 + Math.random() * 80),
+        ema20: parseFloat((currentBid - 1.5 * pair.pipSize).toFixed(pair.digits)),
+        ema50: parseFloat((currentBid - 4 * pair.pipSize).toFixed(pair.digits)),
+        ema200: parseFloat((currentBid - 9 * pair.pipSize).toFixed(pair.digits)),
+        rsi: last.rsi || 50,
+      };
+      store.push(newCandle);
+      if (store.length > 80) {
+        store.shift();
+      }
+    } else {
+      // Update active candle in place (O(1) continuous update)
+      last.close = currentBid;
+      if (currentBid > last.high) last.high = currentBid;
+      if (currentBid < last.low) last.low = currentBid;
+      last.volume += 1;
+    }
+  });
+}
+
+// Fast O(1) query helper for candles
+function getCandles(symbol: string, timeframe: string): StoredCandle[] {
+  const key = `${symbol}_${timeframe}`;
+  let store = CANDLE_STORES.get(key);
+  if (!store || store.length === 0) {
+    store = seedCandleHistory(symbol, timeframe, 65);
+    CANDLE_STORES.set(key, store);
+  }
+  return store;
 }
 
 // Helper to generate Level 2 Order Book Depth (DOM)
@@ -1016,6 +1111,9 @@ setInterval(() => {
     pair.high24h = Math.max(pair.high24h, pair.ask);
     pair.low24h = Math.min(pair.low24h, pair.bid);
     pair.lastUpdated = Date.now();
+
+    // Synchronize persistent in-memory candlestick ring buffers
+    updateCandlesOnLiveTick(key, pair.bid);
   });
 
   // Recalculate floating P/L, Trailing Stops, Break-Even & Auto TP/SL triggers
@@ -1569,11 +1667,12 @@ async function startServer() {
     res.json(sessionData);
   });
 
-  // 2. API: Candles
+  // 2. API: Candles (O(1) Instant Retrieval from Persistent Ring Buffer)
   app.get('/api/market/candles', (req, res) => {
-    const symbol = (req.query.symbol as string) || 'EURUSD';
+    const symbol = ((req.query.symbol as string) || 'EURUSD').toUpperCase();
     const timeframe = (req.query.timeframe as string) || 'H1';
-    const candles = generateCandles(symbol, timeframe, 60);
+    const candles = getCandles(symbol, timeframe);
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({ symbol, timeframe, candles, timestamp: Date.now() });
   });
 
