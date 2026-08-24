@@ -47,6 +47,11 @@ interface TradingContextType {
   setIsGlobalShareModalOpen: (open: boolean) => void;
   isAppInstallModalOpen: boolean;
   setIsAppInstallModalOpen: (open: boolean) => void;
+  isOrderModalOpen: boolean;
+  setIsOrderModalOpen: (open: boolean) => void;
+  orderModalConfig: { symbol?: string; defaultType?: 'BUY' | 'SELL'; defaultLots?: number; signal?: AISignal } | null;
+  openOrderModal: (config?: { symbol?: string; defaultType?: 'BUY' | 'SELL'; defaultLots?: number; signal?: AISignal }) => void;
+  closeOrderModal: () => void;
   backupStatus: BackupStatus;
   snapshots: DataBackupSnapshot[];
   createCheckpointSnapshot: (name?: string) => Promise<boolean>;
@@ -269,6 +274,29 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isLiveConfirmModalOpen, setIsLiveConfirmModalOpen] = useState<boolean>(false);
   const [isGlobalShareModalOpen, setIsGlobalShareModalOpen] = useState<boolean>(false);
   const [isAppInstallModalOpen, setIsAppInstallModalOpen] = useState<boolean>(false);
+  const [isOrderModalOpen, setIsOrderModalOpen] = useState<boolean>(false);
+  const [orderModalConfig, setOrderModalConfig] = useState<{
+    symbol?: string;
+    defaultType?: 'BUY' | 'SELL';
+    defaultLots?: number;
+    signal?: AISignal;
+  } | null>(null);
+
+  const openOrderModal = useCallback((config?: {
+    symbol?: string;
+    defaultType?: 'BUY' | 'SELL';
+    defaultLots?: number;
+    signal?: AISignal;
+  }) => {
+    setOrderModalConfig(config || null);
+    setIsOrderModalOpen(true);
+  }, []);
+
+  const closeOrderModal = useCallback(() => {
+    setIsOrderModalOpen(false);
+    setOrderModalConfig(null);
+  }, []);
+
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(true);
   const lastServerPayloadTimeRef = useRef<number>(Date.now());
@@ -1539,6 +1567,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setIsOnboardingOpen,
         isLiveConfirmModalOpen,
         setIsLiveConfirmModalOpen,
+        isOrderModalOpen,
+        setIsOrderModalOpen,
+        orderModalConfig,
+        openOrderModal,
+        closeOrderModal,
         theme,
         toggleTheme,
         audioAlertsEnabled,

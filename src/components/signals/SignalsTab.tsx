@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 
 export const SignalsTab: React.FC = () => {
-  const { signals, executeOrder, riskSettings, t, setIsGlobalShareModalOpen } = useTrading();
+  const { signals, executeOrder, riskSettings, t, setIsGlobalShareModalOpen, openOrderModal } = useTrading();
   const { isVip, setIsPaymentModalOpen, setIsAuthModalOpen } = useAuthAndPayment();
   const [tierFilter, setTierFilter] = useState<string>('ALL');
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>('SIG-EURUSD-001');
@@ -370,11 +370,16 @@ export const SignalsTab: React.FC = () => {
                         </button>
 
                         <button
-                          onClick={() => handleExecute(sig)}
-                          className="flex-2 sm:flex-none py-2.5 px-5 rounded-xl bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 transition-all whitespace-nowrap"
+                          onClick={() => openOrderModal({
+                            symbol: sig.symbol,
+                            defaultType: sig.action as 'BUY' | 'SELL',
+                            defaultLots: 0.5,
+                            signal: sig,
+                          })}
+                          className="flex-2 sm:flex-none py-2.5 px-5 rounded-xl bg-gradient-to-r from-[#00FF88] to-[#00F090] hover:brightness-110 text-[#0A0B0D] font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 transition-all whitespace-nowrap"
                         >
                           <Zap className="w-4 h-4 fill-current" />
-                          <span>{t.signals.executeBtn} (0.50 Lot)</span>
+                          <span>Mở Lệnh Thông Minh (Smart Order)</span>
                         </button>
                       </div>
                     </div>

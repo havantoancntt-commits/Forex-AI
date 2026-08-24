@@ -41,6 +41,7 @@ export const MarketsTab: React.FC = () => {
     account,
     riskSettings,
     executeOrder,
+    openOrderModal,
     t,
   } = useTrading();
 
@@ -409,7 +410,7 @@ export const MarketsTab: React.FC = () => {
       </div>
 
       {/* 6. Execution Order Pad with Risk Calculator */}
-      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-4">
+      <div className="bg-[#0E1013] border border-white/10 rounded-xl p-5 space-y-4 shadow-xl">
         <div className="flex items-center justify-between border-b border-white/5 pb-3">
           <div className="flex items-center gap-2">
             <Zap className="w-4 h-4 text-[#F27D26]" />
@@ -417,39 +418,58 @@ export const MarketsTab: React.FC = () => {
               {t.markets.orderPad} & {t.markets.positionSizing}
             </h2>
           </div>
-          <span className="text-[9px] font-mono text-[#00FF88] uppercase font-bold">● Risk Gate Passed</span>
+          <div className="flex items-center gap-3">
+            <span className="text-[9px] font-mono text-[#00FF88] uppercase font-bold flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] animate-ping" />
+              Realtime ECN Tick Engine
+            </span>
+            <button
+              onClick={() => openOrderModal({
+                symbol: selectedSymbol,
+                defaultType: orderType,
+                defaultLots: customLots,
+              })}
+              className="px-2.5 py-1 rounded bg-[#00FF88]/10 hover:bg-[#00FF88]/20 border border-[#00FF88]/30 text-[#00FF88] font-mono text-[10px] font-bold flex items-center gap-1.5 transition-all"
+              title="Mở Smart Order Execution Terminal chuyên nghiệp"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Smart Terminal</span>
+            </button>
+          </div>
         </div>
 
         {/* Buy / Sell Selector */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-3">
           <button
             onClick={() => setOrderType('BUY')}
-            className={`py-3 rounded font-mono font-black text-xs uppercase flex items-center justify-center gap-2 transition-all ${
+            className={`py-3.5 rounded-xl font-mono font-black text-xs uppercase flex items-center justify-center gap-2 transition-all active:scale-[0.98] ${
               orderType === 'BUY'
-                ? 'bg-[#00FF88] text-[#0A0B0D] shadow-[0_0_10px_rgba(0,255,136,0.3)]'
-                : 'bg-[#16171A] text-white/50 border border-white/5 hover:text-white'
+                ? 'bg-gradient-to-r from-[#00FF88] to-[#00F090] text-[#0A0B0D] shadow-[0_0_15px_rgba(0,255,136,0.35)]'
+                : 'bg-[#16171A] text-white/60 border border-white/5 hover:text-white hover:bg-white/5'
             }`}
           >
             <ArrowUpRight className="w-4 h-4" />
-            {t.markets.buyLong} ({selectedQuote?.ask})
+            <span>{t.markets.buyLong}</span>
+            <span className="text-[11px] opacity-90">({selectedQuote?.ask})</span>
           </button>
           <button
             onClick={() => setOrderType('SELL')}
-            className={`py-3 rounded font-mono font-black text-xs uppercase flex items-center justify-center gap-2 transition-all ${
+            className={`py-3.5 rounded-xl font-mono font-black text-xs uppercase flex items-center justify-center gap-2 transition-all active:scale-[0.98] ${
               orderType === 'SELL'
-                ? 'bg-[#FF3B3B] text-white shadow-[0_0_10px_rgba(255,59,59,0.3)]'
-                : 'bg-[#16171A] text-white/50 border border-white/5 hover:text-white'
+                ? 'bg-gradient-to-r from-[#FF3366] to-[#FF3B3B] text-white shadow-[0_0_15px_rgba(255,51,102,0.35)]'
+                : 'bg-[#16171A] text-white/60 border border-white/5 hover:text-white hover:bg-white/5'
             }`}
           >
             <ArrowDownRight className="w-4 h-4" />
-            {t.markets.sellShort} ({selectedQuote?.bid})
+            <span>{t.markets.sellShort}</span>
+            <span className="text-[11px] opacity-90">({selectedQuote?.bid})</span>
           </button>
         </div>
 
         {/* Controls Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
           {/* Risk % Selector */}
-          <div className="bg-[#16171A] p-3.5 rounded border border-white/5 space-y-2">
+          <div className="bg-[#16171A] p-3.5 rounded-xl border border-white/5 space-y-2">
             <div className="flex justify-between text-white/50 text-[10px] uppercase">
               <span>{t.markets.riskPerTrade}</span>
               <span className="text-[#00FF88] font-bold">{riskPercent}% (${(account.balance * (riskPercent / 100)).toFixed(0)})</span>
@@ -459,8 +479,8 @@ export const MarketsTab: React.FC = () => {
                 <button
                   key={val}
                   onClick={() => setRiskPercent(val)}
-                  className={`flex-1 py-1 rounded font-bold text-[10px] ${
-                    riskPercent === val ? 'bg-[#00FF88] text-[#0A0B0D]' : 'bg-white/5 text-white/60 hover:text-white'
+                  className={`flex-1 py-1 rounded font-bold text-[10px] transition-all ${
+                    riskPercent === val ? 'bg-[#00FF88] text-[#0A0B0D] shadow-[0_0_8px_rgba(0,255,136,0.3)]' : 'bg-white/5 text-white/60 hover:text-white'
                   }`}
                 >
                   {val}%
@@ -470,55 +490,65 @@ export const MarketsTab: React.FC = () => {
           </div>
 
           {/* Stop Loss Input */}
-          <div className="bg-[#16171A] p-3.5 rounded border border-white/5 space-y-2">
+          <div className="bg-[#16171A] p-3.5 rounded-xl border border-white/5 space-y-2">
             <div className="flex justify-between text-white/50 text-[10px] uppercase">
-              <span>{t.markets.slDistance}</span>
+              <span>{t.markets.slDistance} ({customSlPips} pips)</span>
               <span className="text-[#FF3B3B] font-bold">{calculatedSlPrice}</span>
             </div>
             <input
               type="number"
               value={customSlPips}
               onChange={e => setCustomSlPips(Math.max(5, Number(e.target.value)))}
-              className="w-full bg-[#0A0B0D] border border-white/10 rounded px-2.5 py-1 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
+              className="w-full bg-[#0A0B0D] border border-white/10 rounded-lg px-2.5 py-1.5 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
             />
           </div>
 
           {/* Take Profit Input */}
-          <div className="bg-[#16171A] p-3.5 rounded border border-white/5 space-y-2">
+          <div className="bg-[#16171A] p-3.5 rounded-xl border border-white/5 space-y-2">
             <div className="flex justify-between text-white/50 text-[10px] uppercase">
-              <span>{t.markets.tpDistance}</span>
+              <span>{t.markets.tpDistance} ({customTpPips} pips)</span>
               <span className="text-[#00FF88] font-bold">{calculatedTpPrice}</span>
             </div>
             <input
               type="number"
               value={customTpPips}
               onChange={e => setCustomTpPips(Math.max(5, Number(e.target.value)))}
-              className="w-full bg-[#0A0B0D] border border-white/10 rounded px-2.5 py-1 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
+              className="w-full bg-[#0A0B0D] border border-white/10 rounded-lg px-2.5 py-1.5 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
             />
           </div>
         </div>
 
         {/* Summary and Submit */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-[#16171A] p-3.5 rounded border border-white/5">
-          <div className="font-mono text-xs text-white/70 space-y-0.5">
-            <div>{t.markets.calculatedSize}: <strong className="text-[#00FF88]">{customLots} {t.positions.lots}</strong></div>
-            <div className="text-[10px] text-white/40">
-              Risk/Reward: <strong className="text-white">1:{(customTpPips / customSlPips).toFixed(2)}</strong> • Margin: ${(customLots * 1000).toFixed(0)}
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-[#16171A] p-4 rounded-xl border border-white/5">
+          <div className="font-mono text-xs text-white/70 space-y-1">
+            <div className="flex items-center gap-2">
+              <span>{t.markets.calculatedSize}:</span>
+              <strong className="text-[#00FF88] text-sm">{customLots} {t.positions.lots}</strong>
+              <span className="text-[10px] text-white/40">(${((customLots * 100000) / 100).toFixed(0)} Margin)</span>
+            </div>
+            <div className="text-[10px] text-white/40 flex items-center gap-2">
+              <span>R:R Ratio: <strong className="text-white">1:{(customTpPips / customSlPips).toFixed(2)}</strong></span>
+              <span>•</span>
+              <span>Max Loss: <strong className="text-[#FF3B3B]">-${(customLots * customSlPips * 10).toFixed(1)}</strong></span>
+              <span>•</span>
+              <span>Target Profit: <strong className="text-[#00FF88]">+${(customLots * customTpPips * 10).toFixed(1)}</strong></span>
             </div>
           </div>
 
-          <button
-            onClick={handleExecuteOrderPad}
-            disabled={isSubmitting}
-            className={`w-full sm:w-auto px-6 py-2.5 rounded font-mono font-bold text-xs uppercase flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 ${
-              orderType === 'BUY'
-                ? 'bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] shadow-[0_0_10px_rgba(0,255,136,0.3)]'
-                : 'bg-[#FF3B3B] hover:bg-[#FF3B3B]/90 text-white shadow-[0_0_10px_rgba(255,59,59,0.3)]'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            {isSubmitting ? t.common.loading : `${orderType === 'BUY' ? t.markets.buyLong : t.markets.sellShort}`}
-          </button>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <button
+              onClick={handleExecuteOrderPad}
+              disabled={isSubmitting}
+              className={`flex-1 sm:flex-initial px-6 py-3 rounded-xl font-mono font-bold text-xs uppercase flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 ${
+                orderType === 'BUY'
+                  ? 'bg-gradient-to-r from-[#00FF88] to-[#00F090] hover:brightness-110 text-[#0A0B0D] shadow-[0_0_12px_rgba(0,255,136,0.3)]'
+                  : 'bg-gradient-to-r from-[#FF3366] to-[#FF3B3B] hover:brightness-110 text-white shadow-[0_0_12px_rgba(255,51,102,0.3)]'
+              }`}
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              {isSubmitting ? t.common.loading : `Khớp Lệnh ${orderType === 'BUY' ? t.markets.buyLong : t.markets.sellShort}`}
+            </button>
+          </div>
         </div>
       </div>
 

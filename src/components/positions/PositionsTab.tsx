@@ -24,10 +24,11 @@ import {
   Check,
   RotateCcw,
   Share2,
+  PlusCircle,
 } from 'lucide-react';
 
 export const PositionsTab: React.FC = () => {
-  const { positions, journalLogs, closePosition, closeAllPositions, modifyPosition, account, language, t, setIsGlobalShareModalOpen } = useTrading();
+  const { positions, journalLogs, closePosition, closeAllPositions, modifyPosition, account, language, t, setIsGlobalShareModalOpen, openOrderModal } = useTrading();
   const [activeSubTab, setActiveSubTab] = useState<'OPEN' | 'HISTORY'>('OPEN');
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
   const [modSl, setModSl] = useState<number>(0);
@@ -96,16 +97,27 @@ export const PositionsTab: React.FC = () => {
             </div>
           </div>
 
-          {/* Close All Button (High-End ECN Action) */}
-          {positions.length > 0 && (
+          {/* Action Buttons */}
+          <div className="flex items-center gap-2 flex-wrap self-stretch sm:self-auto">
             <button
-              onClick={() => setShowCloseAllConfirm(true)}
-              className="py-2 px-3.5 rounded-xl bg-gradient-to-r from-[#FF3B3B]/20 to-[#FF3B3B]/10 hover:from-[#FF3B3B]/30 hover:to-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/40 hover:border-[#FF3B3B] text-xs font-mono font-bold flex items-center justify-center gap-2 transition-all shadow-[0_0_12px_rgba(255,59,59,0.2)] active:scale-95 whitespace-nowrap self-stretch sm:self-auto"
+              onClick={() => openOrderModal()}
+              className="flex-1 sm:flex-initial py-2 px-3.5 rounded-xl bg-gradient-to-r from-[#00FF88] to-[#00F090] hover:brightness-110 text-[#08090C] text-xs font-mono font-black flex items-center justify-center gap-1.5 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 whitespace-nowrap"
             >
-              <Flame className="w-4 h-4 text-[#FF3B3B]" />
-              <span>{t.positions.closeAllPositions} ({positions.length})</span>
+              <PlusCircle className="w-4 h-4" />
+              <span>+ Mở Lệnh Mới</span>
             </button>
-          )}
+
+            {/* Close All Button (High-End ECN Action) */}
+            {positions.length > 0 && (
+              <button
+                onClick={() => setShowCloseAllConfirm(true)}
+                className="py-2 px-3.5 rounded-xl bg-gradient-to-r from-[#FF3B3B]/20 to-[#FF3B3B]/10 hover:from-[#FF3B3B]/30 hover:to-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/40 hover:border-[#FF3B3B] text-xs font-mono font-bold flex items-center justify-center gap-2 transition-all shadow-[0_0_12px_rgba(255,59,59,0.2)] active:scale-95 whitespace-nowrap"
+              >
+                <Flame className="w-4 h-4 text-[#FF3B3B]" />
+                <span>{t.positions.closeAllPositions} ({positions.length})</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Sub Tabs Switcher */}

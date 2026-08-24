@@ -42,6 +42,7 @@ export const DashboardTab: React.FC = () => {
     economicNews,
     recentAuditLogs,
     riskSettings,
+    openOrderModal,
     t,
   } = useTrading();
 
@@ -322,11 +323,16 @@ export const DashboardTab: React.FC = () => {
                       {t.signals.strategy}: <span className="text-white/80">{sig.strategyName}</span>
                     </div>
                     <button
-                      onClick={() => handleQuickExecuteSignal(sig)}
-                      className="py-1.5 px-3 rounded bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] text-xs font-mono font-black uppercase tracking-tight flex items-center gap-1.5 transition-all shadow-[0_0_8px_rgba(0,255,136,0.3)] active:scale-95"
+                      onClick={() => openOrderModal({
+                        symbol: sig.symbol,
+                        defaultType: sig.action as 'BUY' | 'SELL',
+                        defaultLots: 0.5,
+                        signal: sig,
+                      })}
+                      className="py-1.5 px-3 rounded bg-gradient-to-r from-[#00FF88] to-[#00F090] hover:brightness-110 text-[#0A0B0D] text-xs font-mono font-black uppercase tracking-tight flex items-center gap-1.5 transition-all shadow-[0_0_8px_rgba(0,255,136,0.3)] active:scale-95"
                     >
                       <Zap className="w-3.5 h-3.5 fill-current" />
-                      {t.signals.executeBtn} (0.5 Lot)
+                      Mở Lệnh Smart Order
                     </button>
                   </div>
                 </div>

@@ -18,6 +18,7 @@ import { LanguageSelectorModal } from './components/common/LanguageSelectorModal
 import { DataVaultModal } from './components/common/DataVaultModal';
 import { GlobalShareViralModal } from './components/common/GlobalShareViralModal';
 import { GlobalAppInstallModal } from './components/common/GlobalAppInstallModal';
+import { SmartOrderExecutionModal } from './components/trading/SmartOrderExecutionModal';
 
 // Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
@@ -45,6 +46,9 @@ const MainContent: React.FC = () => {
     setIsGlobalShareModalOpen,
     isAppInstallModalOpen,
     setIsAppInstallModalOpen,
+    isOrderModalOpen,
+    closeOrderModal,
+    orderModalConfig,
   } = useTrading();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
@@ -128,6 +132,14 @@ const MainContent: React.FC = () => {
       <GlobalAppInstallModal
         isOpen={isAppInstallModalOpen}
         onClose={() => setIsAppInstallModalOpen(false)}
+      />
+      <SmartOrderExecutionModal
+        isOpen={isOrderModalOpen}
+        onClose={closeOrderModal}
+        initialSymbol={orderModalConfig?.symbol}
+        initialType={orderModalConfig?.defaultType}
+        initialLots={orderModalConfig?.defaultLots}
+        sourceSignal={orderModalConfig?.signal}
       />
     </div>
   );
