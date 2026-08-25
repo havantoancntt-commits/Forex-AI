@@ -466,18 +466,20 @@ export const SignalsTab: React.FC = () => {
 
                   {/* Action row if not NO_TRADE */}
                   {!isNoTrade && (
-                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-white/5">
-                      <div className="text-xs text-white/50 font-mono">
-                        Mức vô hiệu: <strong className="text-[#FF3B3B]">{sig.invalidationLevel}</strong> • Kích hoạt Trailing: <strong className="text-white">+{sig.trailingStopTriggerPips}p</strong>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-3 border-t border-white/5">
+                      <div className="text-xs text-white/60 font-mono flex items-center gap-2 flex-wrap">
+                        <span>Mức vô hiệu: <strong className="text-[#FF3B3B]">{sig.invalidationLevel}</strong></span>
+                        <span className="text-white/20">•</span>
+                        <span>Trailing: <strong className="text-white font-bold">+{sig.trailingStopTriggerPips}p</strong></span>
                       </div>
                       <div className="flex items-center gap-2 w-full sm:w-auto">
                         <button
                           onClick={() => setIsGlobalShareModalOpen(true)}
-                          className="flex-1 sm:flex-none py-2.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 hover:border-[#00FF88]/40 text-white font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-95 transition-all whitespace-nowrap cursor-pointer"
+                          className="px-3 sm:px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 hover:border-[#00FF88]/40 text-white font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-95 transition-all shrink-0 cursor-pointer"
                           title="Chia sẻ tín hiệu này lên X/Telegram & Kiếm hoa hồng"
                         >
                           <Share2 className="w-3.5 h-3.5 text-[#00FF88]" />
-                          <span>Chia sẻ</span>
+                          <span className="text-xs">Chia sẻ</span>
                         </button>
 
                         <button
@@ -487,10 +489,11 @@ export const SignalsTab: React.FC = () => {
                             defaultLots: 0.5,
                             signal: sig,
                           })}
-                          className="flex-2 sm:flex-none py-2.5 px-5 rounded-xl bg-gradient-to-r from-[#00FF88] to-[#00F090] hover:brightness-110 text-[#0A0B0D] font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 transition-all whitespace-nowrap cursor-pointer"
+                          className="flex-1 sm:flex-none py-2.5 px-3.5 sm:px-5 rounded-xl bg-gradient-to-r from-[#00FF88] to-[#00F090] hover:brightness-110 text-[#0A0B0D] font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-[0_0_15px_rgba(0,255,136,0.35)] active:scale-95 transition-all cursor-pointer min-w-0"
                         >
-                          <Zap className="w-4 h-4 fill-current" />
-                          <span>Khớp Lệnh Chuẩn Xác (1-Click Execute)</span>
+                          <Zap className="w-4 h-4 fill-current shrink-0" />
+                          <span className="hidden sm:inline">Khớp Lệnh Chuẩn Xác (1-Click)</span>
+                          <span className="sm:hidden text-center truncate">Khớp Lệnh 1-Click</span>
                         </button>
                       </div>
                     </div>
