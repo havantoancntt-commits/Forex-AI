@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { Position } from '../../types/trading';
+import { TradeHistoryView } from '../history/TradeHistoryView';
 import {
   Briefcase,
   ShieldCheck,
@@ -338,48 +339,12 @@ export const PositionsTab: React.FC = () => {
 
       {/* 3. Trade History View */}
       {activeSubTab === 'HISTORY' && (
-        <div className="space-y-3">
-          {journalLogs.length === 0 ? (
-            <div className="bg-[#0E1013] border border-white/10 rounded-2xl p-10 text-center text-white/40 font-mono text-xs">
-              Chưa có lịch sử giao dịch đã đóng.
-            </div>
-          ) : (
-            journalLogs.map(entry => (
-              <div
-                key={entry.id}
-                className="bg-[#0E1013] border border-white/10 rounded-2xl p-4 space-y-3 font-mono text-xs shadow-lg hover:border-white/20 transition-all"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                        entry.type === 'BUY' ? 'bg-[#00FF88]/20 text-[#00FF88]' : 'bg-[#FF3B3B]/20 text-[#FF3B3B]'
-                      }`}
-                    >
-                      {entry.type}
-                    </span>
-                    <span className="font-bold text-white text-sm">{entry.symbol}</span>
-                    <span className="text-white/50 text-xs px-1.5 py-0.5 rounded bg-white/5">
-                      {entry.lots.toFixed(2)} Lots
-                    </span>
-                  </div>
-                  <div className={`font-black text-sm ${entry.pnl >= 0 ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
-                    {entry.pnl >= 0 ? '+' : ''}${entry.pnl.toFixed(2)} ({entry.pips >= 0 ? '+' : ''}{entry.pips}p)
-                  </div>
-                </div>
-
-                <div className="text-[11px] text-white/60 flex items-center justify-between border-t border-white/5 pt-2">
-                  <span>Strategy: <strong className="text-white">{entry.strategyName}</strong></span>
-                  <span>Exit: <strong className="text-white">{entry.exitReason}</strong></span>
-                </div>
-
-                <div className="bg-[#14161A] p-3 rounded-xl border border-white/5 text-[11px] text-white/80 font-sans leading-relaxed">
-                  <span className="text-[#00FF88] font-mono font-bold text-[10px] block mb-1">AI POST-MORTEM AUDIT:</span>
-                  {entry.aiPostMortem}
-                </div>
-              </div>
-            ))
-          )}
+        <div className="space-y-4">
+          <TradeHistoryView
+            onOpenGlobalShareModal={trade => {
+              setIsGlobalShareModalOpen(true);
+            }}
+          />
         </div>
       )}
 

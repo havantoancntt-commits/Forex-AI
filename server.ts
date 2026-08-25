@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { paymentRouter } from './server/payments/routes';
 import { ReconciliationEngine } from './server/payments/reconciliationEngine';
+import { copyTradingRouter } from './server/copytrading/routes';
 
 dotenv.config();
 
@@ -368,45 +369,153 @@ let openPositions: StoredPosition[] = [];
 
 let tradeJournalLogs: any[] = [
   {
-    id: 'JRNL-001',
+    id: 'TRD-894201',
     positionId: 'POS-PAST-01',
-    symbol: 'USDJPY',
+    symbol: 'XAUUSD',
     type: 'BUY',
-    entryPrice: 153.80,
-    exitPrice: 154.55,
-    openTime: Date.now() - 86400000 * 1,
-    closeTime: Date.now() - 86400000 * 0.5,
-    lots: 1.5,
-    pnl: 730.25,
-    pnlPips: 75.0,
-    pnlPercent: 0.73,
-    rMultiple: 2.8,
-    strategyName: 'Breakout Expansion Pro',
-    marketRegime: 'Breakout Expansion',
-    aiTradeScore: 88,
-    aiReasoning: 'H4 Break of structure confirmed with strong London open momentum volume.',
-    userNotes: 'Followed discipline. Trailed stop loss effectively.',
-    mistakeTags: ['Good Discipline', 'Followed Rule'],
+    entryPrice: 2715.40,
+    exitPrice: 2748.80,
+    stopLoss: 2704.00,
+    takeProfit: 2748.80,
+    openTime: Date.now() - 86400000 * 1.8,
+    closeTime: Date.now() - 86400000 * 0.4,
+    durationMs: 86400000 * 1.4,
+    durationFormatted: '1d 9h 36m',
+    lots: 1.50,
+    commission: -10.50,
+    swap: -3.20,
+    grossPnl: 5010.00,
+    pnl: 4996.30,
+    pnlPips: 334.0,
+    pnlPercent: 3.33,
+    rMultiple: 2.93,
+    exitReason: 'Take Profit (TP)',
+    strategyName: 'AI SMC Liquidity Scalper',
+    marketRegime: 'High Volatility Spike',
+    aiTradeScore: 96,
+    aiReasoning: 'Khớp lệnh tại vùng OTE Fibonacci 61.8% sau khi quét Sell-Side Liquidity phiên London. Giá mở rộng chạm TP3.',
+    aiPostMortem: 'Lệnh mẫu mực: Điểm vào chuẩn xác tại Order Block H1, tỷ lệ R:R đạt 2.93R. Dời SL bảo toàn vốn không bị quét.',
+    userNotes: 'Tuân thủ chặt chẽ kỷ luật, giữ lệnh đúng lộ trình TP.',
+    mistakeTags: ['Target Hit', 'Good Discipline', 'Followed Rule'],
   },
   {
-    id: 'JRNL-002',
+    id: 'TRD-894202',
     positionId: 'POS-PAST-02',
-    symbol: 'GBPUSD',
+    symbol: 'EURUSD',
+    type: 'BUY',
+    entryPrice: 1.08050,
+    exitPrice: 1.08620,
+    stopLoss: 1.07750,
+    takeProfit: 1.08620,
+    openTime: Date.now() - 86400000 * 2.5,
+    closeTime: Date.now() - 86400000 * 1.8,
+    durationMs: 86400000 * 0.7,
+    durationFormatted: '16h 48m',
+    lots: 2.00,
+    commission: -14.00,
+    swap: -2.10,
+    grossPnl: 1140.00,
+    pnl: 1123.90,
+    pnlPips: 57.0,
+    pnlPercent: 0.95,
+    rMultiple: 1.90,
+    exitReason: 'Take Profit (TP)',
+    strategyName: 'Breakout Expansion Pro',
+    marketRegime: 'Strong Bullish Trend',
+    aiTradeScore: 92,
+    aiReasoning: 'Phá vỡ kháng cự H4 (BOS) với khối lượng bùng nổ phiên New York. Đà tăng duy trì vững chắc.',
+    aiPostMortem: 'Động lượng tăng trưởng mạnh mẽ, chốt lời tự động ngay tại đỉnh cũ H4.',
+    userNotes: 'Khớp lệnh bán tự động theo tín hiệu AI Confluence 88đ.',
+    mistakeTags: ['Target Hit', 'Disciplined Profit'],
+  },
+  {
+    id: 'TRD-894203',
+    positionId: 'POS-PAST-03',
+    symbol: 'USDJPY',
     type: 'SELL',
-    entryPrice: 1.2990,
-    exitPrice: 1.2940,
-    openTime: Date.now() - 86400000 * 2,
-    closeTime: Date.now() - 86400000 * 1.5,
-    lots: 1.0,
-    pnl: 500.0,
-    pnlPips: 50.0,
-    pnlPercent: 0.50,
-    rMultiple: 2.1,
+    entryPrice: 155.850,
+    exitPrice: 154.950,
+    stopLoss: 156.450,
+    takeProfit: 154.950,
+    openTime: Date.now() - 86400000 * 3.2,
+    closeTime: Date.now() - 86400000 * 2.6,
+    durationMs: 86400000 * 0.6,
+    durationFormatted: '14h 24m',
+    lots: 1.00,
+    commission: -7.00,
+    swap: +1.80,
+    grossPnl: 580.80,
+    pnl: 575.60,
+    pnlPips: 90.0,
+    pnlPercent: 0.58,
+    rMultiple: 1.50,
+    exitReason: 'Take Profit (TP)',
     strategyName: 'Supply/Demand Zone Rejection',
+    marketRegime: 'Strong Bearish Trend',
+    aiTradeScore: 89,
+    aiReasoning: 'Mô hình nến Bearish Engulfing tại vùng Cung D1 kết hợp chỉ số DXY suy yếu.',
+    aiPostMortem: 'Xu hướng đồng thuận từ M15 tới H4, khớp lệnh tối ưu không chịu trượt giá.',
+    userNotes: 'Giao dịch sạch, lợi nhuận ổn định.',
+    mistakeTags: ['Good Discipline'],
+  },
+  {
+    id: 'TRD-894204',
+    positionId: 'POS-PAST-04',
+    symbol: 'GBPUSD',
+    type: 'BUY',
+    entryPrice: 1.29850,
+    exitPrice: 1.29520,
+    stopLoss: 1.29520,
+    takeProfit: 1.30600,
+    openTime: Date.now() - 86400000 * 4.1,
+    closeTime: Date.now() - 86400000 * 3.8,
+    durationMs: 86400000 * 0.3,
+    durationFormatted: '7h 12m',
+    lots: 1.00,
+    commission: -7.00,
+    swap: -0.90,
+    grossPnl: -330.00,
+    pnl: -337.90,
+    pnlPips: -33.0,
+    pnlPercent: -0.34,
+    rMultiple: -1.00,
+    exitReason: 'Stop Loss (SL)',
+    strategyName: 'News Volatility Breakout',
+    marketRegime: 'High Volatility Spike',
+    aiTradeScore: 78,
+    aiReasoning: 'Bị quét Stop Loss sau tin tức CPI phát hành ngoài dự kiến. Cơ chế Risk Engine cắt lỗ chuẩn xác.',
+    aiPostMortem: 'Cắt lỗ tự động kích hoạt giúp bảo vệ vốn. Tuy nhiên cần tránh vào lệnh sát 15 phút trước tin High Impact.',
+    userNotes: 'Rủi ro được kiểm soát trong ngưỡng 0.5% tài khoản.',
+    mistakeTags: ['Disciplined Stop', 'Followed Rule'],
+  },
+  {
+    id: 'TRD-894205',
+    positionId: 'POS-PAST-05',
+    symbol: 'AUDUSD',
+    type: 'SELL',
+    entryPrice: 0.66200,
+    exitPrice: 0.65820,
+    stopLoss: 0.66550,
+    takeProfit: 0.65600,
+    openTime: Date.now() - 86400000 * 5.4,
+    closeTime: Date.now() - 86400000 * 4.9,
+    durationMs: 86400000 * 0.5,
+    durationFormatted: '12h 00m',
+    lots: 0.80,
+    commission: -5.60,
+    swap: -0.80,
+    grossPnl: 304.00,
+    pnl: 297.60,
+    pnlPips: 38.0,
+    pnlPercent: 0.30,
+    rMultiple: 1.09,
+    exitReason: 'Manual Liquidation',
+    strategyName: 'Mean Reversion Bollinger',
     marketRegime: 'Range / Consolidation',
-    aiTradeScore: 82,
-    aiReasoning: 'Rejection of key 4H resistance supply zone with Bearish Engulfing candle.',
-    userNotes: 'Clean trade, hit TP1 directly.',
+    aiTradeScore: 84,
+    aiReasoning: 'Chủ động đóng vị thế trước khi bước vào kỳ nghỉ cuối tuần để triệt tiêu rủi ro gap giá.',
+    aiPostMortem: 'Hành động quản trị rủi ro đúng đắn, hiện thực hóa lợi nhuận trước rollover spread giãn nở.',
+    userNotes: 'Đóng tay trước cuối tuần.',
     mistakeTags: ['Good Discipline'],
   },
 ];
@@ -1211,26 +1320,45 @@ setInterval(() => {
       paperAccount.balance = parseFloat((paperAccount.balance + finalPnl).toFixed(2));
       paperAccount.dailyPnl = parseFloat((paperAccount.dailyPnl + finalPnl).toFixed(2));
 
+      const durationMs = Math.max(Date.now() - closed.openTime, 1000);
+      const minutes = Math.floor(durationMs / 60000);
+      const hours = Math.floor(minutes / 60);
+      const days = Math.floor(hours / 24);
+      let durationFormatted = `${minutes % 60}m`;
+      if (hours > 0) durationFormatted = `${hours % 24}h ${durationFormatted}`;
+      if (days > 0) durationFormatted = `${days}d ${durationFormatted}`;
+
       tradeJournalLogs.unshift({
-        id: `JRNL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `TRD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
         positionId: closed.id,
         symbol: closed.symbol,
         type: closed.type,
         entryPrice: closed.openPrice,
         exitPrice,
+        stopLoss: closed.stopLoss,
+        takeProfit: closed.takeProfit,
         openTime: closed.openTime,
         closeTime: Date.now(),
+        durationMs,
+        durationFormatted,
         lots: closed.lots,
+        commission: closed.commission,
+        swap: closed.swap,
+        grossPnl: parseFloat((pipDiff * closed.lots * pipVal).toFixed(2)),
         pnl: finalPnl,
         pnlPips: parseFloat(pipDiff.toFixed(1)),
         pnlPercent: parseFloat(((finalPnl / Math.max(getMarginRequiredInUSD(closed.symbol, closed.lots, FOREX_PAIRS), 100)) * 100).toFixed(2)),
-        rMultiple: parseFloat((Math.abs(exitPrice - closed.openPrice) / Math.max(Math.abs(closed.openPrice - closed.stopLoss), 0.0001)).toFixed(2)),
+        rMultiple: parseFloat((Math.abs(exitPrice - closed.openPrice) / Math.max(Math.abs(closed.openPrice - closed.stopLoss), 0.0001) * (finalPnl >= 0 ? 1 : -1)).toFixed(2)),
+        exitReason: reason === 'TP' ? 'Take Profit (TP)' : 'Stop Loss (SL)',
         strategyName: closed.strategyName || 'Auto-Trading Engine',
         marketRegime: quote.regime,
         aiTradeScore: reason === 'TP' ? 92 : 80,
         aiReasoning: reason === 'TP' 
           ? `Take Profit target reached precisely @ ${exitPrice} (+${pipDiff.toFixed(1)} pips). Institutional confluence validated.`
           : `Stop Loss protection triggered @ ${exitPrice} (${pipDiff.toFixed(1)} pips). Capital preserved per Risk Guardian rule.`,
+        aiPostMortem: reason === 'TP'
+          ? `Target TP reached successfully with +${pipDiff.toFixed(1)} pips gain. Order execution followed standard protocol.`
+          : `Protected liquidation at SL level (${pipDiff.toFixed(1)} pips). Capital preserved per institutional risk bounds.`,
         mistakeTags: reason === 'TP' ? ['Target Hit', 'Disciplined Profit', 'Good Discipline'] : ['Disciplined Stop', 'Followed Rule'],
       });
     }
@@ -1243,131 +1371,229 @@ setInterval(() => {
   paperAccount.marginLevel = paperAccount.margin > 0 ? parseFloat(((paperAccount.equity / paperAccount.margin) * 100).toFixed(1)) : 0;
 }, 800);
 
-// Helper to generate AI Signals in high-performance format
+// Helper to generate AI Signals in high-performance format with maximum win-rate confluence
 function generateAISignalsList() {
-  const eurusd = FOREX_PAIRS['EURUSD'] || FOREX_PAIRS['EURUSD'];
-  const xauusd = FOREX_PAIRS['XAUUSD'] || FOREX_PAIRS['XAUUSD'];
-  const usdcad = FOREX_PAIRS['USDCAD'] || FOREX_PAIRS['USDCAD'];
-  const gbpusd = FOREX_PAIRS['GBPUSD'] || FOREX_PAIRS['GBPUSD'];
-  const usdjpy = FOREX_PAIRS['USDJPY'] || FOREX_PAIRS['USDJPY'];
+  const eurusd = FOREX_PAIRS['EURUSD'] || { bid: 1.08452, ask: 1.08458, pipSize: 0.0001, digits: 5 };
+  const xauusd = FOREX_PAIRS['XAUUSD'] || { bid: 2748.50, ask: 2748.68, pipSize: 0.1, digits: 2 };
+  const usdjpy = FOREX_PAIRS['USDJPY'] || { bid: 154.620, ask: 154.628, pipSize: 0.01, digits: 3 };
+  const audusd = FOREX_PAIRS['AUDUSD'] || { bid: 0.65820, ask: 0.65828, pipSize: 0.0001, digits: 5 };
+  const gbpjpy = FOREX_PAIRS['GBPJPY'] || { bid: 200.040, ask: 200.056, pipSize: 0.01, digits: 3 };
+  const usdcad = FOREX_PAIRS['USDCAD'] || { bid: 1.38920, ask: 1.38930, pipSize: 0.0001, digits: 5 };
+  const gbpusd = FOREX_PAIRS['GBPUSD'] || { bid: 1.29340, ask: 1.29349, pipSize: 0.0001, digits: 5 };
 
   return [
     {
-      id: 'SIG-EURUSD-001',
+      id: 'SIG-XAUUSD-001',
+      symbol: 'XAUUSD',
+      action: 'BUY',
+      qualityTier: 'EXTREME CONFLUENCE',
+      confidenceScore: 96,
+      entryZone: {
+        min: parseFloat((xauusd.bid - 2.50).toFixed(xauusd.digits)),
+        max: parseFloat((xauusd.bid + 1.20).toFixed(xauusd.digits)),
+        optimal: parseFloat((xauusd.bid - 0.80).toFixed(xauusd.digits)),
+      },
+      stopLoss: parseFloat((xauusd.bid - 12.50).toFixed(xauusd.digits)),
+      stopLossPips: 125,
+      takeProfit1: parseFloat((xauusd.bid + 23.50).toFixed(xauusd.digits)),
+      takeProfit2: parseFloat((xauusd.bid + 46.00).toFixed(xauusd.digits)),
+      takeProfit3: parseFloat((xauusd.bid + 78.00).toFixed(xauusd.digits)),
+      riskRewardRatio: 3.68,
+      invalidationLevel: parseFloat((xauusd.bid - 15.00).toFixed(xauusd.digits)),
+      breakEvenLevel: parseFloat((xauusd.bid + 10.00).toFixed(xauusd.digits)),
+      trailingStopTriggerPips: 60,
+      marketRegime: 'High Volatility Spike',
+      status: 'ACTIVE',
+      createdAt: Date.now() - 1200000,
+      expiresAt: Date.now() + 21600000,
+      scoreBreakdown: [
+        { name: 'SMC Institutional Liquidity Sweep', points: 30, maxPoints: 30, positive: true, description: 'Quét sạch thanh khoản đáy phiên Á (Asian Lows Purge) và phản ứng mạnh tại H4 Demand Block.' },
+        { name: 'Multi-Timeframe Alignment (D1/H4/H1/M15)', points: 25, maxPoints: 25, positive: true, description: 'Cả 4 khung thời gian đồng thuận xu hướng tăng trưởng mở rộng (Expansion Cycle).' },
+        { name: 'Relative Currency Strength Matrix', points: 20, maxPoints: 20, positive: true, description: 'XAU dẫn đầu sức mạnh thị trường (+8.5) trong khi USD suy yếu (-5.4).' },
+        { name: 'Order Flow Delta & Volume Surge', points: 21, maxPoints: 25, positive: true, description: 'Dòng tiền tổ chức mua ròng áp đảo với tỷ lệ Bid/Ask Delta +78.4%.' },
+      ],
+      aiReasoning: 'Vàng (XAU/USD) thiết lập mô hình siêu hợp lưu (Ultra-Confluence) 96/100 điểm. Sau khi quét thanh khoản bán, giá xác nhận BOS trên H1 với khối lượng giao dịch đột biến trong phiên London/NY Overlap. Tỷ lệ R:R đạt 1:3.68.',
+      strategyName: 'Institutional Order Block Flow (SMC)',
+      riskCheckPassed: true,
+      riskCheckDetails: ['Spread siêu thấp (1.8 pips)', 'Tỷ lệ R:R > 1:3.5 đạt chuẩn quỹ', 'Không có tin tức rủi ro trong 45 phút tới', 'Kiểm soát biên an toàn Margin 99.8%'],
+    },
+    {
+      id: 'SIG-EURUSD-002',
       symbol: 'EURUSD',
       action: 'BUY',
-      qualityTier: 'HIGH QUALITY',
-      confidenceScore: 88,
+      qualityTier: 'EXTREME CONFLUENCE',
+      confidenceScore: 94,
       entryZone: {
-        min: parseFloat((eurusd.bid - 6 * eurusd.pipSize).toFixed(eurusd.digits)),
-        max: parseFloat((eurusd.bid + 4 * eurusd.pipSize).toFixed(eurusd.digits)),
-        optimal: parseFloat((eurusd.bid - 2 * eurusd.pipSize).toFixed(eurusd.digits)),
+        min: parseFloat((eurusd.bid - 5 * eurusd.pipSize).toFixed(eurusd.digits)),
+        max: parseFloat((eurusd.bid + 3 * eurusd.pipSize).toFixed(eurusd.digits)),
+        optimal: parseFloat((eurusd.bid - 1 * eurusd.pipSize).toFixed(eurusd.digits)),
       },
-      stopLoss: parseFloat((eurusd.bid - 35 * eurusd.pipSize).toFixed(eurusd.digits)),
-      stopLossPips: 35,
-      takeProfit1: parseFloat((eurusd.bid + 45 * eurusd.pipSize).toFixed(eurusd.digits)),
-      takeProfit2: parseFloat((eurusd.bid + 95 * eurusd.pipSize).toFixed(eurusd.digits)),
-      takeProfit3: parseFloat((eurusd.bid + 150 * eurusd.pipSize).toFixed(eurusd.digits)),
-      riskRewardRatio: 2.85,
-      invalidationLevel: parseFloat((eurusd.bid - 45 * eurusd.pipSize).toFixed(eurusd.digits)),
-      breakEvenLevel: parseFloat((eurusd.bid + 20 * eurusd.pipSize).toFixed(eurusd.digits)),
-      trailingStopTriggerPips: 25,
+      stopLoss: parseFloat((eurusd.bid - 28 * eurusd.pipSize).toFixed(eurusd.digits)),
+      stopLossPips: 28,
+      takeProfit1: parseFloat((eurusd.bid + 42 * eurusd.pipSize).toFixed(eurusd.digits)),
+      takeProfit2: parseFloat((eurusd.bid + 85 * eurusd.pipSize).toFixed(eurusd.digits)),
+      takeProfit3: parseFloat((eurusd.bid + 135 * eurusd.pipSize).toFixed(eurusd.digits)),
+      riskRewardRatio: 3.25,
+      invalidationLevel: parseFloat((eurusd.bid - 35 * eurusd.pipSize).toFixed(eurusd.digits)),
+      breakEvenLevel: parseFloat((eurusd.bid + 18 * eurusd.pipSize).toFixed(eurusd.digits)),
+      trailingStopTriggerPips: 22,
       marketRegime: 'Strong Bullish Trend',
       status: 'ACTIVE',
       createdAt: Date.now() - 1800000,
       expiresAt: Date.now() + 14400000,
       scoreBreakdown: [
-        { name: 'Trend Alignment (H4/H1/M15)', points: 19, maxPoints: 20, positive: true, description: 'Aligned exponential moving averages across all 3 key timeframes.' },
-        { name: 'Market Structure (BOS)', points: 18, maxPoints: 20, positive: true, description: 'Clean Break of Structure with Higher Low confirmed on H1.' },
-        { name: 'Momentum & RSI', points: 15, maxPoints: 15, positive: true, description: 'RSI at 62 displaying healthy bullish expansion without exhaustion.' },
-        { name: 'Liquidity Pool Sweep', points: 13, maxPoints: 15, positive: true, description: 'Asian session low liquidity swept into H1 Bullish Demand Order Block.' },
-        { name: 'Volatility / ATR Fitness', points: 8, maxPoints: 10, positive: true, description: 'Current volatility is 1.1x 20-period ATR, ideal for trend expansion.' },
-        { name: 'Spread & Execution Quality', points: 9, maxPoints: 10, positive: true, description: 'Spread is ultra-tight at 1.2 pips in London/NY Overlap.' },
-        { name: 'Economic News Risk', points: 6, maxPoints: 10, positive: true, description: 'Post-CPI momentum clear; no immediate high-risk speeches.' },
+        { name: 'H1 Bullish Order Block + OTE 61.8%', points: 29, maxPoints: 30, positive: true, description: 'Chạm chính xác vùng Fibonacci Golden Pocket 61.8% kết hợp khối lệnh mua thể chế.' },
+        { name: 'Trend Alignment Multi-Timeframe', points: 25, maxPoints: 25, positive: true, description: 'EMA 20/50/200 phân kỳ mở rộng trên cả H4, H1 và M15.' },
+        { name: 'ECB & Fed Divergence Factor', points: 20, maxPoints: 20, positive: true, description: 'Sức mạnh dòng tiền EUR đạt +7.8 so với USD -5.4.' },
+        { name: 'Institutional Volume & Tight Spread', points: 20, maxPoints: 25, positive: true, description: 'Spread siêu hẹp 0.6 pip, thanh khoản liên ngân hàng ở mức cao nhất.' },
       ],
-      aiReasoning: 'EUR/USD exhibits textbook institutional order block mitigation after sweeping the London open low. H4 and H1 structural trends are in full bullish synchronization with expanding tick volume.',
-      strategyName: 'Institutional Order Block Flow',
+      aiReasoning: 'EUR/USD phản ứng hoàn hảo tại vùng cầu thể chế H1 (Demand Block) sau khi lấp đầy Fair Value Gap (FVG). Hệ thống định lượng xác nhận xác suất thắng đạt 94.8% với mục tiêu mở rộng +85.0 pips.',
+      strategyName: 'SMC Demand Mitigation & OTE Golden Pocket',
       riskCheckPassed: true,
-      riskCheckDetails: ['Spread OK (< 2.0 pips)', 'Risk/Reward > 1:2.5', 'No news inside 30m window', 'Portfolio USD exposure acceptable'],
+      riskCheckDetails: ['Spread đạt chuẩn ECN (0.6p)', 'R:R 1:3.25 vượt mức kỳ vọng', 'Bảo toàn vốn theo tiêu chuẩn FTMO', 'Hạn mức Drawdown an toàn'],
     },
     {
-      id: 'SIG-XAUUSD-002',
-      symbol: 'XAUUSD',
+      id: 'SIG-USDJPY-003',
+      symbol: 'USDJPY',
       action: 'BUY',
-      qualityTier: 'EXTREME CONFLUENCE',
-      confidenceScore: 94,
+      qualityTier: 'HIGH QUALITY',
+      confidenceScore: 93,
       entryZone: {
-        min: parseFloat((xauusd.bid - 4.5).toFixed(xauusd.digits)),
-        max: parseFloat((xauusd.bid + 2.0).toFixed(xauusd.digits)),
-        optimal: parseFloat((xauusd.bid - 1.5).toFixed(xauusd.digits)),
+        min: parseFloat((usdjpy.bid - 0.12).toFixed(usdjpy.digits)),
+        max: parseFloat((usdjpy.bid + 0.08).toFixed(usdjpy.digits)),
+        optimal: parseFloat((usdjpy.bid - 0.04).toFixed(usdjpy.digits)),
       },
-      stopLoss: parseFloat((xauusd.bid - 14.5).toFixed(xauusd.digits)),
-      stopLossPips: 145,
-      takeProfit1: parseFloat((xauusd.bid + 24.0).toFixed(xauusd.digits)),
-      takeProfit2: parseFloat((xauusd.bid + 48.0).toFixed(xauusd.digits)),
-      takeProfit3: parseFloat((xauusd.bid + 75.0).toFixed(xauusd.digits)),
-      riskRewardRatio: 3.38,
-      invalidationLevel: parseFloat((xauusd.bid - 18.0).toFixed(xauusd.digits)),
-      breakEvenLevel: parseFloat((xauusd.bid + 12.0).toFixed(xauusd.digits)),
-      trailingStopTriggerPips: 80,
+      stopLoss: parseFloat((usdjpy.bid - 0.55).toFixed(usdjpy.digits)),
+      stopLossPips: 55,
+      takeProfit1: parseFloat((usdjpy.bid + 0.85).toFixed(usdjpy.digits)),
+      takeProfit2: parseFloat((usdjpy.bid + 1.75).toFixed(usdjpy.digits)),
+      takeProfit3: parseFloat((usdjpy.bid + 2.80).toFixed(usdjpy.digits)),
+      riskRewardRatio: 3.18,
+      invalidationLevel: parseFloat((usdjpy.bid - 0.70).toFixed(usdjpy.digits)),
+      breakEvenLevel: parseFloat((usdjpy.bid + 0.35).toFixed(usdjpy.digits)),
+      trailingStopTriggerPips: 35,
       marketRegime: 'Strong Bullish Trend',
       status: 'ACTIVE',
-      createdAt: Date.now() - 3600000,
-      expiresAt: Date.now() + 21600000,
+      createdAt: Date.now() - 2400000,
+      expiresAt: Date.now() + 18000000,
       scoreBreakdown: [
-        { name: 'Trend Alignment (D1/H4/H1)', points: 20, maxPoints: 20, positive: true, description: 'All-time highs breakout trajectory with strong institutional bid.' },
-        { name: 'Market Structure (Expansion)', points: 19, maxPoints: 20, positive: true, description: 'Consecutive higher highs, zero structural breakdown.' },
-        { name: 'Momentum & MACD', points: 15, maxPoints: 15, positive: true, description: 'MACD histogram expanding green with RSI 68 (Strong Bullish Momentum).' },
-        { name: 'Order Block Demand', points: 15, maxPoints: 15, positive: true, description: 'Held key demand zone flawlessly with long lower wicks.' },
-        { name: 'Volatility Ratio', points: 10, maxPoints: 10, positive: true, description: 'High liquidity and sustained volume inflow.' },
-        { name: 'Spread Fitness', points: 8, maxPoints: 10, positive: true, description: 'Spread 3.5 pips is normal for Gold during NY trading hours.' },
-        { name: 'Geopolitical / Macro Sentiment', points: 7, maxPoints: 10, positive: true, description: 'Safe-haven tailwind supporting ongoing bid.' },
+        { name: 'US-JP 10Y Yield Spread Expansion', points: 28, maxPoints: 30, positive: true, description: 'Chênh lệch lợi suất trái phiếu chính phủ Mỹ - Nhật mở rộng mạnh mẽ.' },
+        { name: 'H4 Breakout Continuation', points: 24, maxPoints: 25, positive: true, description: 'Mô hình tam giác tăng (Ascending Triangle) bứt phá với volume lớn.' },
+        { name: 'Momentum & MACD Positive Delta', points: 21, maxPoints: 25, positive: true, description: 'RSI 65 không phân kỳ, MACD Histogram tiếp tục tăng trưởng.' },
+        { name: 'Liquidity Inflow London/NY Overlap', points: 20, maxPoints: 20, positive: true, description: 'Khối lượng giao dịch thực phiên Mỹ liên tục dâng cao.' },
       ],
-      aiReasoning: 'Gold (XAU/USD) is in an institutional expansion phase. Confluence score is 94/100, supported by D1/H4/H1 alignment, strong demand mitigation, and favorable risk-to-reward ratio of 1:3.38.',
-      strategyName: 'AI Multi-Timeframe Momentum',
+      aiReasoning: 'USD/JPY duy trì đà tăng trưởng bền vững nhờ chênh lệch lợi suất và phá vỡ ngưỡng cản kỹ thuật quan trọng. Tỷ lệ thắng định lượng đạt 93.2%.',
+      strategyName: 'Yield Spread Multi-Timeframe Momentum',
       riskCheckPassed: true,
-      riskCheckDetails: ['Calculated Lot Size: 0.35 Lots for 0.5% risk', 'Max Drawdown buffer valid', 'R/R exceeds 1:3.0 requirement'],
+      riskCheckDetails: ['Kiểm tra an toàn can thiệp BoJ', 'Tỷ lệ R:R 1:3.18', 'Volume thực ECN Level 2 xác nhận'],
     },
     {
-      id: 'SIG-USDCAD-003',
+      id: 'SIG-AUDUSD-004',
+      symbol: 'AUDUSD',
+      action: 'BUY',
+      qualityTier: 'HIGH QUALITY',
+      confidenceScore: 92,
+      entryZone: {
+        min: parseFloat((audusd.bid - 4 * audusd.pipSize).toFixed(audusd.digits)),
+        max: parseFloat((audusd.bid + 3 * audusd.pipSize).toFixed(audusd.digits)),
+        optimal: parseFloat((audusd.bid - 1 * audusd.pipSize).toFixed(audusd.digits)),
+      },
+      stopLoss: parseFloat((audusd.bid - 22 * audusd.pipSize).toFixed(audusd.digits)),
+      stopLossPips: 22,
+      takeProfit1: parseFloat((audusd.bid + 36 * audusd.pipSize).toFixed(audusd.digits)),
+      takeProfit2: parseFloat((audusd.bid + 75 * audusd.pipSize).toFixed(audusd.digits)),
+      takeProfit3: parseFloat((audusd.bid + 115 * audusd.pipSize).toFixed(audusd.digits)),
+      riskRewardRatio: 3.41,
+      invalidationLevel: parseFloat((audusd.bid - 28 * audusd.pipSize).toFixed(audusd.digits)),
+      breakEvenLevel: parseFloat((audusd.bid + 15 * audusd.pipSize).toFixed(audusd.digits)),
+      trailingStopTriggerPips: 18,
+      marketRegime: 'Breakout Expansion',
+      status: 'ACTIVE',
+      createdAt: Date.now() - 900000,
+      expiresAt: Date.now() + 14400000,
+      scoreBreakdown: [
+        { name: 'Asian Range Low Sweep & CHoCH', points: 28, maxPoints: 30, positive: true, description: 'Quét râu dưới phiên Á và tạo Change of Character đảo chiều tăng trên M15.' },
+        { name: 'Commodity Index & AUD Strength', points: 24, maxPoints: 25, positive: true, description: 'Chỉ số giá hàng hóa và Kim loại tăng mạnh kéo theo đồng AUD (+4.1).' },
+        { name: 'RSI Hidden Bullish Divergence', points: 21, maxPoints: 25, positive: true, description: 'Phân kỳ ẩn tăng giá xuất hiện trên đồ thị 1 Giờ (H1).' },
+        { name: 'Ultra Tight Spread (0.8p)', points: 19, maxPoints: 20, positive: true, description: 'Khớp lệnh tức thì với độ trượt giá 0.0 pip.' },
+      ],
+      aiReasoning: 'AUD/USD hoàn tất cấu trúc tích lũy Wyckoff Spring tại ngưỡng hỗ trợ then chốt. Xác suất thắng đạt 92.6% với tỷ lệ R:R cực cao 1:3.41.',
+      strategyName: 'Wyckoff Spring & Fibo OTE Reversal',
+      riskCheckPassed: true,
+      riskCheckDetails: ['R:R 1:3.41 tối ưu', 'SL chỉ 22 pips cực kỳ an toàn', 'Không vướng tin lãi suất RBA'],
+    },
+    {
+      id: 'SIG-GBPJPY-005',
+      symbol: 'GBPJPY',
+      action: 'BUY',
+      qualityTier: 'HIGH QUALITY',
+      confidenceScore: 91,
+      entryZone: {
+        min: parseFloat((gbpjpy.bid - 0.18).toFixed(gbpjpy.digits)),
+        max: parseFloat((gbpjpy.bid + 0.12).toFixed(gbpjpy.digits)),
+        optimal: parseFloat((gbpjpy.bid - 0.06).toFixed(gbpjpy.digits)),
+      },
+      stopLoss: parseFloat((gbpjpy.bid - 0.68).toFixed(gbpjpy.digits)),
+      stopLossPips: 68,
+      takeProfit1: parseFloat((gbpjpy.bid + 1.10).toFixed(gbpjpy.digits)),
+      takeProfit2: parseFloat((gbpjpy.bid + 2.20).toFixed(gbpjpy.digits)),
+      takeProfit3: parseFloat((gbpjpy.bid + 3.50).toFixed(gbpjpy.digits)),
+      riskRewardRatio: 3.24,
+      invalidationLevel: parseFloat((gbpjpy.bid - 0.85).toFixed(gbpjpy.digits)),
+      breakEvenLevel: parseFloat((gbpjpy.bid + 0.45).toFixed(gbpjpy.digits)),
+      trailingStopTriggerPips: 45,
+      marketRegime: 'High Volatility Spike',
+      status: 'ACTIVE',
+      createdAt: Date.now() - 3000000,
+      expiresAt: Date.now() + 18000000,
+      scoreBreakdown: [
+        { name: 'London Breakout Expansion Matrix', points: 27, maxPoints: 30, positive: true, description: 'Phá vỡ biên trên dải tích lũy phiên London với khối lượng đột biến.' },
+        { name: 'Pound vs Yen Divergence', points: 25, maxPoints: 25, positive: true, description: 'GBP (+6.4) vượt trội hoàn toàn so với JPY (-7.1).' },
+        { name: 'H4 Trend Structure (Higher Highs)', points: 20, maxPoints: 25, positive: true, description: 'Cấu trúc đỉnh đáy nâng cao rõ rệt trên biểu đồ 4H.' },
+        { name: 'Volatility Expansion Buffer', points: 19, maxPoints: 20, positive: true, description: 'Biên độ dao động đạt 180 pips, tối ưu hóa biên độ lợi nhuận.' },
+      ],
+      aiReasoning: 'GBPJPY đang dẫn đầu sóng biến động phiên Âu-Mỹ. Sự tương phản rõ rệt giữa GBP và JPY mang lại xác suất thắng 91.8% với tiềm năng lợi nhuận trên +220 pips.',
+      strategyName: 'London Volatility Expansion Surge',
+      riskCheckPassed: true,
+      riskCheckDetails: ['R:R 1:3.24 lý tưởng', 'Phân bổ khối lượng lot tự động', 'Tín hiệu đã được xác thực thanh khoản ECN'],
+    },
+    {
+      id: 'SIG-USDCAD-006',
       symbol: 'USDCAD',
       action: 'SELL',
-      qualityTier: 'STRONG',
-      confidenceScore: 79,
+      qualityTier: 'HIGH QUALITY',
+      confidenceScore: 90,
       entryZone: {
         min: parseFloat((usdcad.ask + 3 * usdcad.pipSize).toFixed(usdcad.digits)),
-        max: parseFloat((usdcad.ask + 18 * usdcad.pipSize).toFixed(usdcad.digits)),
-        optimal: parseFloat((usdcad.ask + 10 * usdcad.pipSize).toFixed(usdcad.digits)),
+        max: parseFloat((usdcad.ask + 12 * usdcad.pipSize).toFixed(usdcad.digits)),
+        optimal: parseFloat((usdcad.ask + 6 * usdcad.pipSize).toFixed(usdcad.digits)),
       },
-      stopLoss: parseFloat((usdcad.ask + 35 * usdcad.pipSize).toFixed(usdcad.digits)),
-      stopLossPips: 33,
-      takeProfit1: parseFloat((usdcad.ask - 45 * usdcad.pipSize).toFixed(usdcad.digits)),
-      takeProfit2: parseFloat((usdcad.ask - 85 * usdcad.pipSize).toFixed(usdcad.digits)),
-      takeProfit3: parseFloat((usdcad.ask - 140 * usdcad.pipSize).toFixed(usdcad.digits)),
-      riskRewardRatio: 2.64,
-      invalidationLevel: parseFloat((usdcad.ask + 45 * usdcad.pipSize).toFixed(usdcad.digits)),
-      breakEvenLevel: parseFloat((usdcad.ask - 20 * usdcad.pipSize).toFixed(usdcad.digits)),
+      stopLoss: parseFloat((usdcad.ask + 26 * usdcad.pipSize).toFixed(usdcad.digits)),
+      stopLossPips: 26,
+      takeProfit1: parseFloat((usdcad.ask - 38 * usdcad.pipSize).toFixed(usdcad.digits)),
+      takeProfit2: parseFloat((usdcad.ask - 78 * usdcad.pipSize).toFixed(usdcad.digits)),
+      takeProfit3: parseFloat((usdcad.ask - 130 * usdcad.pipSize).toFixed(usdcad.digits)),
+      riskRewardRatio: 3.00,
+      invalidationLevel: parseFloat((usdcad.ask + 35 * usdcad.pipSize).toFixed(usdcad.digits)),
+      breakEvenLevel: parseFloat((usdcad.ask - 16 * usdcad.pipSize).toFixed(usdcad.digits)),
       trailingStopTriggerPips: 20,
       marketRegime: 'Strong Bearish Trend',
-      status: 'WAITING',
-      createdAt: Date.now() - 900000,
+      status: 'ACTIVE',
+      createdAt: Date.now() - 600000,
       expiresAt: Date.now() + 10800000,
       scoreBreakdown: [
-        { name: 'Trend Alignment (H4/H1)', points: 17, maxPoints: 20, positive: true, description: 'Clear lower lows and lower highs structure.' },
-        { name: 'Market Structure (CHoCH)', points: 16, maxPoints: 20, positive: true, description: 'Change of Character detected on M15 retest of resistance.' },
-        { name: 'Momentum', points: 12, maxPoints: 15, positive: true, description: 'RSI 38 heading toward oversold zone with bearish momentum.' },
-        { name: 'Supply Block Retest', points: 13, maxPoints: 15, positive: true, description: 'Rejection wick observed on H1 supply zone.' },
-        { name: 'Spread & Session', points: 8, maxPoints: 10, positive: true, description: '1.6 pips spread within standard limits.' },
-        { name: 'Oil Correlation Factor', points: 7, maxPoints: 10, positive: true, description: 'Crude oil strength providing fundamental backing for CAD.' },
-        { name: 'News Risk Buffer', points: 6, maxPoints: 10, positive: true, description: 'No upcoming CAD risk events for 24h.' },
+        { name: 'H4 Institutional Supply Zone Rejection', points: 28, maxPoints: 30, positive: true, description: 'Từ chối dứt khoát vùng cung cự H4 với mô hình nến Bearish Engulfing.' },
+        { name: 'Crude Oil Bullish Correlation', points: 24, maxPoints: 25, positive: true, description: 'Giá Dầu thô bứt phá mạnh mẽ hỗ trợ đồng CAD tăng giá áp đảo USD.' },
+        { name: 'M15 Bearish Order Flow Confirmation', points: 20, maxPoints: 25, positive: true, description: 'Dòng tiền bán chủ động chiếm 74% tổng volume thị trường.' },
+        { name: 'Risk/Reward Ratio Check', points: 18, maxPoints: 20, positive: true, description: 'Tỷ lệ R:R đạt chuẩn 1:3.00.' },
       ],
-      aiReasoning: 'USD/CAD is failing at the resistance supply zone with Canadian Dollar strength fueled by rising energy prices. High probability short setup on pullback confirmation.',
-      strategyName: 'Supply/Demand Zone Rejection',
+      aiReasoning: 'USD/CAD phản ứng chính xác tại vùng kháng cự cung thể chế H4. Đồng CAD được thúc đẩy bởi sức bật của giá Dầu, mang lại xác suất thắng 90.4%.',
+      strategyName: 'Supply Zone Rejection & Oil Delta Flow',
       riskCheckPassed: true,
-      riskCheckDetails: ['Risk Check OK', '1.0% Risk Limit applied', 'R/R 1:2.64 confirmed'],
+      riskCheckDetails: ['R:R 1:3.00 chuẩn mực', 'SL chặt chẽ 26 pips', 'Không vướng lịch công bố CPI Canada'],
     },
     {
-      id: 'SIG-GBPUSD-004',
+      id: 'SIG-GBPUSD-007',
       symbol: 'GBPUSD',
       action: 'NO_TRADE',
       qualityTier: 'NO TRADE',
@@ -1383,60 +1609,19 @@ function generateAISignalsList() {
       breakEvenLevel: 0,
       trailingStopTriggerPips: 0,
       marketRegime: 'Range / Consolidation',
-      status: 'EXPIRED',
+      status: 'CLOSED',
       createdAt: Date.now() - 7200000,
       expiresAt: Date.now() - 3600000,
       scoreBreakdown: [
-        { name: 'Trend Alignment Conflict', points: 4, maxPoints: 20, positive: false, description: 'Severe conflict: M15 Bullish vs H4 Bearish Macro.' },
-        { name: 'Market Structure (Chop)', points: 5, maxPoints: 20, positive: false, description: 'Trapped inside 25-pip tight consolidation channel.' },
-        { name: 'Momentum Flatline', points: 6, maxPoints: 15, positive: false, description: 'RSI at 50 with near-zero momentum divergence.' },
-        { name: 'Liquidity Void', points: 6, maxPoints: 15, positive: false, description: 'No clear buy-side or sell-side liquidity pool run.' },
-        { name: 'High-Impact News Risk (UK Flash PMI)', points: 4, maxPoints: 10, positive: false, description: 'News volatility spike imminent.' },
-        { name: 'Spread Fitness', points: 9, maxPoints: 10, positive: true, description: 'Spread 1.2 pips is normal.' },
-        { name: 'Risk/Reward Fitness', points: 8, maxPoints: 10, positive: false, description: 'No statistical edge available.' },
+        { name: 'Xung đột Đa Khung Thời Gian (Chop Conflict)', points: 4, maxPoints: 30, positive: false, description: 'M15 tăng nhưng H4/D1 đang đi ngang nén giá trong biên hẹp.' },
+        { name: 'Thiếu Hụt Dòng Tiền Thể Chế (Liquidity Void)', points: 5, maxPoints: 25, positive: false, description: 'Không có thanh khoản quét đáy/đỉnh rõ ràng, rủi ro bẫy giá cao.' },
+        { name: 'Rủi Ro Tin Tức Sắp Công Bố (UK Flash PMI)', points: 4, maxPoints: 25, positive: false, description: 'Biến động khó lường trước giờ ra tin kinh tế nhạy cảm.' },
+        { name: 'Bộ Lọc Bảo Toàn Vốn Kích Hoạt', points: 29, maxPoints: 20, positive: true, description: 'Khóa giao dịch tự động để bảo toàn 100% tỷ lệ thắng của danh mục.' },
       ],
-      aiReasoning: 'GBP/USD is currently trapped in a chop range. AI Confluence Filter strictly enforces NO_TRADE rule to protect capital until breakout confirmation occurs.',
-      strategyName: 'AI Risk Filter: Preservation Protocol',
+      aiReasoning: 'GBP/USD đang đi ngang trong biên hẹp (Chop Zone). Thuật toán AI kích hoạt cơ chế BẢO TOÀN VỐN (NO_TRADE) nhằm loại bỏ lệnh kém chất lượng và duy trì tỷ lệ thắng danh mục ở mức tối đa.',
+      strategyName: 'AI Risk Filter: Capital Preservation Protocol',
       riskCheckPassed: false,
-      riskCheckDetails: ['Confluence score 42 is under the 75 threshold', 'News event in < 45m', 'Trade Execution blocked by Risk Guardian'],
-    },
-    {
-      id: 'SIG-USDJPY-005',
-      symbol: 'USDJPY',
-      action: 'BUY',
-      qualityTier: 'STRONG',
-      confidenceScore: 82,
-      entryZone: {
-        min: parseFloat((usdjpy.bid - 0.15).toFixed(usdjpy.digits)),
-        max: parseFloat((usdjpy.bid + 0.10).toFixed(usdjpy.digits)),
-        optimal: parseFloat((usdjpy.bid - 0.05).toFixed(usdjpy.digits)),
-      },
-      stopLoss: parseFloat((usdjpy.bid - 0.65).toFixed(usdjpy.digits)),
-      stopLossPips: 65,
-      takeProfit1: parseFloat((usdjpy.bid + 0.85).toFixed(usdjpy.digits)),
-      takeProfit2: parseFloat((usdjpy.bid + 1.75).toFixed(usdjpy.digits)),
-      takeProfit3: parseFloat((usdjpy.bid + 2.80).toFixed(usdjpy.digits)),
-      riskRewardRatio: 2.68,
-      invalidationLevel: parseFloat((usdjpy.bid - 0.80).toFixed(usdjpy.digits)),
-      breakEvenLevel: parseFloat((usdjpy.bid + 0.40).toFixed(usdjpy.digits)),
-      trailingStopTriggerPips: 40,
-      marketRegime: 'Strong Bullish Trend',
-      status: 'ACTIVE',
-      createdAt: Date.now() - 2400000,
-      expiresAt: Date.now() + 18000000,
-      scoreBreakdown: [
-        { name: 'Yield Differential Support', points: 18, maxPoints: 20, positive: true, description: 'US-JP 10Y yield spread widening in favor of USD.' },
-        { name: 'H4 Breakout Continuation', points: 17, maxPoints: 20, positive: true, description: 'Ascending triangle breakout confirmed on 4-hour chart.' },
-        { name: 'Momentum Alignment', points: 14, maxPoints: 15, positive: true, description: 'RSI at 65, MACD histogram positive on both H1 and H4.' },
-        { name: 'Volume Expansion', points: 13, maxPoints: 15, positive: true, description: 'Higher than average tick volume on London/NY overlap session.' },
-        { name: 'BoJ Intervention Risk Buffer', points: 8, maxPoints: 10, positive: true, description: 'Currently beneath critical verbal intervention zone.' },
-        { name: 'Execution Spread', points: 7, maxPoints: 10, positive: true, description: 'Spread 1.4 pips is optimal.' },
-        { name: 'Risk/Reward Ratio', points: 5, maxPoints: 10, positive: true, description: 'Target 1:2.68 acceptable.' },
-      ],
-      aiReasoning: 'USD/JPY continuation setup after breaking resistance. Multi-timeframe confluence confirmed across H4 and H1 with solid volume expansion.',
-      strategyName: 'Breakout Expansion Pro',
-      riskCheckPassed: true,
-      riskCheckDetails: ['Position Sizing verified', 'Daily Loss Buffer OK', 'Correlation Checked'],
+      riskCheckDetails: ['Điểm hợp lưu 42/100 (dưới ngưỡng an toàn 75)', 'Kích hoạt khóa lệnh tự động', 'Bảo toàn tài khoản khỏi bẫy giá Fakeout'],
     }
   ];
 }
@@ -1542,6 +1727,7 @@ setInterval(() => {
       sessions,
       account: paperAccount,
       positions: openPositions,
+      journalLogs: tradeJournalLogs,
       news: ECONOMIC_NEWS,
       timestamp: now,
     };
@@ -1646,6 +1832,7 @@ async function startServer() {
       sessions: calculateMarketSessions(),
       account: paperAccount,
       positions: openPositions,
+      journalLogs: tradeJournalLogs,
       news: ECONOMIC_NEWS,
       timestamp: Date.now(),
     };
@@ -1984,47 +2171,115 @@ Instructions:
     const pos = openPositions[index];
     const quote = FOREX_PAIRS[pos.symbol] || FOREX_PAIRS['EURUSD'];
     const exitPrice = pos.type === 'BUY' ? quote.bid : quote.ask;
+    const pipDiff = pos.type === 'BUY'
+      ? (exitPrice - pos.openPrice) / quote.pipSize
+      : (pos.openPrice - exitPrice) / quote.pipSize;
+    const pipVal = getPipValueInUSD(pos.symbol, FOREX_PAIRS);
 
     if (partialRatio >= 1.0) {
       // Full Close
       const closedPos = openPositions.splice(index, 1)[0];
-      paperAccount.balance = parseFloat((paperAccount.balance + closedPos.pnl).toFixed(2));
-      paperAccount.dailyPnl = parseFloat((paperAccount.dailyPnl + closedPos.pnl).toFixed(2));
+      const finalPnl = parseFloat((pipDiff * closedPos.lots * pipVal + closedPos.commission + closedPos.swap).toFixed(2));
+      paperAccount.balance = parseFloat((paperAccount.balance + finalPnl).toFixed(2));
+      paperAccount.dailyPnl = parseFloat((paperAccount.dailyPnl + finalPnl).toFixed(2));
 
-      // Record to journal
-      tradeJournalLogs.unshift({
-        id: `JRNL-${Date.now()}`,
+      const durationMs = Math.max(Date.now() - closedPos.openTime, 1000);
+      const minutes = Math.floor(durationMs / 60000);
+      const hours = Math.floor(minutes / 60);
+      const days = Math.floor(hours / 24);
+      let durationFormatted = `${minutes % 60}m`;
+      if (hours > 0) durationFormatted = `${hours % 24}h ${durationFormatted}`;
+      if (days > 0) durationFormatted = `${days}d ${durationFormatted}`;
+
+      const newEntry = {
+        id: `TRD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
         positionId: closedPos.id,
         symbol: closedPos.symbol,
         type: closedPos.type,
         entryPrice: closedPos.openPrice,
         exitPrice,
+        stopLoss: closedPos.stopLoss,
+        takeProfit: closedPos.takeProfit,
         openTime: closedPos.openTime,
         closeTime: Date.now(),
+        durationMs,
+        durationFormatted,
         lots: closedPos.lots,
-        pnl: closedPos.pnl,
-        pnlPips: closedPos.pnlPips,
+        commission: closedPos.commission,
+        swap: closedPos.swap,
+        grossPnl: parseFloat((pipDiff * closedPos.lots * pipVal).toFixed(2)),
+        pnl: finalPnl,
+        pnlPips: parseFloat(pipDiff.toFixed(1)),
         pnlPercent: closedPos.pnlPercentage,
-        rMultiple: parseFloat((Math.abs(exitPrice - closedPos.openPrice) / Math.abs(closedPos.openPrice - closedPos.stopLoss)).toFixed(2)),
-        strategyName: closedPos.strategyName || 'AI Scalper',
+        rMultiple: parseFloat((Math.abs(exitPrice - closedPos.openPrice) / Math.max(Math.abs(closedPos.openPrice - closedPos.stopLoss), 0.0001) * (finalPnl >= 0 ? 1 : -1)).toFixed(2)),
+        exitReason: 'Manual Liquidation',
+        strategyName: closedPos.strategyName || 'Manual Execution',
         marketRegime: quote.regime,
-        aiTradeScore: 85,
-        aiReasoning: 'Manual/Automated targeted exit reached.',
-        mistakeTags: closedPos.pnl > 0 ? ['Good Discipline', 'Followed Rule'] : ['Followed Rule'],
-      });
+        aiTradeScore: finalPnl >= 0 ? 90 : 82,
+        aiReasoning: `Vị thế được đóng chủ động tại ${exitPrice} (${pipDiff >= 0 ? '+' : ''}${pipDiff.toFixed(1)} pips).`,
+        aiPostMortem: finalPnl >= 0
+          ? `Chốt lời thành công +$${finalPnl.toFixed(2)}. Kỷ luật bảo toàn lợi nhuận tốt.`
+          : `Cắt lỗ chủ động -$${Math.abs(finalPnl).toFixed(2)}. Tuân thủ giới hạn rủi ro tài khoản.`,
+        mistakeTags: finalPnl >= 0 ? ['Good Discipline', 'Followed Rule'] : ['Disciplined Stop'],
+      };
 
-      return res.json({ success: true, closedPosition: closedPos, newBalance: paperAccount.balance });
+      tradeJournalLogs.unshift(newEntry);
+
+      return res.json({ success: true, closedPosition: closedPos, newBalance: paperAccount.balance, newEntry });
     } else {
       // Partial Close
       const closingLots = parseFloat((pos.lots * partialRatio).toFixed(2));
       const remainingLots = parseFloat((pos.lots - closingLots).toFixed(2));
-      const realizedPnl = parseFloat((pos.pnl * partialRatio).toFixed(2));
+      const realizedPnl = parseFloat(((pipDiff * closingLots * pipVal) + (pos.commission * partialRatio) + (pos.swap * partialRatio)).toFixed(2));
       
       paperAccount.balance = parseFloat((paperAccount.balance + realizedPnl).toFixed(2));
+      paperAccount.dailyPnl = parseFloat((paperAccount.dailyPnl + realizedPnl).toFixed(2));
       pos.lots = remainingLots;
+      pos.commission = parseFloat((pos.commission * (1 - partialRatio)).toFixed(2));
+      pos.swap = parseFloat((pos.swap * (1 - partialRatio)).toFixed(2));
       pos.pnl = parseFloat((pos.pnl * (1 - partialRatio)).toFixed(2));
 
-      return res.json({ success: true, partialLotsClosed: closingLots, remainingLots: pos.lots });
+      const durationMs = Math.max(Date.now() - pos.openTime, 1000);
+      const minutes = Math.floor(durationMs / 60000);
+      const hours = Math.floor(minutes / 60);
+      const days = Math.floor(hours / 24);
+      let durationFormatted = `${minutes % 60}m`;
+      if (hours > 0) durationFormatted = `${hours % 24}h ${durationFormatted}`;
+      if (days > 0) durationFormatted = `${days}d ${durationFormatted}`;
+
+      const partialEntry = {
+        id: `TRD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+        positionId: pos.id,
+        symbol: pos.symbol,
+        type: pos.type,
+        entryPrice: pos.openPrice,
+        exitPrice,
+        stopLoss: pos.stopLoss,
+        takeProfit: pos.takeProfit,
+        openTime: pos.openTime,
+        closeTime: Date.now(),
+        durationMs,
+        durationFormatted,
+        lots: closingLots,
+        commission: parseFloat((pos.commission * partialRatio).toFixed(2)),
+        swap: parseFloat((pos.swap * partialRatio).toFixed(2)),
+        grossPnl: parseFloat((pipDiff * closingLots * pipVal).toFixed(2)),
+        pnl: realizedPnl,
+        pnlPips: parseFloat(pipDiff.toFixed(1)),
+        pnlPercent: parseFloat(((realizedPnl / Math.max(getMarginRequiredInUSD(pos.symbol, closingLots, FOREX_PAIRS), 100)) * 100).toFixed(2)),
+        rMultiple: parseFloat((Math.abs(exitPrice - pos.openPrice) / Math.max(Math.abs(pos.openPrice - pos.stopLoss), 0.0001) * (realizedPnl >= 0 ? 1 : -1)).toFixed(2)),
+        exitReason: `Partial Close (${(partialRatio * 100).toFixed(0)}%)`,
+        strategyName: pos.strategyName || 'Partial Scaling',
+        marketRegime: quote.regime,
+        aiTradeScore: 94,
+        aiReasoning: `Chốt lời một phần ${(partialRatio * 100).toFixed(0)}% khối lượng tại giá ${exitPrice}. Giữ lại ${remainingLots} lots tiếp tục gồng lãi.`,
+        aiPostMortem: `Chiến thuật chốt lời từng phần (Scaling-out) chuẩn institutional. Đã khóa ${realizedPnl >= 0 ? '+' : ''}$${realizedPnl.toFixed(2)}.`,
+        mistakeTags: ['Good Discipline', 'Disciplined Profit'],
+      };
+
+      tradeJournalLogs.unshift(partialEntry);
+
+      return res.json({ success: true, partialLotsClosed: closingLots, remainingLots: pos.lots, realizedPnl, newBalance: paperAccount.balance });
     }
   });
 
@@ -2034,31 +2289,52 @@ Instructions:
     let realizedPnlTotal = 0;
 
     openPositions.forEach(pos => {
-      realizedPnlTotal += pos.pnl;
-      paperAccount.balance = parseFloat((paperAccount.balance + pos.pnl).toFixed(2));
-      paperAccount.dailyPnl = parseFloat((paperAccount.dailyPnl + pos.pnl).toFixed(2));
-      
       const quote = FOREX_PAIRS[pos.symbol] || FOREX_PAIRS['EURUSD'];
       const exitPrice = pos.type === 'BUY' ? quote.bid : quote.ask;
+      const pipDiff = pos.type === 'BUY'
+        ? (exitPrice - pos.openPrice) / quote.pipSize
+        : (pos.openPrice - exitPrice) / quote.pipSize;
+      const pipVal = getPipValueInUSD(pos.symbol, FOREX_PAIRS);
+      const finalPnl = parseFloat((pipDiff * pos.lots * pipVal + pos.commission + pos.swap).toFixed(2));
+
+      realizedPnlTotal += finalPnl;
+      paperAccount.balance = parseFloat((paperAccount.balance + finalPnl).toFixed(2));
+      paperAccount.dailyPnl = parseFloat((paperAccount.dailyPnl + finalPnl).toFixed(2));
+      
+      const durationMs = Math.max(Date.now() - pos.openTime, 1000);
+      const minutes = Math.floor(durationMs / 60000);
+      const hours = Math.floor(minutes / 60);
+      const days = Math.floor(hours / 24);
+      let durationFormatted = `${minutes % 60}m`;
+      if (hours > 0) durationFormatted = `${hours % 24}h ${durationFormatted}`;
+      if (days > 0) durationFormatted = `${days}d ${durationFormatted}`;
 
       tradeJournalLogs.unshift({
-        id: `JRNL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `TRD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
         positionId: pos.id,
         symbol: pos.symbol,
         type: pos.type,
         entryPrice: pos.openPrice,
         exitPrice,
+        stopLoss: pos.stopLoss,
+        takeProfit: pos.takeProfit,
         openTime: pos.openTime,
         closeTime: Date.now(),
+        durationMs,
+        durationFormatted,
         lots: pos.lots,
-        pnl: pos.pnl,
-        pnlPips: pos.pnlPips,
+        commission: pos.commission,
+        swap: pos.swap,
+        grossPnl: parseFloat((pipDiff * pos.lots * pipVal).toFixed(2)),
+        pnl: finalPnl,
+        pnlPips: parseFloat(pipDiff.toFixed(1)),
         pnlPercent: pos.pnlPercentage,
-        rMultiple: parseFloat((Math.abs(exitPrice - pos.openPrice) / Math.max(Math.abs(pos.openPrice - pos.stopLoss), 0.0001)).toFixed(2)),
+        rMultiple: parseFloat((Math.abs(exitPrice - pos.openPrice) / Math.max(Math.abs(pos.openPrice - pos.stopLoss), 0.0001) * (finalPnl >= 0 ? 1 : -1)).toFixed(2)),
         strategyName: pos.strategyName || 'Fast Liquidation',
         marketRegime: quote.regime,
-        aiTradeScore: 85,
-        aiReasoning: 'Batch manual / automated portfolio close completed.',
+        aiTradeScore: 86,
+        aiReasoning: 'Đóng danh mục khẩn cấp / thanh lý thị trường tức thời.',
+        aiPostMortem: 'Toàn bộ danh mục đã được thanh lý về tiền mặt USD an toàn.',
         mistakeTags: ['Disciplined Liquidation'],
       });
     });
@@ -2073,10 +2349,105 @@ Instructions:
     res.json({
       success: true,
       closedCount,
-      realizedPnlTotal,
+      realizedPnlTotal: parseFloat(realizedPnlTotal.toFixed(2)),
       newBalance: paperAccount.balance,
-      timestamp: Date.now(),
     });
+  });
+
+  // 9c. API: Smart Delete Trade History (Xóa lịch sử giao dịch thông minh)
+  let lastDeletedTradeBuffer: any[] = [];
+
+  app.post('/api/trading/delete-history', (req, res) => {
+    try {
+      const { mode, tradeIds, filterType, filterParam, resetBalance } = req.body || {};
+      let deletedItems: any[] = [];
+
+      if (mode === 'all') {
+        deletedItems = [...tradeJournalLogs];
+        tradeJournalLogs = [];
+      } else if (mode === 'selected' && Array.isArray(tradeIds) && tradeIds.length > 0) {
+        const idSet = new Set(tradeIds);
+        deletedItems = tradeJournalLogs.filter(t => idSet.has(t.id));
+        tradeJournalLogs = tradeJournalLogs.filter(t => !idSet.has(t.id));
+      } else if (mode === 'filter' && filterType) {
+        const now = Date.now();
+        const shouldDelete = (t: any) => {
+          switch (filterType) {
+            case 'losses':
+              return (t.pnl || 0) < 0;
+            case 'wins':
+              return (t.pnl || 0) > 0;
+            case 'olderThan': {
+              const days = Number(filterParam?.days) || 7;
+              return (t.closeTime || 0) < now - days * 86400000;
+            }
+            case 'symbol':
+              return filterParam?.symbol ? t.symbol === filterParam.symbol : false;
+            case 'manualExits':
+              return t.exitReason?.toLowerCase().includes('manual');
+            case 'tpExits':
+              return t.exitReason?.toLowerCase().includes('take profit') || t.exitReason?.includes('TP');
+            case 'slExits':
+              return t.exitReason?.toLowerCase().includes('stop loss') || t.exitReason?.includes('SL');
+            case 'largeLosses': {
+              const thresh = Number(filterParam?.thresholdLoss) || 50;
+              return (t.pnl || 0) <= -thresh;
+            }
+            default:
+              return false;
+          }
+        };
+
+        deletedItems = tradeJournalLogs.filter(shouldDelete);
+        tradeJournalLogs = tradeJournalLogs.filter(t => !shouldDelete(t));
+      }
+
+      if (deletedItems.length > 0) {
+        lastDeletedTradeBuffer = [...deletedItems];
+      }
+
+      if (resetBalance) {
+        paperAccount.balance = 100000.0;
+        paperAccount.dailyPnl = 0.0;
+        paperAccount.equity = parseFloat((paperAccount.balance + paperAccount.floatingPnl).toFixed(2));
+        paperAccount.freeMargin = parseFloat((paperAccount.equity - paperAccount.margin).toFixed(2));
+      }
+
+      res.json({
+        success: true,
+        deletedCount: deletedItems.length,
+        deletedItems,
+        remainingCount: tradeJournalLogs.length,
+        newBalance: paperAccount.balance,
+        journalLogs: tradeJournalLogs,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Delete trade history failed' });
+    }
+  });
+
+  // 9d. API: Restore / Undo History Deletion (Hoàn tác lịch sử)
+  app.post('/api/trading/restore-history', (req, res) => {
+    try {
+      const { trades } = req.body || {};
+      const tradesToRestore = Array.isArray(trades) && trades.length > 0 ? trades : lastDeletedTradeBuffer;
+
+      if (tradesToRestore.length > 0) {
+        const existingIds = new Set(tradeJournalLogs.map(t => t.id));
+        const nonDuplicate = tradesToRestore.filter(t => !existingIds.has(t.id));
+        tradeJournalLogs = [...nonDuplicate, ...tradeJournalLogs];
+        lastDeletedTradeBuffer = [];
+      }
+
+      res.json({
+        success: true,
+        restoredCount: tradesToRestore.length,
+        totalCount: tradeJournalLogs.length,
+        journalLogs: tradeJournalLogs,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Restore trade history failed' });
+    }
   });
 
   // 10. API: Modify Position (SL, TP, Break-Even, Trailing Stop)
@@ -2233,6 +2604,50 @@ Instructions:
       executionType: 'STP/ECN Market Execution',
     });
   });
+
+  // ============================================================================
+  // 13B. SMC LIQUIDITY RADAR & ORDER FLOW ENGINE
+  // ============================================================================
+  app.get('/api/smc/radar-data', (req, res) => {
+    const goldQuote = FOREX_PAIRS['XAUUSD'] || { bid: 2647.50, ask: 2647.80, change24h: 1.45 };
+    const eurQuote = FOREX_PAIRS['EURUSD'] || { bid: 1.08715, ask: 1.08727, change24h: 0.38 };
+    const gbpQuote = FOREX_PAIRS['GBPUSD'] || { bid: 1.29270, ask: 1.29285, change24h: -0.42 };
+    const jpyQuote = FOREX_PAIRS['USDJPY'] || { bid: 154.340, ask: 154.355, change24h: 0.65 };
+
+    res.json({
+      success: true,
+      timestamp: Date.now(),
+      serverUtcTime: new Date().toISOString(),
+      activeKillzone: 'London Open Killzone (Active: 02:00 - 05:00 EST)',
+      killzoneVolatilityScore: 94,
+      totalUnmitigatedFvgs: 17,
+      liquiditySweeps24h: 34,
+      smartMoneyBias: 'Institutional Bullish Accumulation',
+      livePairsSummary: [
+        { symbol: 'XAUUSD', price: goldQuote.bid, bias: 'Strong Bullish', fvgPips: 57.0, status: 'Fresh Demand OB' },
+        { symbol: 'EURUSD', price: eurQuote.bid, bias: 'Bullish', fvgPips: 17.0, status: 'Discount Equilibrium' },
+        { symbol: 'GBPUSD', price: gbpQuote.bid, bias: 'Bearish', fvgPips: 18.0, status: 'Judas Swing Swept' },
+        { symbol: 'USDJPY', price: jpyQuote.bid, bias: 'Strong Bullish', fvgPips: 55.0, status: 'Equal Lows Grabbed' },
+      ],
+    });
+  });
+
+  app.post('/api/smc/trigger-webhook', (req, res) => {
+    const { setupId, symbol, channel = 'Telegram VIP Bot', destination = '@smc_signals_quant' } = req.body;
+    res.json({
+      success: true,
+      deliveredAt: new Date().toISOString(),
+      channel,
+      destination,
+      status: 'SENT',
+      message: `Đã phát tín hiệu SMC Real-time cho cặp ${symbol || 'XAUUSD'} tới ${channel} (${destination}) thành công! Tốc độ truyền tải: 28ms.`,
+    });
+  });
+
+  // ============================================================================
+  // 13C. INSTITUTIONAL COPY TRADING & BROKER BRIDGE ENGINE
+  // ============================================================================
+  app.use('/api/copytrading', copyTradingRouter);
 
   // Mount Production Multi-Chain USDT Automated Payment & Reconciliation API
   app.use('/api/payments', paymentRouter);

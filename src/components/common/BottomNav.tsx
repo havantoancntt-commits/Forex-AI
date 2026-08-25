@@ -17,6 +17,8 @@ import {
   X,
   Scale,
   Globe,
+  Radar,
+  Users,
 } from 'lucide-react';
 
 export const BottomNav: React.FC = () => {
@@ -42,6 +44,8 @@ export const BottomNav: React.FC = () => {
   ];
 
   const secondaryTabs = [
+    { id: 'smc', label: t.nav.smc, icon: Radar, description: t.nav.smcDesc },
+    { id: 'copytrade', label: t.nav.copytrade, icon: Users, description: t.nav.copytradeDesc },
     { id: 'backtest', label: t.nav.backtest, icon: FlaskConical, description: t.nav.backtestDesc },
     { id: 'strategies', label: t.nav.strategies, icon: FlaskConical, description: t.nav.strategiesDesc },
     { id: 'portfolio', label: t.nav.portfolio, icon: PieChart, description: t.nav.portfolioDesc },

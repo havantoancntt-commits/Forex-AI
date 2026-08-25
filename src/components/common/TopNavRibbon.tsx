@@ -15,6 +15,8 @@ import {
   ShieldCheck,
   Server,
   Search,
+  Radar,
+  Users,
 } from 'lucide-react';
 
 interface TopNavRibbonProps {
@@ -38,11 +40,13 @@ export const TopNavRibbon: React.FC<TopNavRibbonProps> = ({ onOpenCommandPalette
 
   const navCategories = [
     {
-      name: language === 'vi' ? 'Giao dịch' : 'Trading',
+      name: language === 'vi' ? 'Giao dịch & Dòng Tiền' : 'Trading & Liquidity',
       tabs: [
         { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
         { id: 'markets', label: t.nav.markets, icon: TrendingUp },
         { id: 'signals', label: t.nav.signals, icon: Radio, badge: highQualitySignalsCount },
+        { id: 'smc', label: t.nav.smc, icon: Radar },
+        { id: 'copytrade', label: t.nav.copytrade, icon: Users },
         { id: 'autotrade', label: t.nav.autotrade, icon: Zap },
         { id: 'positions', label: t.nav.positions, icon: Briefcase, badge: positions.length },
       ],

@@ -16,6 +16,8 @@ import {
   GlobalForexMarketStatus,
   DataBackupSnapshot,
   BackupStatus,
+  SmartDeleteOptions,
+  SmartDeleteFilterType,
 } from '../types/trading';
 import {
   FullBackupPayload,
@@ -84,6 +86,14 @@ interface TradingContextType {
   setAccountMode: (mode: AccountMode) => void;
   economicNews: EconomicNewsEvent[];
   journalLogs: JournalEntry[];
+  recentlyDeletedTrades: JournalEntry[];
+  isSmartCleanupModalOpen: boolean;
+  setIsSmartCleanupModalOpen: (open: boolean) => void;
+  deleteHistoryEntries: (tradeIds: string[]) => Promise<boolean>;
+  smartDeleteHistory: (options: SmartDeleteOptions) => Promise<{ success: boolean; deletedCount: number; deletedItems: JournalEntry[] }>;
+  undoLastHistoryDelete: () => Promise<boolean>;
+  clearAllHistory: (options?: { resetBalance?: boolean; autoBackup?: boolean }) => Promise<boolean>;
+  restoreDeletedTrades: (trades: JournalEntry[]) => Promise<boolean>;
   activeTab: string;
   setActiveTab: (tab: string) => void;
   isEmergencyModalOpen: boolean;
@@ -300,6 +310,8 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(true);
+  const [recentlyDeletedTrades, setRecentlyDeletedTrades] = useState<JournalEntry[]>([]);
+  const [isSmartCleanupModalOpen, setIsSmartCleanupModalOpen] = useState<boolean>(false);
   const lastServerPayloadTimeRef = useRef<number>(Date.now());
   const prevQuotesMapRef = useRef<Map<string, number>>(new Map());
   const prevQuotesObjMapRef = useRef<Map<string, ForexPairQuote>>(new Map());
@@ -310,6 +322,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const prevPositionsSigRef = useRef<string>('');
   const prevAccountSigRef = useRef<string>('');
   const prevNewsSigRef = useRef<string>('');
+  const prevJournalSigRef = useRef<string>('');
   const executingSymbolsRef = useRef<Set<string>>(new Set());
   const lastExecutedTimesRef = useRef<Map<string, number>>(new Map());
   const [recentAuditLogs, setRecentAuditLogs] = useState<
@@ -480,6 +493,15 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (newsSignature !== prevNewsSigRef.current) {
         prevNewsSigRef.current = newsSignature;
         setEconomicNews(unifiedRes.news);
+      }
+    }
+
+    // 8. Trade Journal History Diffing
+    if (unifiedRes.journalLogs && Array.isArray(unifiedRes.journalLogs)) {
+      const jrnSignature = unifiedRes.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+      if (jrnSignature !== prevJournalSigRef.current) {
+        prevJournalSigRef.current = jrnSignature;
+        setJournalLogs(unifiedRes.journalLogs);
       }
     }
 
@@ -1168,44 +1190,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addAuditLog(`Account mode set to ${mode.toUpperCase()}`, 'info');
   };
 
-  // Synchronize and write to L2 Local Storage + Emergency Vault continuously
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify(positions));
-      localStorage.setItem(STORAGE_KEYS.ACCOUNT, JSON.stringify(account));
-      localStorage.setItem(STORAGE_KEYS.RISK_SETTINGS, JSON.stringify(riskSettings));
-      localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(journalLogs));
-
-      // L2 Redundant Emergency Archive
-      const payload: FullBackupPayload = {
-        version: '3.7-INSTITUTIONAL-VAULT',
-        exportedAt: new Date().toISOString(),
-        checksum: calculateChecksum(JSON.stringify({ positions, account, riskSettings, journalLogs })),
-        user: null,
-        account,
-        riskSettings,
-        positions,
-        journalLogs,
-        transactions: [],
-        preferences: {
-          language,
-          theme,
-          audioAlertsEnabled,
-          activeTab,
-          executionMode,
-        },
-      };
-      saveToEmergencyVault(payload);
-      setBackupStatus(prev => ({
-        ...prev,
-        storageUsageKb: getStorageUsageKb(),
-      }));
-    } catch (e) {
-      console.warn('L2 persistence write warning:', e);
-    }
-  }, [positions, account, riskSettings, journalLogs, language, theme, audioAlertsEnabled, activeTab, executionMode]);
-
   // Fetch Snapshots List from Cloud
   const fetchSnapshotsList = useCallback(async () => {
     try {
@@ -1387,6 +1371,229 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [setLanguage, addAuditLog, playNotificationSound, refreshMarketData]
   );
 
+  // Delete Individual / Selected History Entries
+  const deleteHistoryEntries = useCallback(
+    async (tradeIds: string[]): Promise<boolean> => {
+      if (!tradeIds || tradeIds.length === 0) return false;
+      try {
+        const toDeleteSet = new Set(tradeIds);
+        const deleted = journalLogs.filter(j => toDeleteSet.has(j.id));
+        if (deleted.length > 0) {
+          setRecentlyDeletedTrades(deleted);
+        }
+
+        const nextLogs = journalLogs.filter(j => !toDeleteSet.has(j.id));
+        setJournalLogs(nextLogs);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(nextLogs));
+          } catch {}
+        }
+
+        await fetch('/api/trading/delete-history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'selected', tradeIds }),
+        });
+
+        addAuditLog(`Đã xóa thành công ${tradeIds.length} lệnh khỏi lịch sử giao dịch.`, 'info');
+        playNotificationSound('alert');
+        await refreshMarketData();
+        return true;
+      } catch (err: any) {
+        addAuditLog(`Lỗi khi xóa lịch sử giao dịch: ${err.message}`, 'danger');
+        return false;
+      }
+    },
+    [journalLogs, addAuditLog, playNotificationSound, refreshMarketData]
+  );
+
+  // Smart Delete Trade History with Rich Quantitative Filtering
+  const smartDeleteHistory = useCallback(
+    async (options: SmartDeleteOptions): Promise<{ success: boolean; deletedCount: number; deletedItems: JournalEntry[] }> => {
+      try {
+        // Auto-snapshot safeguard before batch wipe
+        if (options.autoBackup !== false) {
+          await createCheckpointSnapshot(`Sao lưu an toàn trước khi dọn dẹp lịch sử (${new Date().toLocaleTimeString()})`);
+        }
+
+        const res = await fetch('/api/trading/delete-history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(options),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          if (data.journalLogs && Array.isArray(data.journalLogs)) {
+            setJournalLogs(data.journalLogs);
+            if (typeof window !== 'undefined') {
+              try {
+                localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(data.journalLogs));
+              } catch {}
+            }
+          } else if (options.mode === 'all') {
+            setJournalLogs([]);
+            if (typeof window !== 'undefined') {
+              try {
+                localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify([]));
+              } catch {}
+            }
+          }
+
+          if (Array.isArray(data.deletedItems) && data.deletedItems.length > 0) {
+            setRecentlyDeletedTrades(data.deletedItems);
+          }
+
+          if (options.resetBalance && data.newBalance !== undefined) {
+            setAccount(prev => ({
+              ...prev,
+              balance: data.newBalance,
+              equity: data.newBalance,
+              freeMargin: data.newBalance,
+              dailyPnl: 0,
+            }));
+          }
+
+          addAuditLog(`Đã dọn dẹp ${data.deletedCount || 0} lệnh theo tiêu chuẩn định lượng.`, 'success');
+          playNotificationSound('success');
+          await refreshMarketData();
+          return { success: true, deletedCount: data.deletedCount || 0, deletedItems: data.deletedItems || [] };
+        }
+        return { success: false, deletedCount: 0, deletedItems: [] };
+      } catch (err: any) {
+        addAuditLog(`Lỗi xử lý xóa thông minh: ${err.message}`, 'danger');
+        return { success: false, deletedCount: 0, deletedItems: [] };
+      }
+    },
+    [createCheckpointSnapshot, addAuditLog, playNotificationSound, refreshMarketData]
+  );
+
+  // Undo Last History Deletion
+  const undoLastHistoryDelete = useCallback(async (): Promise<boolean> => {
+    try {
+      if (recentlyDeletedTrades.length === 0) {
+        addAuditLog('Không có dữ liệu lệnh đã xóa gần đây để hoàn tác.', 'warn');
+        return false;
+      }
+
+      const res = await fetch('/api/trading/restore-history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trades: recentlyDeletedTrades }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data.journalLogs && Array.isArray(data.journalLogs)) {
+          setJournalLogs(data.journalLogs);
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(data.journalLogs));
+            } catch {}
+          }
+        } else {
+          const restored = [...recentlyDeletedTrades, ...journalLogs];
+          setJournalLogs(restored);
+        }
+        const restoredCount = recentlyDeletedTrades.length;
+        setRecentlyDeletedTrades([]);
+        addAuditLog(`Hoàn tác thành công! Đã phục hồi ${restoredCount} lệnh vào lịch sử.`, 'success');
+        playNotificationSound('success');
+        await refreshMarketData();
+        return true;
+      }
+      return false;
+    } catch (err: any) {
+      addAuditLog(`Lỗi hoàn tác lịch sử: ${err.message}`, 'danger');
+      return false;
+    }
+  }, [recentlyDeletedTrades, journalLogs, addAuditLog, playNotificationSound, refreshMarketData]);
+
+  // Clear All History
+  const clearAllHistory = useCallback(
+    async (options?: { resetBalance?: boolean; autoBackup?: boolean }): Promise<boolean> => {
+      const res = await smartDeleteHistory({
+        mode: 'all',
+        resetBalance: options?.resetBalance,
+        autoBackup: options?.autoBackup !== false,
+      });
+      return res.success;
+    },
+    [smartDeleteHistory]
+  );
+
+  // Restore Arbitrary Deleted Trades
+  const restoreDeletedTrades = useCallback(
+    async (trades: JournalEntry[]): Promise<boolean> => {
+      if (!trades || trades.length === 0) return false;
+      try {
+        const res = await fetch('/api/trading/restore-history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trades }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.journalLogs) {
+            setJournalLogs(data.journalLogs);
+            if (typeof window !== 'undefined') {
+              try {
+                localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(data.journalLogs));
+              } catch {}
+            }
+          }
+          addAuditLog(`Đã phục hồi ${trades.length} lệnh thành công.`, 'success');
+          playNotificationSound('success');
+          await refreshMarketData();
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    },
+    [addAuditLog, playNotificationSound, refreshMarketData]
+  );
+
+  // Synchronize and write to L2 Local Storage + Emergency Vault continuously
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify(positions));
+      localStorage.setItem(STORAGE_KEYS.ACCOUNT, JSON.stringify(account));
+      localStorage.setItem(STORAGE_KEYS.RISK_SETTINGS, JSON.stringify(riskSettings));
+      localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(journalLogs));
+
+      // L2 Redundant Emergency Archive
+      const payload: FullBackupPayload = {
+        version: '3.7-INSTITUTIONAL-VAULT',
+        exportedAt: new Date().toISOString(),
+        checksum: calculateChecksum(JSON.stringify({ positions, account, riskSettings, journalLogs })),
+        user: null,
+        account,
+        riskSettings,
+        positions,
+        journalLogs,
+        transactions: [],
+        preferences: {
+          language,
+          theme,
+          audioAlertsEnabled,
+          activeTab,
+          executionMode,
+        },
+      };
+      saveToEmergencyVault(payload);
+      setBackupStatus(prev => ({
+        ...prev,
+        storageUsageKb: getStorageUsageKb(),
+      }));
+    } catch (e) {
+      console.warn('L2 persistence write warning:', e);
+    }
+  }, [positions, account, riskSettings, journalLogs, language, theme, audioAlertsEnabled, activeTab, executionMode]);
+
   // Export Full Profile to .JSON File
   const exportFullBackupJson = useCallback(() => {
     try {
@@ -1560,6 +1767,14 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setAccountMode,
         economicNews,
         journalLogs,
+        recentlyDeletedTrades,
+        isSmartCleanupModalOpen,
+        setIsSmartCleanupModalOpen,
+        deleteHistoryEntries,
+        smartDeleteHistory,
+        undoLastHistoryDelete,
+        clearAllHistory,
+        restoreDeletedTrades,
         activeTab,
         setActiveTab,
         isEmergencyModalOpen,

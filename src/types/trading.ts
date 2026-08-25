@@ -413,8 +413,41 @@ export interface JournalEntry {
   marketRegime: MarketRegimeType;
   aiTradeScore: number;
   aiReasoning: string;
+  aiPostMortem?: string;
+  exitReason?: string;
+  commission?: number;
+  swap?: number;
+  grossPnl?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  durationMs?: number;
+  durationFormatted?: string;
+  accountMode?: AccountMode;
   userNotes?: string;
-  mistakeTags?: ('Overtrading' | 'Revenge Trade' | 'Moved SL' | 'Early Exit' | 'Good Discipline' | 'Followed Rule')[];
+  mistakeTags?: (string | 'Overtrading' | 'Revenge Trade' | 'Moved SL' | 'Early Exit' | 'Good Discipline' | 'Followed Rule' | 'Target Hit' | 'Disciplined Stop')[];
+}
+
+export type SmartDeleteFilterType =
+  | 'losses'
+  | 'wins'
+  | 'olderThan'
+  | 'symbol'
+  | 'manualExits'
+  | 'tpExits'
+  | 'slExits'
+  | 'largeLosses';
+
+export interface SmartDeleteOptions {
+  mode: 'selected' | 'filter' | 'all';
+  tradeIds?: string[];
+  filterType?: SmartDeleteFilterType;
+  filterParam?: {
+    days?: number;
+    symbol?: string;
+    thresholdLoss?: number;
+  };
+  resetBalance?: boolean;
+  autoBackup?: boolean;
 }
 
 export interface DataBackupSnapshot {

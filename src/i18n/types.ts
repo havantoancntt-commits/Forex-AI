@@ -46,6 +46,10 @@ export interface TranslationDict {
     signals: string;
     autotrade: string;
     positions: string;
+    smc: string;
+    smcDesc: string;
+    copytrade: string;
+    copytradeDesc: string;
     backtest: string;
     more: string;
     copilot: string;

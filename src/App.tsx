@@ -26,6 +26,8 @@ import { MarketsTab } from './components/markets/MarketsTab';
 import { SignalsTab } from './components/signals/SignalsTab';
 import { AutoTradeTab } from './components/autotrade/AutoTradeTab';
 import { PositionsTab } from './components/positions/PositionsTab';
+import { SMCLiquidityRadarTab } from './components/smc/SMCLiquidityRadarTab';
+import { CopyTradingMarketplaceTab } from './components/copytrading/CopyTradingMarketplaceTab';
 import { BacktestTab } from './components/backtest/BacktestTab';
 import { CopilotTab } from './components/copilot/CopilotTab';
 import { StrategyLabTab } from './components/strategies/StrategyLabTab';
@@ -60,6 +62,10 @@ const MainContent: React.FC = () => {
         return <MarketsTab />;
       case 'signals':
         return <SignalsTab />;
+      case 'smc':
+        return <SMCLiquidityRadarTab />;
+      case 'copytrade':
+        return <CopyTradingMarketplaceTab />;
       case 'autotrade':
         return <AutoTradeTab />;
       case 'positions':
