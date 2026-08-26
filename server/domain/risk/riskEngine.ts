@@ -1,0 +1,238 @@
+import { tradingDb, AccountState, RiskSettings, StoredPosition } from '../../infrastructure/database/tradingDb';
+import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
+
+export interface OrderRiskAssessment {
+  approved: boolean;
+  rejectionReason?: string;
+  rejectionCode?:
+    | 'RISK_MAX_DRAWDOWN_EXCEEDED'
+    | 'RISK_MAX_DAILY_LOSS_EXCEEDED'
+    | 'RISK_PER_TRADE_EXCEEDED'
+    | 'RISK_HARD_SL_REQUIRED'
+    | 'RISK_INSUFFICIENT_MARGIN'
+    | 'RISK_MAX_POSITIONS_REACHED'
+    | 'RISK_RR_RATIO_INSUFFICIENT'
+    | 'RISK_MARKET_CLOSED'
+    | 'RISK_CORRELATION_LIMIT';
+  riskMetrics: {
+    estimatedRiskUSD: number;
+    riskPercentOfEquity: number;
+    requiredMarginUSD: number;
+    estimatedRewardUSD: number;
+    riskRewardRatio: number;
+    currentDrawdownPercent: number;
+    currentDailyLossPercent: number;
+  };
+}
+
+export class InstitutionalRiskEngine {
+  /**
+   * Pre-Trade Risk Gatekeeper: Evaluates all institutional constraints before order placement
+   */
+  public evaluateOrder(order: {
+    symbol: string;
+    type: 'BUY' | 'SELL';
+    lots: number;
+    stopLoss?: number;
+    takeProfit?: number;
+  }): OrderRiskAssessment {
+    const settings = tradingDb.getRiskSettings();
+    const account = tradingDb.getAccount();
+    const openPositions = tradingDb.getOpenPositions();
+    const quote = marketDataProvider.getQuote(order.symbol);
+
+    if (!quote) {
+      return {
+        approved: false,
+        rejectionReason: `Symbol ${order.symbol} is not supported or pricing feed is unavailable.`,
+        rejectionCode: 'RISK_MARKET_CLOSED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 1. Weekend Forex check
+    const config = PAIR_CONFIGS[order.symbol];
+    if (config?.isForex && quote.feedStatus === 'WEEKEND_CLOSED') {
+      return {
+        approved: false,
+        rejectionReason: `Forex market is currently closed for the weekend (reopens Sunday 22:00 UTC). Order rejected.`,
+        rejectionCode: 'RISK_MARKET_CLOSED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 2. Max Open Positions check
+    if (openPositions.length >= settings.maxOpenPositions) {
+      return {
+        approved: false,
+        rejectionReason: `Max open positions limit (${settings.maxOpenPositions}) reached. Close an active trade first.`,
+        rejectionCode: 'RISK_MAX_POSITIONS_REACHED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 3. Margin requirement check
+    const requiredMargin = marketDataProvider.calculateMargin(order.symbol, order.lots, settings.maxLeverage);
+    if (account.freeMargin < requiredMargin) {
+      return {
+        approved: false,
+        rejectionReason: `Insufficient Free Margin. Required: $${requiredMargin.toFixed(2)}, Available: $${account.freeMargin.toFixed(2)}.`,
+        rejectionCode: 'RISK_INSUFFICIENT_MARGIN',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 4. Hard Stop Loss enforcement
+    if (settings.hardStopLossRequired && (!order.stopLoss || order.stopLoss <= 0)) {
+      return {
+        approved: false,
+        rejectionReason: `Institutional Hard Stop Loss is mandatory under current risk policy. Please set a valid SL.`,
+        rejectionCode: 'RISK_HARD_SL_REQUIRED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 5. Calculate SL distance, Risk USD, and R:R
+    const entryPrice = order.type === 'BUY' ? quote.ask : quote.bid;
+    let riskUSD = 0;
+    let rewardUSD = 0;
+    let rrRatio = 0;
+
+    if (order.stopLoss && order.stopLoss > 0) {
+      const slDist = Math.abs(entryPrice - order.stopLoss);
+      const slPips = slDist * (config?.pipMultiplier || 10000);
+      const pipVal = marketDataProvider.getPipValueInUSD(order.symbol, order.lots);
+      riskUSD = parseFloat((slPips * (pipVal / order.lots) * order.lots).toFixed(2));
+
+      // Validate SL direction
+      if (order.type === 'BUY' && order.stopLoss >= entryPrice) {
+        return {
+          approved: false,
+          rejectionReason: `Invalid Stop Loss: For BUY orders, SL (${order.stopLoss}) must be lower than entry price (${entryPrice}).`,
+          rejectionCode: 'RISK_HARD_SL_REQUIRED',
+          riskMetrics: this.emptyMetrics(),
+        };
+      }
+      if (order.type === 'SELL' && order.stopLoss <= entryPrice) {
+        return {
+          approved: false,
+          rejectionReason: `Invalid Stop Loss: For SELL orders, SL (${order.stopLoss}) must be higher than entry price (${entryPrice}).`,
+          rejectionCode: 'RISK_HARD_SL_REQUIRED',
+          riskMetrics: this.emptyMetrics(),
+        };
+      }
+    }
+
+    if (order.takeProfit && order.takeProfit > 0) {
+      const tpDist = Math.abs(order.takeProfit - entryPrice);
+      const tpPips = tpDist * (config?.pipMultiplier || 10000);
+      const pipVal = marketDataProvider.getPipValueInUSD(order.symbol, order.lots);
+      rewardUSD = parseFloat((tpPips * (pipVal / order.lots) * order.lots).toFixed(2));
+      rrRatio = riskUSD > 0 ? parseFloat((rewardUSD / riskUSD).toFixed(2)) : 0;
+
+      // Validate TP direction
+      if (order.type === 'BUY' && order.takeProfit <= entryPrice) {
+        return {
+          approved: false,
+          rejectionReason: `Invalid Take Profit: For BUY orders, TP (${order.takeProfit}) must be higher than entry price (${entryPrice}).`,
+          rejectionCode: 'RISK_RR_RATIO_INSUFFICIENT',
+          riskMetrics: this.emptyMetrics(),
+        };
+      }
+      if (order.type === 'SELL' && order.takeProfit >= entryPrice) {
+        return {
+          approved: false,
+          rejectionReason: `Invalid Take Profit: For SELL orders, TP (${order.takeProfit}) must be lower than entry price (${entryPrice}).`,
+          rejectionCode: 'RISK_RR_RATIO_INSUFFICIENT',
+          riskMetrics: this.emptyMetrics(),
+        };
+      }
+
+      // Check minimum R:R policy
+      if (settings.enforceRiskRewardMinimum > 0 && rrRatio < settings.enforceRiskRewardMinimum) {
+        return {
+          approved: false,
+          rejectionReason: `Risk:Reward ratio (${rrRatio}R) violates minimum policy threshold of ${settings.enforceRiskRewardMinimum}R.`,
+          rejectionCode: 'RISK_RR_RATIO_INSUFFICIENT',
+          riskMetrics: {
+            estimatedRiskUSD: riskUSD,
+            riskPercentOfEquity: parseFloat(((riskUSD / account.equity) * 100).toFixed(2)),
+            requiredMarginUSD: requiredMargin,
+            estimatedRewardUSD: rewardUSD,
+            riskRewardRatio: rrRatio,
+            currentDrawdownPercent: account.maxDrawdown,
+            currentDailyLossPercent: account.dailyPnlPercent < 0 ? Math.abs(account.dailyPnlPercent) : 0,
+          },
+        };
+      }
+    }
+
+    // 6. Max Risk Per Trade (% of Equity) check
+    const riskPercent = parseFloat(((riskUSD / account.equity) * 100).toFixed(2));
+    if (riskPercent > settings.maxRiskPerTradePercent) {
+      return {
+        approved: false,
+        rejectionReason: `Trade risk (${riskPercent}%) exceeds maximum allowable risk per trade (${settings.maxRiskPerTradePercent}% of equity). Reduce lot size or tighten SL.`,
+        rejectionCode: 'RISK_PER_TRADE_EXCEEDED',
+        riskMetrics: {
+          estimatedRiskUSD: riskUSD,
+          riskPercentOfEquity: riskPercent,
+          requiredMarginUSD: requiredMargin,
+          estimatedRewardUSD: rewardUSD,
+          riskRewardRatio: rrRatio,
+          currentDrawdownPercent: account.maxDrawdown,
+          currentDailyLossPercent: account.dailyPnlPercent < 0 ? Math.abs(account.dailyPnlPercent) : 0,
+        },
+      };
+    }
+
+    // 7. Max Daily Loss check
+    const currentDailyLossPercent = account.dailyPnlPercent < 0 ? Math.abs(account.dailyPnlPercent) : 0;
+    if (currentDailyLossPercent >= settings.maxDailyLossPercent) {
+      return {
+        approved: false,
+        rejectionReason: `Daily loss limit reached (${currentDailyLossPercent.toFixed(2)}% / ${settings.maxDailyLossPercent}%). Trading suspended until next session.`,
+        rejectionCode: 'RISK_MAX_DAILY_LOSS_EXCEEDED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 8. Max Total Drawdown check
+    if (account.maxDrawdown >= settings.maxTotalDrawdownPercent) {
+      return {
+        approved: false,
+        rejectionReason: `Maximum total account drawdown reached (${account.maxDrawdown}% / ${settings.maxTotalDrawdownPercent}%). FTMO/Institutional circuit breaker active.`,
+        rejectionCode: 'RISK_MAX_DRAWDOWN_EXCEEDED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // Order passed all institutional risk filters
+    return {
+      approved: true,
+      riskMetrics: {
+        estimatedRiskUSD: riskUSD,
+        riskPercentOfEquity: riskPercent,
+        requiredMarginUSD: requiredMargin,
+        estimatedRewardUSD: rewardUSD,
+        riskRewardRatio: rrRatio,
+        currentDrawdownPercent: account.maxDrawdown,
+        currentDailyLossPercent,
+      },
+    };
+  }
+
+  private emptyMetrics() {
+    return {
+      estimatedRiskUSD: 0,
+      riskPercentOfEquity: 0,
+      requiredMarginUSD: 0,
+      estimatedRewardUSD: 0,
+      riskRewardRatio: 0,
+      currentDrawdownPercent: 0,
+      currentDailyLossPercent: 0,
+    };
+  }
+}
+
+export const riskEngine = new InstitutionalRiskEngine();

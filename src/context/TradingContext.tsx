@@ -1383,6 +1383,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
 
         const nextLogs = journalLogs.filter(j => !toDeleteSet.has(j.id));
+        prevJournalSigRef.current = nextLogs.length === 0 ? '__EMPTY__' : nextLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
         setJournalLogs(nextLogs);
         if (typeof window !== 'undefined') {
           try {
@@ -1390,22 +1391,34 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           } catch {}
         }
 
-        await fetch('/api/trading/delete-history', {
+        const res = await fetch('/api/trading/delete-history', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mode: 'selected', tradeIds }),
         });
 
+        if (res.ok) {
+          const data = await res.json();
+          if (data.journalLogs && Array.isArray(data.journalLogs)) {
+            prevJournalSigRef.current = data.journalLogs.length === 0 ? '__EMPTY__' : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+            setJournalLogs(data.journalLogs);
+            if (typeof window !== 'undefined') {
+              try {
+                localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(data.journalLogs));
+              } catch {}
+            }
+          }
+        }
+
         addAuditLog(`Đã xóa thành công ${tradeIds.length} lệnh khỏi lịch sử giao dịch.`, 'info');
         playNotificationSound('alert');
-        await refreshMarketData();
         return true;
       } catch (err: any) {
         addAuditLog(`Lỗi khi xóa lịch sử giao dịch: ${err.message}`, 'danger');
         return false;
       }
     },
-    [journalLogs, addAuditLog, playNotificationSound, refreshMarketData]
+    [journalLogs, addAuditLog, playNotificationSound]
   );
 
   // Smart Delete Trade History with Rich Quantitative Filtering
@@ -1426,6 +1439,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (res.ok) {
           const data = await res.json();
           if (data.journalLogs && Array.isArray(data.journalLogs)) {
+            prevJournalSigRef.current = data.journalLogs.length === 0 ? '__EMPTY__' : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
             setJournalLogs(data.journalLogs);
             if (typeof window !== 'undefined') {
               try {
@@ -1433,6 +1447,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
               } catch {}
             }
           } else if (options.mode === 'all') {
+            prevJournalSigRef.current = '__EMPTY__';
             setJournalLogs([]);
             if (typeof window !== 'undefined') {
               try {
@@ -1457,7 +1472,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
           addAuditLog(`Đã dọn dẹp ${data.deletedCount || 0} lệnh theo tiêu chuẩn định lượng.`, 'success');
           playNotificationSound('success');
-          await refreshMarketData();
           return { success: true, deletedCount: data.deletedCount || 0, deletedItems: data.deletedItems || [] };
         }
         return { success: false, deletedCount: 0, deletedItems: [] };
@@ -1466,7 +1480,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return { success: false, deletedCount: 0, deletedItems: [] };
       }
     },
-    [createCheckpointSnapshot, addAuditLog, playNotificationSound, refreshMarketData]
+    [createCheckpointSnapshot, addAuditLog, playNotificationSound]
   );
 
   // Undo Last History Deletion
@@ -1486,6 +1500,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (res.ok) {
         const data = await res.json();
         if (data.journalLogs && Array.isArray(data.journalLogs)) {
+          prevJournalSigRef.current = data.journalLogs.length === 0 ? '__EMPTY__' : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
           setJournalLogs(data.journalLogs);
           if (typeof window !== 'undefined') {
             try {
@@ -1494,13 +1509,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         } else {
           const restored = [...recentlyDeletedTrades, ...journalLogs];
+          prevJournalSigRef.current = restored.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
           setJournalLogs(restored);
         }
         const restoredCount = recentlyDeletedTrades.length;
         setRecentlyDeletedTrades([]);
         addAuditLog(`Hoàn tác thành công! Đã phục hồi ${restoredCount} lệnh vào lịch sử.`, 'success');
         playNotificationSound('success');
-        await refreshMarketData();
         return true;
       }
       return false;
@@ -1508,7 +1523,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addAuditLog(`Lỗi hoàn tác lịch sử: ${err.message}`, 'danger');
       return false;
     }
-  }, [recentlyDeletedTrades, journalLogs, addAuditLog, playNotificationSound, refreshMarketData]);
+  }, [recentlyDeletedTrades, journalLogs, addAuditLog, playNotificationSound]);
 
   // Clear All History
   const clearAllHistory = useCallback(

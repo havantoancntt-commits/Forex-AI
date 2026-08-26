@@ -1,0 +1,132 @@
+import crypto from 'crypto';
+
+const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'forex-ai-institutional-quantum-secret-key-prod-2026';
+const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'forex-ai-32-byte-encryption-key-for-credentials!'; // 32 chars
+
+export interface UserTokenPayload {
+  userId: string;
+  email: string;
+  role: 'trader' | 'analyst' | 'risk_manager' | 'admin';
+  vipTier: 'FREE' | 'VIP_TIER_1' | 'VIP_TIER_2' | 'INSTITUTIONAL';
+  exp: number;
+  iat: number;
+}
+
+/**
+ * Generates a signed JWT-compatible HMAC SHA-256 token
+ */
+export function generateAuthToken(payload: Omit<UserTokenPayload, 'exp' | 'iat'>, expiresInMs: number = 86400000 * 7): string {
+  const iat = Math.floor(Date.now() / 1000);
+  const exp = Math.floor((Date.now() + expiresInMs) / 1000);
+  const fullPayload: UserTokenPayload = { ...payload, exp, iat };
+
+  const header = { alg: 'HS256', typ: 'JWT' };
+  const base64Header = Buffer.from(JSON.stringify(header)).toString('base64url');
+  const base64Payload = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+
+  const signature = crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`${base64Header}.${base64Payload}`)
+    .digest('base64url');
+
+  return `${base64Header}.${base64Payload}.${signature}`;
+}
+
+/**
+ * Verifies and decodes a signed token
+ */
+export function verifyAuthToken(token: string): UserTokenPayload | null {
+  try {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+
+    const [headerB64, payloadB64, signature] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', JWT_SECRET)
+      .update(`${headerB64}.${payloadB64}`)
+      .digest('base64url');
+
+    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSig))) {
+      return null;
+    }
+
+    const payloadJson = Buffer.from(payloadB64, 'base64url').toString('utf-8');
+    const payload: UserTokenPayload = JSON.parse(payloadJson);
+
+    const now = Math.floor(Date.now() / 1000);
+    if (payload.exp && payload.exp < now) {
+      return null; // Expired
+    }
+
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Secure password hashing using PBKDF2 with unique salt
+ */
+export function hashPassword(password: string): { hash: string; salt: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+  return { hash, salt };
+}
+
+/**
+ * Verify password against stored hash and salt
+ */
+export function verifyPassword(password: string, hash: string, salt: string): boolean {
+  try {
+    const checkHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(checkHash, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Encrypt sensitive API keys or broker passwords with AES-256-GCM
+ */
+export function encryptSecret(plainText: string): string {
+  const iv = crypto.randomBytes(12);
+  const key = crypto.scryptSync(ENCRYPTION_KEY, 'broker_salt', 32);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+
+  let encrypted = cipher.update(plainText, 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+  const authTag = cipher.getAuthTag().toString('hex');
+
+  return `${iv.toString('hex')}:${authTag}:${encrypted}`;
+}
+
+/**
+ * Decrypt sensitive secrets
+ */
+export function decryptSecret(encryptedPayload: string): string | null {
+  try {
+    const [ivHex, authTagHex, encryptedText] = encryptedPayload.split(':');
+    if (!ivHex || !authTagHex || !encryptedText) return null;
+
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(authTagHex, 'hex');
+    const key = crypto.scryptSync(ENCRYPTION_KEY, 'broker_salt', 32);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+
+    let decrypted = decipher.update(encryptedText, 'hex', 'utf8');
+    decrypted += decipher.final('utf8');
+    return decrypted;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mask sensitive credentials for safe logging or display
+ */
+export function maskSensitive(val: string, visibleChars = 4): string {
+  if (!val || val.length <= visibleChars * 2) return '****';
+  return `${val.slice(0, visibleChars)}...${val.slice(-visibleChars)}`;
+}

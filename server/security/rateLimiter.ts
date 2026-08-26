@@ -1,0 +1,71 @@
+import { Request, Response, NextFunction } from 'express';
+
+interface RateLimitRecord {
+  count: number;
+  resetAt: number;
+}
+
+class MemoryRateLimiter {
+  private store = new Map<string, RateLimitRecord>();
+  private windowMs: number;
+  private maxRequests: number;
+
+  constructor(windowMs = 60000, maxRequests = 120) {
+    this.windowMs = windowMs;
+    this.maxRequests = maxRequests;
+
+    // Periodic cleanup every 5 minutes
+    setInterval(() => this.cleanup(), 300000);
+  }
+
+  private cleanup() {
+    const now = Date.now();
+    for (const [key, record] of this.store.entries()) {
+      if (record.resetAt <= now) {
+        this.store.delete(key);
+      }
+    }
+  }
+
+  public middleware(customMax?: number, customWindowMs?: number) {
+    const limit = customMax || this.maxRequests;
+    const windowTime = customWindowMs || this.windowMs;
+
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+      const key = `${clientIp}:${req.baseUrl || req.path}`;
+      const now = Date.now();
+
+      let record = this.store.get(key);
+      if (!record || record.resetAt <= now) {
+        record = { count: 1, resetAt: now + windowTime };
+        this.store.set(key, record);
+      } else {
+        record.count++;
+      }
+
+      const remaining = Math.max(0, limit - record.count);
+      const resetSecs = Math.ceil((record.resetAt - now) / 1000);
+
+      res.setHeader('X-RateLimit-Limit', limit.toString());
+      res.setHeader('X-RateLimit-Remaining', remaining.toString());
+      res.setHeader('X-RateLimit-Reset', resetSecs.toString());
+
+      if (record.count > limit) {
+        res.status(429).json({
+          error: 'Rate limit exceeded. Too many requests, please slow down.',
+          retryAfterSeconds: resetSecs,
+          status: 429,
+        });
+        return;
+      }
+
+      next();
+    };
+  }
+}
+
+export const generalRateLimiter = new MemoryRateLimiter(60000, 300); // 300 req / min general
+export const tradingOrderRateLimiter = new MemoryRateLimiter(60000, 60); // 60 order actions / min
+export const authRateLimiter = new MemoryRateLimiter(60000, 20); // 20 auth attempts / min
+export const paymentRateLimiter = new MemoryRateLimiter(60000, 30); // 30 payment checks / min
