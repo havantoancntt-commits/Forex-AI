@@ -11,11 +11,12 @@ describe('Institutional Order Service Tests', () => {
       maxRiskPerTradePercent: 3.0,
     });
 
-    const quote = marketDataProvider.getQuote('XAUUSD') || { ask: 2740.00, bid: 2739.80 };
+    const quote = marketDataProvider.getQuote('XAUUSD', 'DEMO') || { ask: 2740.00, bid: 2739.80 };
     const res = orderService.submitOrder({
       symbol: 'XAUUSD',
       type: 'BUY',
       lots: 0.5,
+      accountMode: 'paper',
       stopLoss: quote.ask - 8.0, // 80 pips
       takeProfit: quote.ask + 20.0, // 200 pips -> 2.5R
       strategyName: 'Unit Test Strategy',
@@ -29,11 +30,12 @@ describe('Institutional Order Service Tests', () => {
   });
 
   it('should close position, record to journal, and update account balance', () => {
-    const quote = marketDataProvider.getQuote('EURUSD') || { ask: 1.0850, bid: 1.0848 };
+    const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
     const order = orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 1.0,
+      accountMode: 'paper',
       stopLoss: quote.ask - 0.0020,
       takeProfit: quote.ask + 0.0050,
       strategyName: 'Closing Test Strategy',

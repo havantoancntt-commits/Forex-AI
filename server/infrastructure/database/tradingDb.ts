@@ -71,6 +71,7 @@ export interface AccountState {
   winRate: number;
   profitFactor: number;
   maxDrawdown: number;
+  currentDrawdownPercent?: number;
   sharpeRatio: number;
 }
 

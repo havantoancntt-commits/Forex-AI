@@ -2,6 +2,8 @@ import { EventEmitter } from 'events';
 import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../infrastructure/database/tradingDb';
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { riskEngine, OrderRiskAssessment } from '../risk/riskEngine';
+import { brokerManager } from '../broker/brokerAdapter';
+import { DataMode } from '../market/types';
 
 export interface OrderRequest {
   symbol: string;
@@ -18,6 +20,9 @@ export interface OrderRequest {
   accountMode?: 'paper' | 'demo' | 'live';
   strategyName?: string;
   signalId?: string;
+  userId?: string;
+  isDemoUser?: boolean;
+  liveConfirmation?: boolean; // Explicit live trade execution confirmation
 }
 
 export interface OrderExecutionResult {
@@ -37,22 +42,61 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   /**
-   * Submit and execute order with full risk validation
+   * Submit and execute order with mandatory server-side risk validation & strict live execution gates
    */
   public submitOrder(req: OrderRequest): OrderExecutionResult {
     const symbol = req.symbol.toUpperCase();
     const config = PAIR_CONFIGS[symbol];
     if (!config) {
-      return { success: false, error: `Unsupported trading symbol: ${symbol}` };
+      return {
+        success: false,
+        error: `Unsupported trading symbol: ${symbol}`,
+        rejectionCode: 'INVALID_SYMBOL',
+      };
     }
 
-    // 1. Evaluate Pre-Trade Risk
+    const accountMode = req.accountMode || 'paper';
+    const isLive = accountMode === 'live';
+
+    // 1. LIVE EXECUTION GUARD CHECK
+    if (isLive) {
+      // 1a. User identity verification
+      if (!req.userId || req.isDemoUser) {
+        return {
+          success: false,
+          error: 'Live Execution Prohibited: Demo or unauthenticated sessions cannot execute live institutional orders.',
+          rejectionCode: 'DEMO_USER_PROHIBITED',
+        };
+      }
+
+      // 1b. Explicit Live Confirmation
+      if (req.liveConfirmation !== true) {
+        return {
+          success: false,
+          error: 'Live Execution Requires Explicit Confirmation: Please confirm execution of real-capital live order.',
+          rejectionCode: 'LIVE_CONFIRMATION_REQUIRED',
+        };
+      }
+
+      // 1c. Verified Active Broker Connection
+      const hasBroker = brokerManager.hasActiveLiveBroker(req.userId);
+      if (!hasBroker) {
+        return {
+          success: false,
+          error: 'Broker Not Connected: Live trading requires an active, verified institutional broker connection.',
+          rejectionCode: 'BROKER_NOT_CONNECTED',
+        };
+      }
+    }
+
+    // 2. Pre-Trade Server-Side Risk Engine Assessment
     const riskCheck = riskEngine.evaluateOrder({
       symbol,
       type: req.type,
       lots: req.lots,
       stopLoss: req.stopLoss,
       takeProfit: req.takeProfit,
+      accountMode: req.accountMode,
     });
 
     if (!riskCheck.approved) {
@@ -64,14 +108,38 @@ export class InstitutionalOrderService extends EventEmitter {
       };
     }
 
-    const quote = marketDataProvider.getQuote(symbol);
-    if (!quote) {
-      return { success: false, error: `Pricing feed unavailable for ${symbol}` };
+    // 3. Market Pricing & Freshness Check
+    const dataMode: DataMode = isLive ? 'LIVE' : 'DEMO';
+    const quote = marketDataProvider.getQuote(symbol, dataMode);
+
+    if (!quote || quote.bid <= 0 || quote.ask <= 0) {
+      return {
+        success: false,
+        error: `Live market pricing feed is currently unavailable for ${symbol}.`,
+        rejectionCode: 'PRICING_FEED_UNAVAILABLE',
+      };
     }
 
-    // Execution price with standard slippage
+    if (isLive && quote.feedStatus !== 'LIVE') {
+      return {
+        success: false,
+        error: `Cannot execute live order: Market data feed is in ${quote.feedStatus} state.`,
+        rejectionCode: 'MARKET_FEED_NOT_LIVE',
+      };
+    }
+
+    // Reject stale quotes (> 10 seconds old in live mode)
+    if (isLive && Date.now() - quote.timestamp > 10000) {
+      return {
+        success: false,
+        error: 'Market data is stale. Order rejected to protect against slippage.',
+        rejectionCode: 'MARKET_DATA_STALE',
+      };
+    }
+
+    // 4. Execution Price with Standard Slippage
     const baseEntry = req.type === 'BUY' ? quote.ask : quote.bid;
-    const slippageUnits = (0.2 / config.pipMultiplier); // 0.2 pip execution slippage
+    const slippageUnits = 0.2 / config.pipMultiplier;
     const executionPrice = parseFloat(
       (req.type === 'BUY' ? baseEntry + slippageUnits : baseEntry - slippageUnits).toFixed(config.digits)
     );
@@ -94,29 +162,29 @@ export class InstitutionalOrderService extends EventEmitter {
       trailingStopPips: req.trailingStopPips || 15,
       isBreakEven: false,
       openTime: Date.now(),
-      pnl: initialCommission, // starts with commission deduction
+      pnl: initialCommission,
       pnlPips: 0,
       pnlPercentage: 0,
       commission: initialCommission,
       swap: 0,
-      accountMode: req.accountMode || 'paper',
-      strategyName: req.strategyName || 'Institutional Order Engine',
+      accountMode: isLive ? 'live' : 'paper',
       signalId: req.signalId,
+      strategyName: req.strategyName || 'Institutional Manual Execution',
     };
 
+    // 5. Deduct Margin & Update Database
     const currentPositions = tradingDb.getOpenPositions();
-    currentPositions.unshift(newPosition);
-    tradingDb.setOpenPositions(currentPositions);
+    const updatedPositions = [newPosition, ...currentPositions];
+    tradingDb.setOpenPositions(updatedPositions);
 
-    // Recalculate account margin
-    this.recalculateAccount();
+    this.recalculateAccountState();
 
     tradingDb.addAuditLog(
-      `Lệnh ${req.type} ${req.lots} lot ${symbol} khớp tại giá ${executionPrice.toFixed(config.digits)}. Phí hoa hồng: $${Math.abs(initialCommission).toFixed(2)}`,
-      'success'
+      `Khớp lệnh ${req.type} ${req.lots} Lot ${symbol} @ ${executionPrice} [${accountMode.toUpperCase()}]. Commission: $${Math.abs(initialCommission)}.`,
+      'info'
     );
 
-    this.emit('order_filled', newPosition);
+    this.emit('order_executed', newPosition);
 
     return {
       success: true,
@@ -126,234 +194,213 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   /**
-   * Close active position (Full or Partial)
+   * Close or partially close an open position
    */
-  public closePosition(positionId: string, closingLots?: number, exitReason = 'Manual Liquidation'): {
+  public closePosition(
+    positionId: string,
+    partialLots?: number,
+    reason: string = 'Manual Liquidation'
+  ): {
     success: boolean;
+    error?: string;
     realizedPnl?: number;
     journalEntry?: JournalEntry;
-    error?: string;
   } {
     const positions = tradingDb.getOpenPositions();
     const posIndex = positions.findIndex(p => p.id === positionId);
+
     if (posIndex === -1) {
-      return { success: false, error: 'Position not found' };
+      return { success: false, error: `Position ${positionId} not found` };
     }
 
     const pos = positions[posIndex];
+    const dataMode: DataMode = pos.accountMode === 'live' ? 'LIVE' : 'DEMO';
+    const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
     const config = PAIR_CONFIGS[pos.symbol];
-    const quote = marketDataProvider.getQuote(pos.symbol);
-    const exitPrice = quote ? (pos.type === 'BUY' ? quote.bid : quote.ask) : pos.currentPrice;
 
-    const isPartial = closingLots !== undefined && closingLots > 0 && closingLots < pos.lots;
-    const lotsToClose = isPartial ? parseFloat(closingLots!.toFixed(2)) : pos.lots;
+    const currentPrice = quote
+      ? pos.type === 'BUY'
+        ? quote.bid
+        : quote.ask
+      : pos.currentPrice;
 
-    const pipDiff = pos.type === 'BUY'
-      ? (exitPrice - pos.openPrice) * (config?.pipMultiplier || 10000)
-      : (pos.openPrice - exitPrice) * (config?.pipMultiplier || 10000);
+    const closingLots = partialLots && partialLots > 0 && partialLots < pos.lots ? partialLots : pos.lots;
+    const isPartial = closingLots < pos.lots;
 
-    const pipValPerLot = marketDataProvider.getPipValueInUSD(pos.symbol, 1.0);
-    const grossPnl = parseFloat((pipDiff * pipValPerLot * lotsToClose).toFixed(2));
-    const commission = parseFloat((-this.commissionPerLot * lotsToClose).toFixed(2));
-    const swap = isPartial ? parseFloat(((pos.swap * lotsToClose) / pos.lots).toFixed(2)) : pos.swap;
-    const finalRealizedPnl = parseFloat((grossPnl + commission + swap).toFixed(2));
+    // Calculate Realized PnL
+    const pipDelta =
+      pos.type === 'BUY'
+        ? (currentPrice - pos.openPrice) * (config?.pipMultiplier || 10000)
+        : (pos.openPrice - currentPrice) * (config?.pipMultiplier || 10000);
+
+    const pipVal = marketDataProvider.getPipValueInUSD(pos.symbol, closingLots, dataMode);
+    const grossPnl = parseFloat((pipDelta * (pipVal / closingLots) * closingLots).toFixed(2));
+    const closingCommission = parseFloat((-this.commissionPerLot * closingLots).toFixed(2));
+    const netPnl = parseFloat((grossPnl + closingCommission + pos.swap).toFixed(2));
 
     const durationMs = Date.now() - pos.openTime;
-    const minutes = Math.floor(durationMs / 60000);
-    const hours = Math.floor(minutes / 60);
-    const days = Math.floor(hours / 24);
-    let durationFormatted = `${minutes % 60}m`;
-    if (hours > 0) durationFormatted = `${hours % 24}h ${durationFormatted}`;
-    if (days > 0) durationFormatted = `${days}d ${durationFormatted}`;
+    const durationMins = Math.floor(durationMs / 60000);
+    const durationHours = Math.floor(durationMins / 60);
+    const durationFormatted = durationHours > 0 ? `${durationHours}h ${durationMins % 60}m` : `${durationMins}m`;
 
     const journalEntry: JournalEntry = {
-      id: `TRD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+      id: `TRD-${Date.now().toString().slice(-6)}`,
       positionId: pos.id,
       symbol: pos.symbol,
       type: pos.type,
       entryPrice: pos.openPrice,
-      exitPrice,
+      exitPrice: currentPrice,
       stopLoss: pos.stopLoss,
       takeProfit: pos.takeProfit,
       openTime: pos.openTime,
       closeTime: Date.now(),
       durationMs,
       durationFormatted,
-      lots: lotsToClose,
-      commission,
-      swap,
+      lots: closingLots,
+      commission: closingCommission,
+      swap: pos.swap,
       grossPnl,
-      pnl: finalRealizedPnl,
-      pnlPips: parseFloat(pipDiff.toFixed(1)),
-      pnlPercent: parseFloat(((finalRealizedPnl / tradingDb.getAccount().equity) * 100).toFixed(2)),
-      rMultiple: pos.stopLoss > 0
-        ? parseFloat((pipDiff / Math.max(Math.abs(pos.openPrice - pos.stopLoss) * (config?.pipMultiplier || 10000), 1)).toFixed(2))
-        : (finalRealizedPnl >= 0 ? 1.0 : -1.0),
-      exitReason,
-      strategyName: pos.strategyName || 'Institutional Order Engine',
+      pnl: netPnl,
+      pnlPips: parseFloat(pipDelta.toFixed(1)),
+      pnlPercent: parseFloat(((netPnl / (tradingDb.getAccount().balance || 100000)) * 100).toFixed(2)),
+      rMultiple: pos.stopLoss
+        ? parseFloat((pipDelta / Math.max(1, Math.abs(pos.openPrice - pos.stopLoss) * (config?.pipMultiplier || 10000))).toFixed(2))
+        : 1.0,
+      exitReason: isPartial ? `Partial Close (${closingLots} lots) - ${reason}` : reason,
+      strategyName: pos.strategyName || 'Institutional Manual Execution',
       marketRegime: quote?.regime || 'Range / Consolidation',
-      aiTradeScore: finalRealizedPnl > 0 ? 91 : 76,
-      aiReasoning: `Khớp đóng vị thế ${exitReason}. Biến động ${pipDiff.toFixed(1)} pips trên cặp ${pos.symbol}.`,
-      aiPostMortem: finalRealizedPnl >= 0
-        ? `Lợi nhuận ròng +$${finalRealizedPnl.toFixed(2)} được bảo toàn. Thực hiện kỷ luật chốt lời chuẩn xác.`
-        : `Kiểm soát rủi ro với mức lỗ -$${Math.abs(finalRealizedPnl).toFixed(2)} nằm trọn trong ngưỡng chịu đựng của tài khoản.`,
-      mistakeTags: finalRealizedPnl >= 0 ? ['Good Discipline', 'Target Hit'] : ['Disciplined Stop', 'Followed Rule'],
+      aiTradeScore: netPnl > 0 ? 92 : 68,
+      aiReasoning: netPnl > 0
+        ? 'Lệnh đã chốt lời thành công theo kỷ luật, bảo toàn lợi nhuận.'
+        : 'Lệnh đóng để cắt giảm rủi ro theo tín hiệu thị trường.',
+      aiPostMortem: netPnl > 0
+        ? 'Tuân thủ đúng lộ trình lợi nhuận và khối lượng quản trị vốn.'
+        : 'Đã bảo vệ tài khoản, hạn chế tổn thất theo nguyên tắc rủi ro.',
+      mistakeTags: netPnl > 0 ? ['Target Hit', 'Good Discipline'] : ['Managed Risk'],
     };
 
     // Update account balance
-    const account = tradingDb.getAccount();
-    account.balance = parseFloat((account.balance + finalRealizedPnl).toFixed(2));
-    account.dailyPnl = parseFloat((account.dailyPnl + finalRealizedPnl).toFixed(2));
-    account.dailyPnlPercent = parseFloat(((account.dailyPnl / account.balance) * 100).toFixed(2));
+    const acc = tradingDb.getAccount();
+    const newBalance = parseFloat((acc.balance + netPnl).toFixed(2));
+    tradingDb.updateAccount({
+      balance: newBalance,
+      dailyPnl: parseFloat((acc.dailyPnl + netPnl).toFixed(2)),
+      dailyPnlPercent: parseFloat((((acc.dailyPnl + netPnl) / 100000) * 100).toFixed(2)),
+    });
+
+    // Add to journal
+    tradingDb.addJournalEntry(journalEntry);
 
     if (isPartial) {
-      pos.lots = parseFloat((pos.lots - lotsToClose).toFixed(2));
-      pos.commission = parseFloat((pos.commission - commission).toFixed(2));
-      pos.swap = parseFloat((pos.swap - swap).toFixed(2));
-      positions[posIndex] = pos;
+      pos.lots = parseFloat((pos.lots - closingLots).toFixed(2));
       tradingDb.setOpenPositions(positions);
     } else {
       positions.splice(posIndex, 1);
       tradingDb.setOpenPositions(positions);
     }
 
-    tradingDb.addJournalEntry(journalEntry);
-    this.recalculateAccount();
+    this.recalculateAccountState();
 
     tradingDb.addAuditLog(
-      `Đóng vị thế ${pos.symbol} (${lotsToClose} lot) tại giá ${exitPrice.toFixed(config?.digits || 2)}. PnL: ${finalRealizedPnl >= 0 ? '+' : ''}$${finalRealizedPnl.toFixed(2)}`,
-      finalRealizedPnl >= 0 ? 'success' : 'warning'
+      `Đóng vị thế ${pos.symbol} ${closingLots} Lot @ ${currentPrice}. PnL: ${netPnl >= 0 ? '+' : ''}$${netPnl} (${reason}).`,
+      netPnl >= 0 ? 'success' : 'warning'
     );
+
+    this.emit('position_closed', { position: pos, journalEntry });
 
     return {
       success: true,
-      realizedPnl: finalRealizedPnl,
+      realizedPnl: netPnl,
       journalEntry,
     };
   }
 
-  /**
-   * Monitor SL/TP hits & Trailing stops on every quote tick
-   */
   private startPositionMonitor() {
     setInterval(() => {
-      const positions = tradingDb.getOpenPositions();
-      if (positions.length === 0) {
-        this.recalculateAccount();
-        return;
-      }
+      this.evaluateActivePositions();
+    }, 1000);
+  }
 
-      let modified = false;
-      const positionsToClose: Array<{ id: string; reason: string }> = [];
+  private evaluateActivePositions() {
+    const positions = tradingDb.getOpenPositions();
+    if (positions.length === 0) return;
 
-      for (const pos of positions) {
-        const quote = marketDataProvider.getQuote(pos.symbol);
-        const config = PAIR_CONFIGS[pos.symbol];
-        if (!quote || !config) continue;
+    let hasChanges = false;
 
-        const currentPrice = pos.type === 'BUY' ? quote.bid : quote.ask;
-        pos.currentPrice = currentPrice;
+    for (let i = positions.length - 1; i >= 0; i--) {
+      const pos = positions[i];
+      const dataMode: DataMode = pos.accountMode === 'live' ? 'LIVE' : 'DEMO';
+      const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
+      const config = PAIR_CONFIGS[pos.symbol];
+      if (!quote || quote.bid <= 0 || !config) continue;
 
-        const pipDiff = pos.type === 'BUY'
+      const currentPrice = pos.type === 'BUY' ? quote.bid : quote.ask;
+      pos.currentPrice = currentPrice;
+
+      const pipDelta =
+        pos.type === 'BUY'
           ? (currentPrice - pos.openPrice) * config.pipMultiplier
           : (pos.openPrice - currentPrice) * config.pipMultiplier;
 
-        const pipValPerLot = marketDataProvider.getPipValueInUSD(pos.symbol, 1.0);
-        const grossPnl = parseFloat((pipDiff * pipValPerLot * pos.lots).toFixed(2));
-        pos.pnl = parseFloat((grossPnl + pos.commission + pos.swap).toFixed(2));
-        pos.pnlPips = parseFloat(pipDiff.toFixed(1));
-        pos.pnlPercentage = parseFloat(((pos.pnl / tradingDb.getAccount().balance) * 100).toFixed(2));
+      const pipVal = marketDataProvider.getPipValueInUSD(pos.symbol, pos.lots, dataMode);
+      const grossPnl = parseFloat((pipDelta * (pipVal / pos.lots) * pos.lots).toFixed(2));
+      pos.pnl = parseFloat((grossPnl + pos.commission + pos.swap).toFixed(2));
+      pos.pnlPips = parseFloat(pipDelta.toFixed(1));
+      pos.pnlPercentage = parseFloat(((pos.pnl / 100000) * 100).toFixed(2));
 
-        // Trailing Stop Loss update
-        if (pos.trailingStopActive && pos.trailingStopPips && pos.trailingStopPips > 0) {
-          const trailDistanceUnits = pos.trailingStopPips / config.pipMultiplier;
-          if (pos.type === 'BUY') {
-            const potentialSL = parseFloat((currentPrice - trailDistanceUnits).toFixed(config.digits));
-            if (potentialSL > pos.stopLoss && potentialSL > pos.openPrice) {
-              pos.stopLoss = potentialSL;
-              modified = true;
-            }
-          } else {
-            const potentialSL = parseFloat((currentPrice + trailDistanceUnits).toFixed(config.digits));
-            if ((pos.stopLoss === 0 || potentialSL < pos.stopLoss) && potentialSL < pos.openPrice) {
-              pos.stopLoss = potentialSL;
-              modified = true;
-            }
-          }
-        }
-
-        // Check SL hit
-        if (pos.stopLoss > 0) {
-          if (pos.type === 'BUY' && quote.bid <= pos.stopLoss) {
-            positionsToClose.push({ id: pos.id, reason: 'Stop Loss (SL)' });
-            continue;
-          }
-          if (pos.type === 'SELL' && quote.ask >= pos.stopLoss) {
-            positionsToClose.push({ id: pos.id, reason: 'Stop Loss (SL)' });
-            continue;
-          }
-        }
-
-        // Check TP hit
-        if (pos.takeProfit > 0) {
-          if (pos.type === 'BUY' && quote.bid >= pos.takeProfit) {
-            positionsToClose.push({ id: pos.id, reason: 'Take Profit (TP)' });
-            continue;
-          }
-          if (pos.type === 'SELL' && quote.ask <= pos.takeProfit) {
-            positionsToClose.push({ id: pos.id, reason: 'Take Profit (TP)' });
-            continue;
-          }
+      // Check Stop Loss
+      if (pos.stopLoss > 0) {
+        const slHit = pos.type === 'BUY' ? currentPrice <= pos.stopLoss : currentPrice >= pos.stopLoss;
+        if (slHit) {
+          this.closePosition(pos.id, undefined, 'Stop Loss (SL) Triggered');
+          hasChanges = true;
+          continue;
         }
       }
 
-      if (modified) {
-        tradingDb.setOpenPositions(positions);
+      // Check Take Profit
+      if (pos.takeProfit > 0) {
+        const tpHit = pos.type === 'BUY' ? currentPrice >= pos.takeProfit : currentPrice <= pos.takeProfit;
+        if (tpHit) {
+          this.closePosition(pos.id, undefined, 'Take Profit (TP) Triggered');
+          hasChanges = true;
+          continue;
+        }
       }
 
-      for (const item of positionsToClose) {
-        this.closePosition(item.id, undefined, item.reason);
-      }
+      hasChanges = true;
+    }
 
-      this.recalculateAccount();
-    }, 800);
+    if (hasChanges) {
+      this.recalculateAccountState();
+    }
   }
 
-  /**
-   * Recalculate account totals: Margin, Free Margin, Equity, Floating PnL
-   */
-  public recalculateAccount() {
-    const account = tradingDb.getAccount();
+  private recalculateAccountState() {
     const positions = tradingDb.getOpenPositions();
-    const settings = tradingDb.getRiskSettings();
+    const acc = tradingDb.getAccount();
+    const risk = tradingDb.getRiskSettings();
 
     let totalFloatingPnl = 0;
-    let totalMargin = 0;
+    let totalMarginUsed = 0;
 
-    for (const pos of positions) {
-      totalFloatingPnl += pos.pnl;
-      totalMargin += marketDataProvider.calculateMargin(pos.symbol, pos.lots, settings.maxLeverage);
+    for (const p of positions) {
+      totalFloatingPnl += p.pnl;
+      const mode: DataMode = p.accountMode === 'live' ? 'LIVE' : 'DEMO';
+      totalMarginUsed += marketDataProvider.calculateMargin(p.symbol, p.lots, risk.maxLeverage, mode);
     }
 
-    account.floatingPnl = parseFloat(totalFloatingPnl.toFixed(2));
-    account.equity = parseFloat((account.balance + account.floatingPnl).toFixed(2));
-    account.margin = parseFloat(totalMargin.toFixed(2));
-    account.freeMargin = parseFloat((account.equity - account.margin).toFixed(2));
-    account.marginLevel = account.margin > 0 ? parseFloat(((account.equity / account.margin) * 100).toFixed(1)) : 0;
+    const equity = parseFloat((acc.balance + totalFloatingPnl).toFixed(2));
+    const freeMargin = parseFloat((equity - totalMarginUsed).toFixed(2));
+    const marginLevel = totalMarginUsed > 0 ? parseFloat(((equity / totalMarginUsed) * 100).toFixed(2)) : 0;
 
-    // Recalculate win rate & profit factor from closed journal
-    const logs = tradingDb.getJournalLogs();
-    if (logs.length > 0) {
-      const wins = logs.filter(l => l.pnl > 0);
-      const totalWinUSD = wins.reduce((sum, l) => sum + l.pnl, 0);
-      const losses = logs.filter(l => l.pnl < 0);
-      const totalLossUSD = Math.abs(losses.reduce((sum, l) => sum + l.pnl, 0));
-
-      account.winRate = parseFloat(((wins.length / logs.length) * 100).toFixed(1));
-      account.profitFactor = totalLossUSD > 0 ? parseFloat((totalWinUSD / totalLossUSD).toFixed(2)) : 3.5;
-    }
-
-    tradingDb.updateAccount(account);
+    tradingDb.updateAccount({
+      floatingPnl: parseFloat(totalFloatingPnl.toFixed(2)),
+      equity,
+      margin: parseFloat(totalMarginUsed.toFixed(2)),
+      freeMargin,
+      marginLevel,
+    });
   }
 }
 

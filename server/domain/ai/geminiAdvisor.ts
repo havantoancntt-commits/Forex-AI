@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { MarketQuote } from '../market/marketDataProvider';
+import { MarketQuote } from '../market/types';
 
 let genAIClient: GoogleGenAI | null = null;
 

@@ -42,7 +42,7 @@ export const TopTickerBar: React.FC = React.memo(() => {
               {marketSessions.activeSessionName}
             </span>
             <span className="text-[9px] text-[#00FF88] font-bold hidden sm:inline">
-              ({marketSessions.isMarketOpen ? marketSessions.weekendCountdown.formattedTime : 'Closed'})
+              ({marketSessions.isMarketOpen ? (marketSessions.weekendCountdown?.formattedTime || 'Active') : 'Closed'})
             </span>
           </button>
         )}

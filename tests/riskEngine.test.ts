@@ -20,13 +20,14 @@ describe('Institutional Risk Engine Tests', () => {
 
   it('should validate Stop Loss direction (SL must be below entry for BUY)', () => {
     tradingDb.updateRiskSettings({ hardStopLossRequired: true });
-    const quote = marketDataProvider.getQuote('EURUSD');
-    const askPrice = quote?.ask || 1.0850;
+    const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
+    const askPrice = quote.ask;
 
     const invalidBuyAssessment = riskEngine.evaluateOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 1.0,
+      accountMode: 'paper',
       stopLoss: askPrice + 0.0050, // Invalid: SL above entry
     });
 
@@ -41,13 +42,14 @@ describe('Institutional Risk Engine Tests', () => {
       maxRiskPerTradePercent: 2.0,
     });
 
-    const quote = marketDataProvider.getQuote('EURUSD');
-    const askPrice = quote?.ask || 1.0850;
+    const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
+    const askPrice = quote.ask;
 
     const poorRRAssessment = riskEngine.evaluateOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
+      accountMode: 'paper',
       stopLoss: askPrice - 0.0050, // 50 pips risk
       takeProfit: askPrice + 0.0020, // 20 pips reward -> R:R = 0.4 (< 1.5)
     });
@@ -66,13 +68,14 @@ describe('Institutional Risk Engine Tests', () => {
       maxLeverage: 100,
     });
 
-    const quote = marketDataProvider.getQuote('EURUSD');
-    const askPrice = quote?.ask || 1.0850;
+    const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
+    const askPrice = quote.ask;
 
     const validAssessment = riskEngine.evaluateOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.5,
+      accountMode: 'paper',
       stopLoss: askPrice - 0.0025, // 25 pips SL
       takeProfit: askPrice + 0.0060, // 60 pips TP -> R:R = 2.4 (> 1.5)
     });

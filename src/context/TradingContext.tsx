@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import {
   ForexPairQuote,
   AISignal,
+  SignalAction,
   Position,
   AccountSummary,
   RiskSettings,
@@ -188,6 +189,117 @@ async function safeFetchJson<T>(url: string, fallback: T, timeoutMs = 3500): Pro
     clearTimeout(timeoutId);
     return fallback;
   }
+}
+
+function normalizeSignalItem(s: any): AISignal {
+  const opt = typeof s.entryZone?.optimal === 'number' ? s.entryZone.optimal : (typeof s.entryPrice === 'number' ? s.entryPrice : 0);
+  const min = typeof s.entryZone?.min === 'number' ? s.entryZone.min : (opt > 0 ? parseFloat((opt * 0.999).toFixed(5)) : 0);
+  const max = typeof s.entryZone?.max === 'number' ? s.entryZone.max : (opt > 0 ? parseFloat((opt * 1.001).toFixed(5)) : 0);
+  const action: SignalAction = s.action || (s.type === 'SELL' ? 'SELL' : 'BUY');
+
+  return {
+    id: s.id || `SIG-${Math.random().toString(36).substring(7)}`,
+    symbol: s.symbol || 'XAUUSD',
+    action,
+    qualityTier: s.qualityTier || (s.confidenceScore >= 95 ? 'EXTREME CONFLUENCE' : 'HIGH QUALITY'),
+    confidenceScore: s.confidenceScore ?? s.confluenceScore ?? 90,
+    entryZone: {
+      min,
+      max,
+      optimal: opt,
+    },
+    stopLoss: s.stopLoss || 0,
+    stopLossPips: s.stopLossPips || 30,
+    takeProfit1: s.takeProfit1 || 0,
+    takeProfit2: s.takeProfit2 || 0,
+    takeProfit3: s.takeProfit3 || 0,
+    riskRewardRatio: s.riskRewardRatio || (typeof s.riskReward === 'string' ? parseFloat(s.riskReward.replace('1:', '')) || 2.5 : 2.5),
+    invalidationLevel: s.invalidationLevel || s.stopLoss || 0,
+    breakEvenLevel: s.breakEvenLevel || opt || 0,
+    trailingStopTriggerPips: s.trailingStopTriggerPips || 25,
+    marketRegime: s.marketRegime || 'Institutional Flow',
+    status: s.status || 'ACTIVE',
+    createdAt: s.createdAt || s.timestamp || Date.now(),
+    expiresAt: s.expiresAt || (Date.now() + 21600000),
+    scoreBreakdown: Array.isArray(s.scoreBreakdown) ? s.scoreBreakdown : [],
+    aiReasoning: s.aiReasoning || (Array.isArray(s.reasons) ? s.reasons.join('. ') : 'Smart Money Concepts confluence identified.'),
+    strategyName: s.strategyName || s.strategy || 'Institutional Order Block Flow (SMC)',
+    riskCheckPassed: s.riskCheckPassed ?? true,
+    riskCheckDetails: Array.isArray(s.riskCheckDetails) ? s.riskCheckDetails : ['Pre-trade risk verification passed'],
+  };
+}
+
+function normalizeMarketSessions(data: any): GlobalForexMarketStatus {
+  if (!data) return INITIAL_MARKET_SESSIONS;
+
+  const rawObj = data.sessions && !Array.isArray(data.sessions) ? data.sessions : data;
+  const sessionsArray = Array.isArray(rawObj.sessions)
+    ? rawObj.sessions
+    : (Array.isArray(data) ? data : (Array.isArray(rawObj) ? rawObj : INITIAL_MARKET_SESSIONS.sessions));
+
+  const fallbackWeekend = INITIAL_MARKET_SESSIONS.weekendCountdown;
+  const fallbackNext = INITIAL_MARKET_SESSIONS.nextSessionEvent;
+
+  const weekendCountdown = rawObj.weekendCountdown
+    ? {
+        isWeekend: Boolean(rawObj.weekendCountdown.isWeekend),
+        secondsRemaining: typeof rawObj.weekendCountdown.secondsRemaining === 'number' ? rawObj.weekendCountdown.secondsRemaining : fallbackWeekend.secondsRemaining,
+        formattedTime: rawObj.weekendCountdown.formattedTime || fallbackWeekend.formattedTime,
+        eventLabel: rawObj.weekendCountdown.eventLabel || fallbackWeekend.eventLabel,
+        targetUtcTime: rawObj.weekendCountdown.targetUtcTime || fallbackWeekend.targetUtcTime,
+      }
+    : fallbackWeekend;
+
+  const nextSessionEvent = rawObj.nextSessionEvent
+    ? {
+        sessionName: rawObj.nextSessionEvent.sessionName || fallbackNext.sessionName,
+        action: rawObj.nextSessionEvent.action || fallbackNext.action,
+        secondsRemaining: typeof rawObj.nextSessionEvent.secondsRemaining === 'number' ? rawObj.nextSessionEvent.secondsRemaining : fallbackNext.secondsRemaining,
+        formattedCountdown: rawObj.nextSessionEvent.formattedCountdown || fallbackNext.formattedCountdown,
+        label: rawObj.nextSessionEvent.label || fallbackNext.label,
+        city: rawObj.nextSessionEvent.city || fallbackNext.city,
+      }
+    : fallbackNext;
+
+  const sessions = (sessionsArray || []).map((s: any, idx: number) => {
+    const fb = INITIAL_MARKET_SESSIONS.sessions[idx] || INITIAL_MARKET_SESSIONS.sessions[0];
+    return {
+      name: s.name || fb.name,
+      city: s.city || fb.city,
+      country: s.country || fb.country,
+      openUtc: typeof s.openUtc === 'number' ? s.openUtc : (typeof s.utcOpen === 'number' ? s.utcOpen : fb.openUtc),
+      closeUtc: typeof s.closeUtc === 'number' ? s.closeUtc : (typeof s.utcClose === 'number' ? s.utcClose : fb.closeUtc),
+      isOpen: typeof s.isOpen === 'boolean' ? s.isOpen : (typeof s.isActive === 'boolean' ? s.isActive : fb.isOpen),
+      progressPercent: typeof s.progressPercent === 'number' ? s.progressPercent : fb.progressPercent,
+      volatilityMultiplier: typeof s.volatilityMultiplier === 'number' ? s.volatilityMultiplier : fb.volatilityMultiplier,
+      status: s.status || fb.status,
+      secondsRemaining: typeof s.secondsRemaining === 'number' ? s.secondsRemaining : fb.secondsRemaining,
+      formattedCountdown: s.formattedCountdown || fb.formattedCountdown,
+      nextEvent: s.nextEvent || fb.nextEvent,
+      optimalPairs: Array.isArray(s.optimalPairs) ? s.optimalPairs : fb.optimalPairs,
+      bestStrategies: Array.isArray(s.bestStrategies) ? s.bestStrategies : fb.bestStrategies,
+      localTime: s.localTime || fb.localTime,
+      localTimezone: s.localTimezone || fb.localTimezone,
+      characteristic: s.characteristic || fb.characteristic,
+    };
+  });
+
+  return {
+    isMarketOpen: typeof rawObj.isMarketOpen === 'boolean' ? rawObj.isMarketOpen : !weekendCountdown.isWeekend,
+    statusText: rawObj.statusText || (rawObj.isMarketOpen ? 'Active' : 'Closed'),
+    utcTime: rawObj.utcTime || new Date().toISOString().substring(11, 19) + ' UTC',
+    utcTimestamp: rawObj.utcTimestamp || Date.now(),
+    isLondonNewYorkOverlap: Boolean(rawObj.isLondonNewYorkOverlap),
+    activeSessionName: rawObj.activeSessionName || (rawObj.isMarketOpen ? 'Global Session' : 'Weekend Closed'),
+    activeSessionsCount: typeof rawObj.activeSessionsCount === 'number' ? rawObj.activeSessionsCount : sessions.filter(s => s.isOpen).length,
+    totalMarketVolatilityScore: typeof rawObj.totalMarketVolatilityScore === 'number' ? rawObj.totalMarketVolatilityScore : 70,
+    marketPhase: rawObj.marketPhase || 'MEDIUM_LIQUIDITY',
+    marketPhaseLabel: rawObj.marketPhaseLabel || 'Active Institutional Market Phase',
+    weekendCountdown,
+    nextSessionEvent,
+    sessions: sessions.length > 0 ? sessions : INITIAL_MARKET_SESSIONS.sessions,
+    worldClocks: Array.isArray(rawObj.worldClocks) && rawObj.worldClocks.length > 0 ? rawObj.worldClocks : INITIAL_MARKET_SESSIONS.worldClocks,
+  };
 }
 
 export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -440,10 +552,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 2. Signals Diffing (Only update if IDs or confidence changed)
     if (unifiedRes.signals && Array.isArray(unifiedRes.signals)) {
-      const sigSignature = unifiedRes.signals.map((s: any) => `${s.id}:${s.confidenceScore}:${s.status}`).join('|');
+      const sigSignature = unifiedRes.signals.map((s: any) => `${s.id}:${s.confidenceScore || s.confluenceScore}:${s.status}`).join('|');
       if (sigSignature !== prevSignalsSigRef.current) {
         prevSignalsSigRef.current = sigSignature;
-        setSignals(unifiedRes.signals);
+        setSignals(unifiedRes.signals.map(normalizeSignalItem));
       }
     }
 
@@ -458,10 +570,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 4. Market Sessions Diffing
     if (unifiedRes.sessions) {
-      const sessSignature = `${unifiedRes.sessions.activeSessionName}:${unifiedRes.sessions.isMarketOpen}:${unifiedRes.sessions.totalMarketVolatilityScore}:${unifiedRes.sessions.isLondonNewYorkOverlap}`;
+      const sessSignature = `${unifiedRes.sessions.activeSessionName || ''}:${unifiedRes.sessions.isMarketOpen}:${unifiedRes.sessions.totalMarketVolatilityScore}:${unifiedRes.sessions.isLondonNewYorkOverlap}`;
       if (sessSignature !== prevSessionsSigRef.current) {
         prevSessionsSigRef.current = sessSignature;
-        setMarketSessions(unifiedRes.sessions);
+        setMarketSessions(normalizeMarketSessions(unifiedRes.sessions));
       }
     }
 
@@ -565,13 +677,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       if (signalsRes?.signals && Array.isArray(signalsRes.signals)) {
         hasSuccess = true;
-        setSignals(signalsRes.signals);
+        setSignals(signalsRes.signals.map(normalizeSignalItem));
       }
       if (strengthRes?.strengths && Array.isArray(strengthRes.strengths)) {
         setCurrencyStrengths(strengthRes.strengths);
       }
-      if (sessionsRes?.sessions && Array.isArray(sessionsRes.sessions)) {
-        setMarketSessions(sessionsRes);
+      if (sessionsRes) {
+        setMarketSessions(normalizeMarketSessions(sessionsRes));
       }
       if (accountRes?.account) {
         hasSuccess = true;

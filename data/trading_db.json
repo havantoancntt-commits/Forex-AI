@@ -1,15 +1,44 @@
 {
   "version": "1.0.0",
-  "lastUpdated": "2026-08-26T11:33:06.505Z",
+  "lastUpdated": "2026-08-26T11:55:27.524Z",
+  "users": [
+    {
+      "id": "USR-DEFAULT-TRADER",
+      "email": "trader@forexai.institutional",
+      "fullName": "Institutional AI Trader",
+      "role": "trader",
+      "vipTier": "VIP_TIER_2",
+      "vipExpiresAt": 1819280001148,
+      "createdAt": 1785152001148
+    },
+    {
+      "id": "USR-ADMIN-CHIEF",
+      "email": "admin@forexai.institutional",
+      "fullName": "Chief Risk Officer",
+      "role": "admin",
+      "vipTier": "INSTITUTIONAL",
+      "vipExpiresAt": 1850816001148,
+      "createdAt": 1782560001148
+    },
+    {
+      "id": "USR-VIP-TEST-01",
+      "email": "testvip@quant.com",
+      "fullName": "VIP Tester",
+      "role": "trader",
+      "vipTier": "VIP_TIER_2",
+      "createdAt": 1787745063416,
+      "vipExpiresAt": 1790337063416
+    }
+  ],
   "account": {
-    "balance": 99954,
-    "equity": 99954,
-    "margin": 0,
-    "freeMargin": 99954,
-    "marginLevel": 0,
-    "floatingPnl": 0,
-    "dailyPnl": 1374.5,
-    "dailyPnlPercent": 1.42,
+    "balance": 99937,
+    "equity": 99906.5,
+    "margin": 2453.75,
+    "freeMargin": 97452.75,
+    "marginLevel": 4071.58,
+    "floatingPnl": -30.5,
+    "dailyPnl": 1357.5,
+    "dailyPnlPercent": 1.36,
     "currency": "USD",
     "accountMode": "paper",
     "winRate": 68.4,
@@ -17,8 +46,93 @@
     "maxDrawdown": 3.8,
     "sharpeRatio": 1.88
   },
-  "openPositions": [],
-  "journalLogs": [],
+  "riskSettings": {
+    "maxDailyLossPercent": 5,
+    "maxTotalDrawdownPercent": 10,
+    "maxRiskPerTradePercent": 2,
+    "maxOpenPositions": 10,
+    "maxLeverage": 100,
+    "hardStopLossRequired": true,
+    "blockHighImpactNewsMinutes": 15,
+    "enforceRiskRewardMinimum": 1.5
+  },
+  "openPositions": [
+    {
+      "id": "POS-062667-EVE",
+      "symbol": "EURUSD",
+      "type": "BUY",
+      "lots": 1,
+      "openPrice": 1.08456,
+      "currentPrice": 1.08446,
+      "stopLoss": 1.08254,
+      "takeProfit": 1.08954,
+      "trailingStopActive": false,
+      "trailingStopPips": 15,
+      "isBreakEven": false,
+      "openTime": 1787745062667,
+      "pnl": -17,
+      "pnlPips": -1,
+      "pnlPercentage": -0.02,
+      "commission": -7,
+      "swap": 0,
+      "accountMode": "paper",
+      "strategyName": "Closing Test Strategy"
+    },
+    {
+      "id": "POS-062651-JPE",
+      "symbol": "XAUUSD",
+      "type": "BUY",
+      "lots": 0.5,
+      "openPrice": 2738.61,
+      "currentPrice": 2738.41,
+      "stopLoss": 2730.59,
+      "takeProfit": 2758.59,
+      "trailingStopActive": false,
+      "trailingStopPips": 15,
+      "isBreakEven": false,
+      "openTime": 1787745062651,
+      "pnl": -13.5,
+      "pnlPips": -2,
+      "pnlPercentage": -0.01,
+      "commission": -3.5,
+      "swap": 0,
+      "accountMode": "paper",
+      "strategyName": "Unit Test Strategy"
+    }
+  ],
+  "journalLogs": [
+    {
+      "id": "TRD-062668",
+      "positionId": "POS-062667-EVE",
+      "symbol": "EURUSD",
+      "type": "BUY",
+      "entryPrice": 1.08456,
+      "exitPrice": 1.08446,
+      "stopLoss": 1.08254,
+      "takeProfit": 1.08954,
+      "openTime": 1787745062667,
+      "closeTime": 1787745062668,
+      "durationMs": 1,
+      "durationFormatted": "0m",
+      "lots": 1,
+      "commission": -7,
+      "swap": 0,
+      "grossPnl": -10,
+      "pnl": -17,
+      "pnlPips": -1,
+      "pnlPercent": -0.02,
+      "rMultiple": -0.05,
+      "exitReason": "Manual Liquidation Test",
+      "strategyName": "Closing Test Strategy",
+      "marketRegime": "Range / Consolidation",
+      "aiTradeScore": 68,
+      "aiReasoning": "Lệnh đóng để cắt giảm rủi ro theo tín hiệu thị trường.",
+      "aiPostMortem": "Đã bảo vệ tài khoản, hạn chế tổn thất theo nguyên tắc rủi ro.",
+      "mistakeTags": [
+        "Managed Risk"
+      ]
+    }
+  ],
   "deletedJournalBuffer": [
     {
       "id": "TRD-790092-UKW",
@@ -216,5 +330,18 @@
       ]
     }
   ],
-  "auditLogs": []
+  "auditLogs": [
+    {
+      "id": "1787745062667-swtk",
+      "time": "11:51:02 AM",
+      "message": "Khớp lệnh BUY 1 Lot EURUSD @ 1.08456 [PAPER]. Commission: $7.",
+      "type": "info"
+    },
+    {
+      "id": "1787745062651-aaof",
+      "time": "11:51:02 AM",
+      "message": "Khớp lệnh BUY 0.5 Lot XAUUSD @ 2738.61 [PAPER]. Commission: $3.5.",
+      "type": "info"
+    }
+  ]
 }

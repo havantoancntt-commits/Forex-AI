@@ -45,7 +45,8 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
   }, []);
 
   // Format seconds to HH:MM:SS or DDd HH:MM:SS
-  const formatSeconds = (totalSec: number) => {
+  const formatSeconds = (totalSec?: number) => {
+    if (typeof totalSec !== 'number' || isNaN(totalSec)) return '00:00:00';
     const sec = Math.max(0, totalSec - localSecondsOffset);
     const days = Math.floor(sec / 86400);
     const hours = Math.floor((sec % 86400) / 3600);
@@ -69,16 +70,16 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
   }
 
   const {
-    isMarketOpen,
-    utcTime,
-    isLondonNewYorkOverlap,
-    activeSessionName,
-    totalMarketVolatilityScore,
-    marketPhase,
-    marketPhaseLabel,
-    weekendCountdown,
-    nextSessionEvent,
-    sessions,
+    isMarketOpen = true,
+    utcTime = '',
+    isLondonNewYorkOverlap = false,
+    activeSessionName = 'Global Session',
+    totalMarketVolatilityScore = 50,
+    marketPhase = 'MEDIUM_LIQUIDITY',
+    marketPhaseLabel = 'Active Institutional Market Phase',
+    weekendCountdown = { isWeekend: false, secondsRemaining: 0, formattedTime: '00:00:00', eventLabel: '', targetUtcTime: '' },
+    nextSessionEvent = { sessionName: '', action: 'OPENS', secondsRemaining: 0, formattedCountdown: '00:00:00', label: '', city: '' },
+    sessions = [],
   } = marketSessions;
 
   // Calculate current UTC progress in 24h for the visual timeline (0-100%)
@@ -193,7 +194,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                   : 'Market Reopen In'}
               </div>
               <div className="text-xs font-mono font-black text-[#00FF88] tracking-wider leading-tight mt-0.5">
-                {formatSeconds(weekendCountdown.secondsRemaining)}
+                {formatSeconds(weekendCountdown?.secondsRemaining)}
               </div>
             </div>
           </div>
@@ -452,7 +453,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                       : 'text-white/60'
                   }`}
                 >
-                  {formatSeconds(sess.secondsRemaining)}
+                  {formatSeconds(sess?.secondsRemaining)}
                 </div>
 
                 {/* Progress bar if open */}
@@ -478,7 +479,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                   {sess.localTimezone}: <strong className="text-white">{sess.localTime}</strong>
                 </span>
                 <span className="text-[#00FF88] font-bold truncate max-w-[120px]">
-                  {sess.optimalPairs.slice(0, 2).join(', ')}
+                  {(sess.optimalPairs || []).slice(0, 2).join(', ')}
                 </span>
               </div>
             </div>
@@ -492,10 +493,10 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
           <Zap className="w-3.5 h-3.5 text-[#00FF88]" />
           <span>
             {language === 'vi' ? 'Sự kiện phiên kế tiếp' : 'Next Session Event'}:{' '}
-            <strong className="text-white font-bold">{nextSessionEvent.label}</strong>
+            <strong className="text-white font-bold">{nextSessionEvent?.label || 'Session Update'}</strong>
           </span>
           <span className="px-1.5 py-0.2 rounded bg-[#00FF88]/15 text-[#00FF88] font-bold text-[11px]">
-            {formatSeconds(nextSessionEvent.secondsRemaining)}
+            {formatSeconds(nextSessionEvent?.secondsRemaining)}
           </span>
         </div>
 

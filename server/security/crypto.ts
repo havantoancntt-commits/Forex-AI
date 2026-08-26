@@ -6,8 +6,9 @@ const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'forex-ai-32-byte-encryptio
 export interface UserTokenPayload {
   userId: string;
   email: string;
-  role: 'trader' | 'analyst' | 'risk_manager' | 'admin';
+  role: 'trader' | 'analyst' | 'risk_manager' | 'admin' | 'demo_trader';
   vipTier: 'FREE' | 'VIP_TIER_1' | 'VIP_TIER_2' | 'INSTITUTIONAL';
+  isDemo?: boolean;
   exp: number;
   iat: number;
 }
@@ -30,6 +31,23 @@ export function generateAuthToken(payload: Omit<UserTokenPayload, 'exp' | 'iat'>
     .digest('base64url');
 
   return `${base64Header}.${base64Payload}.${signature}`;
+}
+
+/**
+ * Generates a restricted demo session token
+ */
+export function generateDemoToken(sessionId?: string): string {
+  const id = sessionId || `DEMO-${Date.now().toString().slice(-6)}`;
+  return generateAuthToken(
+    {
+      userId: id,
+      email: `${id.toLowerCase()}@demo.sandbox`,
+      role: 'demo_trader',
+      vipTier: 'FREE',
+      isDemo: true,
+    },
+    86400000 // 24 hours
+  );
 }
 
 /**
@@ -66,32 +84,11 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
 }
 
 /**
- * Secure password hashing using PBKDF2 with unique salt
- */
-export function hashPassword(password: string): { hash: string; salt: string } {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
-  return { hash, salt };
-}
-
-/**
- * Verify password against stored hash and salt
- */
-export function verifyPassword(password: string, hash: string, salt: string): boolean {
-  try {
-    const checkHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
-    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(checkHash, 'hex'));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Encrypt sensitive API keys or broker passwords with AES-256-GCM
+ * Encrypts sensitive string using AES-256-GCM
  */
 export function encryptSecret(plainText: string): string {
-  const iv = crypto.randomBytes(12);
-  const key = crypto.scryptSync(ENCRYPTION_KEY, 'broker_salt', 32);
+  const iv = crypto.randomBytes(16);
+  const key = crypto.createHash('sha256').update(ENCRYPTION_KEY).digest();
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
 
   let encrypted = cipher.update(plainText, 'utf8', 'hex');
@@ -102,31 +99,45 @@ export function encryptSecret(plainText: string): string {
 }
 
 /**
- * Decrypt sensitive secrets
+ * Decrypts string encrypted with AES-256-GCM
  */
-export function decryptSecret(encryptedPayload: string): string | null {
+export function decryptSecret(encryptedPayload: string): string {
   try {
-    const [ivHex, authTagHex, encryptedText] = encryptedPayload.split(':');
-    if (!ivHex || !authTagHex || !encryptedText) return null;
+    const parts = encryptedPayload.split(':');
+    if (parts.length !== 3) throw new Error('Invalid encrypted payload format');
 
+    const [ivHex, authTagHex, cipherTextHex] = parts;
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
-    const key = crypto.scryptSync(ENCRYPTION_KEY, 'broker_salt', 32);
+    const key = crypto.createHash('sha256').update(ENCRYPTION_KEY).digest();
+
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
 
-    let decrypted = decipher.update(encryptedText, 'hex', 'utf8');
+    let decrypted = decipher.update(cipherTextHex, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
+
     return decrypted;
   } catch {
-    return null;
+    throw new Error('Decryption failed: corrupted payload or invalid key');
   }
 }
 
 /**
- * Mask sensitive credentials for safe logging or display
+ * Password Hashing with PBKDF2 (SHA-512, 100,000 iterations)
  */
-export function maskSensitive(val: string, visibleChars = 4): string {
-  if (!val || val.length <= visibleChars * 2) return '****';
-  return `${val.slice(0, visibleChars)}...${val.slice(-visibleChars)}`;
+export function hashPassword(password: string): { hash: string; salt: string } {
+  const salt = crypto.randomBytes(32).toString('hex');
+  const hash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+  return { hash, salt };
+}
+
+export function verifyPassword(password: string, hash: string, salt: string): boolean {
+  const computedHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+  return crypto.timingSafeEqual(Buffer.from(computedHash, 'hex'), Buffer.from(hash, 'hex'));
+}
+
+export function maskSensitive(text: string, visibleChars = 4): string {
+  if (!text || text.length <= visibleChars * 2) return '****';
+  return `${text.slice(0, visibleChars)}...${text.slice(-visibleChars)}`;
 }

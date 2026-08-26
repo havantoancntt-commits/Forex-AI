@@ -287,15 +287,15 @@ export const DashboardTab: React.FC = () => {
                   <div className="grid grid-cols-3 gap-2 font-mono text-[11px] bg-white/5 p-2.5 rounded border border-white/5">
                     <div>
                       <span className="text-white/40 block text-[9px] uppercase">{t.signals.entryZone}</span>
-                      <span className="font-semibold text-white">{sig.entryZone.optimal}</span>
+                      <span className="font-semibold text-white">{sig.entryZone?.optimal ?? 0}</span>
                     </div>
                     <div>
                       <span className="text-white/40 block text-[9px] uppercase">{t.signals.stopLoss}</span>
-                      <span className="font-semibold text-[#FF3B3B]">{sig.stopLoss} <span className="text-[9px] text-white/40">({sig.stopLossPips}p)</span></span>
+                      <span className="font-semibold text-[#FF3B3B]">{sig.stopLoss} <span className="text-[9px] text-white/40">({sig.stopLossPips || 0}p)</span></span>
                     </div>
                     <div>
                       <span className="text-white/40 block text-[9px] uppercase">{t.signals.takeProfit}</span>
-                      <span className="font-semibold text-[#00FF88]">{sig.takeProfit2} <span className="text-[9px] text-white/40">(1:{sig.riskRewardRatio})</span></span>
+                      <span className="font-semibold text-[#00FF88]">{sig.takeProfit2 || sig.takeProfit1} <span className="text-[9px] text-white/40">(1:{sig.riskRewardRatio})</span></span>
                     </div>
                   </div>
 
@@ -306,7 +306,7 @@ export const DashboardTab: React.FC = () => {
                       <span className="text-[#00FF88] font-mono">{sig.confidenceScore} pts</span>
                     </div>
                     <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] text-white/60">
-                      {sig.scoreBreakdown.slice(0, 4).map((factor, i) => (
+                      {(sig.scoreBreakdown || []).slice(0, 4).map((factor, i) => (
                         <div key={i} className="flex justify-between items-center">
                           <span className="truncate pr-1">• {factor.name}</span>
                           <span className={`font-mono font-bold ${factor.points > 0 ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>

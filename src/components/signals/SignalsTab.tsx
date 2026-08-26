@@ -225,14 +225,17 @@ export const SignalsTab: React.FC = () => {
 
           // Live quote matching
           const liveQuote = quotes.find(q => q.symbol === sig.symbol);
+          const optimalEntry = sig.entryZone?.optimal ?? 0;
+          const entryMin = sig.entryZone?.min ?? 0;
+          const entryMax = sig.entryZone?.max ?? 0;
           const currentPrice = liveQuote
             ? (sig.action === 'BUY' ? liveQuote.ask : liveQuote.bid)
-            : sig.entryZone.optimal;
+            : optimalEntry;
           const livePriceFormatted = liveQuote ? currentPrice.toFixed(liveQuote.digits) : currentPrice.toString();
-          const pipDistance = liveQuote && sig.entryZone.optimal > 0
-            ? Math.abs((currentPrice - sig.entryZone.optimal) / liveQuote.pipSize).toFixed(1)
+          const pipDistance = liveQuote && optimalEntry > 0
+            ? Math.abs((currentPrice - optimalEntry) / liveQuote.pipSize).toFixed(1)
             : '0.0';
-          const isInEntryZone = liveQuote && sig.entryZone.min > 0 && currentPrice >= sig.entryZone.min && currentPrice <= sig.entryZone.max;
+          const isInEntryZone = liveQuote && entryMin > 0 && currentPrice >= entryMin && currentPrice <= entryMax;
 
           return (
             <div
@@ -369,7 +372,7 @@ export const SignalsTab: React.FC = () => {
                               <span className="text-[8px] font-bold text-white/50">Cách {pipDistance}p</span>
                             )}
                           </div>
-                          <span className="font-bold text-white text-sm block mt-0.5">{sig.entryZone.optimal}</span>
+                          <span className="font-bold text-white text-sm block mt-0.5">{sig.entryZone?.optimal ?? 0}</span>
                         </div>
                         <div>
                           <span className="text-[9px] text-white/40 block uppercase tracking-wider font-bold">{t.signals.stopLoss}</span>

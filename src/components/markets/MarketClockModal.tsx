@@ -33,18 +33,18 @@ export const MarketClockModal: React.FC = () => {
   if (!isMarketClockModalOpen || !marketSessions) return null;
 
   const {
-    isMarketOpen,
-    statusText,
-    utcTime,
-    isLondonNewYorkOverlap,
-    activeSessionName,
-    marketPhase,
-    marketPhaseLabel,
-    weekendCountdown,
-    sessions,
-    worldClocks,
-    totalMarketVolatilityScore,
-  } = marketSessions;
+    isMarketOpen = true,
+    statusText = 'Active',
+    utcTime = '',
+    isLondonNewYorkOverlap = false,
+    activeSessionName = 'Global Session',
+    marketPhase = 'MEDIUM_LIQUIDITY',
+    marketPhaseLabel = 'Active Institutional Market Phase',
+    weekendCountdown = { isWeekend: false, secondsRemaining: 0, formattedTime: '00:00:00', eventLabel: 'Market Status', targetUtcTime: 'Friday 22:00 UTC' },
+    sessions = [],
+    worldClocks = [],
+    totalMarketVolatilityScore = 50,
+  } = marketSessions || {};
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn select-none">
@@ -124,13 +124,13 @@ export const MarketClockModal: React.FC = () => {
 
             <div className="bg-[#0A0B0E] p-3.5 rounded-xl border border-white/10 text-right min-w-[220px]">
               <div className="text-[10px] uppercase font-mono text-white/40">
-                {weekendCountdown.eventLabel}
+                {weekendCountdown?.eventLabel || 'Market Status'}
               </div>
               <div className="text-xl sm:text-2xl font-mono font-black text-[#00FF88] tracking-widest my-0.5">
-                {weekendCountdown.formattedTime}
+                {weekendCountdown?.formattedTime || '00:00:00'}
               </div>
               <div className="text-[9px] font-mono text-white/30 truncate">
-                Target: {weekendCountdown.targetUtcTime}
+                Target: {weekendCountdown?.targetUtcTime || '22:00 UTC'}
               </div>
             </div>
           </div>
@@ -231,7 +231,7 @@ export const MarketClockModal: React.FC = () => {
                         {language === 'vi' ? 'Cặp tiền tối ưu' : 'Optimal Pairs'}:
                       </span>
                       <span className="text-[#00FF88] font-bold">
-                        {sess.optimalPairs.join(' • ')}
+                        {(sess.optimalPairs || []).join(' • ')}
                       </span>
                     </div>
 
@@ -240,7 +240,7 @@ export const MarketClockModal: React.FC = () => {
                         {language === 'vi' ? 'Chiến lược đề xuất' : 'Algorithmic Setup'}:
                       </span>
                       <span className="text-cyan-300 font-semibold truncate max-w-[200px]">
-                        {sess.bestStrategies.join(', ')}
+                        {(sess.bestStrategies || []).join(', ')}
                       </span>
                     </div>
                   </div>
