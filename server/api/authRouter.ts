@@ -63,27 +63,20 @@ authRouter.post(
     const { email, password } = req.body;
     const user = tradingDb.getUserByEmail(email);
 
-    if (user && user.passwordHash && user.passwordSalt) {
-      const isValid = verifyPassword(password, user.passwordHash, user.passwordSalt);
-      if (!isValid) {
-        return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
-      }
-    }
-
-    const targetUser = user || {
-      id: `USR-${Date.now().toString().slice(-6)}`,
-      email,
-      fullName: 'Institutional Trader',
-      role: 'trader' as const,
-      vipTier: 'VIP_TIER_2' as const,
-      createdAt: Date.now(),
-    };
-
-    // Ensure user exists in database
     if (!user) {
-      tradingDb.getUsers().push(targetUser);
-      tradingDb.persistSync();
+      return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
     }
+
+    if (!user.passwordHash || !user.passwordSalt) {
+      return res.status(401).json({ error: 'Account has no password configured. Please register or reset password.', code: 'INVALID_CREDENTIALS' });
+    }
+
+    const isValid = verifyPassword(password, user.passwordHash, user.passwordSalt);
+    if (!isValid) {
+      return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
+    }
+
+    const targetUser = user;
 
     const token = generateAuthToken({
       userId: targetUser.id,

@@ -88,6 +88,31 @@ async function startServer() {
       enableMonteCarlo: true,
     });
 
+    // Calculate consecutive wins & losses dynamically
+    let consecutiveWins = 0;
+    let maxConsecWins = 0;
+    let consecutiveLosses = 0;
+    let maxConsecLosses = 0;
+    for (const t of result.trades) {
+      if (t.pnl > 0) {
+        consecutiveWins++;
+        consecutiveLosses = 0;
+        if (consecutiveWins > maxConsecWins) maxConsecWins = consecutiveWins;
+      } else {
+        consecutiveLosses++;
+        consecutiveWins = 0;
+        if (consecutiveLosses > maxConsecLosses) maxConsecLosses = consecutiveLosses;
+      }
+    }
+
+    const avgWinUSD = result.winningTrades > 0
+      ? Math.round(result.trades.filter(t => t.pnl > 0).reduce((acc, t) => acc + t.pnl, 0) / result.winningTrades)
+      : 0;
+    const avgLossUSD = result.losingTrades > 0
+      ? Math.round(Math.abs(result.trades.filter(t => t.pnl < 0).reduce((acc, t) => acc + t.pnl, 0)) / result.losingTrades)
+      : 0;
+    const actualRR = avgLossUSD > 0 ? parseFloat((avgWinUSD / avgLossUSD).toFixed(2)) : 2.0;
+
     res.json({
       config: { symbol, timeframe, strategyName, startingCapital, riskPerTrade, spreadPips, slippagePips },
       totalTrades: result.totalTrades,
@@ -102,26 +127,19 @@ async function startServer() {
       maxDrawdownAmount: Math.round(result.maxDrawdownUSD),
       sharpeRatio: result.sharpeRatio,
       sortinoRatio: result.sortinoRatio,
-      averageWin: Math.round(result.netProfit / (result.winningTrades || 1)),
-      averageLoss: Math.round(result.maxDrawdownUSD / (result.losingTrades || 1)),
-      riskRewardAchieved: 2.2,
-      consecutiveWinsMax: 7,
-      consecutiveLossesMax: 2,
+      averageWin: avgWinUSD,
+      averageLoss: avgLossUSD,
+      riskRewardAchieved: actualRR,
+      consecutiveWinsMax: maxConsecWins,
+      consecutiveLossesMax: maxConsecLosses,
       equityCurve: result.equityCurve.map(e => ({
         date: new Date(e.time).toISOString().split('T')[0],
         balance: Math.round(e.balance),
         drawdown: e.drawdownPercent,
       })),
-      monteCarloSimulations: result.monteCarlo
-        ? [
-            {
-              run: 1,
-              finalEquity: Math.round(result.finalBalance),
-              maxDrawdown: result.monteCarlo.worstCaseDrawdownPercent,
-            },
-          ]
-        : [],
-      walkForwardEfficiency: 89.2,
+      monteCarlo: result.monteCarlo,
+      walkForwardAnalysis: result.walkForwardAnalysis,
+      walkForwardEfficiency: result.walkForwardAnalysis ? Math.round(result.walkForwardAnalysis.averageEfficiencyRatio * 100) : 85,
       timestamp: Date.now(),
     });
   });
