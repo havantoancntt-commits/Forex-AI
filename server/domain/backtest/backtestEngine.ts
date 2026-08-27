@@ -13,6 +13,7 @@ export interface BacktestConfig {
   commissionPerLot: number;
   slippagePips: number;
   enableMonteCarlo: boolean;
+  monteCarloRuns?: number; // 100, 500, 1000, 5000
   outOfSampleSplitRatio?: number; // e.g. 0.3 for 30% OOS
   enableWalkForward?: boolean;
 }
@@ -155,7 +156,16 @@ export class InstitutionalBacktestEngine {
       return this.createInsufficientDataResult(config, dataset.validationError || 'INSUFFICIENT_DATA: Less than 50 historical bars available.');
     }
 
-    const candles = dataset.candles;
+    let candles = dataset.candles;
+    if (config.dateRange?.from || config.dateRange?.to) {
+      const fromTime = config.dateRange.from ? new Date(config.dateRange.from).getTime() : 0;
+      const toTime = config.dateRange.to ? new Date(config.dateRange.to).getTime() : Infinity;
+      candles = candles.filter(c => c.timestamp >= fromTime && c.timestamp <= toTime);
+    }
+
+    if (candles.length < 50) {
+      return this.createInsufficientDataResult(config, 'INSUFFICIENT_DATA: Less than 50 historical bars available for the requested date range.');
+    }
     const oosRatio = config.outOfSampleSplitRatio !== undefined ? Math.max(0.1, Math.min(0.5, config.outOfSampleSplitRatio)) : 0.3;
     const splitIndex = Math.floor(candles.length * (1 - oosRatio));
     const splitTimestamp = candles[splitIndex]?.timestamp || candles[candles.length - 1].timestamp;
@@ -497,7 +507,7 @@ export class InstitutionalBacktestEngine {
     // 6. True Monte Carlo Bootstrap Resampling (Seeded PRNG)
     let monteCarlo;
     if (config.enableMonteCarlo && trades.length >= 5) {
-      monteCarlo = this.executeMonteCarloSimulation(trades, initialBal);
+      monteCarlo = this.executeMonteCarloSimulation(trades, initialBal, config.monteCarloRuns);
     }
 
     return {
@@ -658,8 +668,8 @@ export class InstitutionalBacktestEngine {
   /**
    * True Monte Carlo Bootstrap Resampling with Seeded PRNG
    */
-  private executeMonteCarloSimulation(trades: BacktestTrade[], initialBal: number): MonteCarloResult {
-    const permutationsCount = 500;
+  private executeMonteCarloSimulation(trades: BacktestTrade[], initialBal: number, runs = 500): MonteCarloResult {
+    const permutationsCount = Math.min(5000, Math.max(100, runs || 500));
     const rng = createSeededPRNG(42); // Seeded for reproducibility
 
     const drawdowns: number[] = [];

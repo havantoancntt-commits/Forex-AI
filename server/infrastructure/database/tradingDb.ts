@@ -591,6 +591,16 @@ class TradingDatabase {
     return this.state.openPositions;
   }
 
+  public addPosition(pos: StoredPosition): void {
+    const existingIdx = this.state.openPositions.findIndex(p => p.id === pos.id);
+    if (existingIdx >= 0) {
+      this.state.openPositions[existingIdx] = pos;
+    } else {
+      this.state.openPositions.unshift(pos);
+    }
+    this.schedulePersist();
+  }
+
   public setOpenPositions(positions: StoredPosition[]): void {
     this.state.openPositions = positions;
     this.schedulePersist();

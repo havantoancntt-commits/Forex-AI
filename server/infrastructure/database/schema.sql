@@ -337,3 +337,33 @@ ALTER TABLE positions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trades ENABLE ROW LEVEL SECURITY;
 ALTER TABLE risk_limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payment_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE broker_connections ENABLE ROW LEVEL SECURITY;
+
+-- Dynamic RLS Policies based on session user context (app.current_user_id)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_profiles') THEN
+        CREATE POLICY user_isolation_profiles ON profiles FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_trading_accounts') THEN
+        CREATE POLICY user_isolation_trading_accounts ON trading_accounts FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_orders') THEN
+        CREATE POLICY user_isolation_orders ON orders FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_positions') THEN
+        CREATE POLICY user_isolation_positions ON positions FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_trades') THEN
+        CREATE POLICY user_isolation_trades ON trades FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_risk_limits') THEN
+        CREATE POLICY user_isolation_risk_limits ON risk_limits FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_payment_orders') THEN
+        CREATE POLICY user_isolation_payment_orders ON payment_orders FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'user_isolation_broker_connections') THEN
+        CREATE POLICY user_isolation_broker_connections ON broker_connections FOR ALL USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+    END IF;
+END $$;

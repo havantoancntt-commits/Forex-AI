@@ -3,6 +3,7 @@ import { tradingDb } from '../../infrastructure/database/tradingDb';
 
 export interface BrokerCredentials {
   id?: string;
+  userId?: string;
   brokerName: string;
   accountNumber: string;
   server: string;
@@ -15,6 +16,7 @@ export interface BrokerCredentials {
 
 export interface BrokerStatus {
   id: string;
+  userId?: string;
   brokerName: string;
   accountNumber: string;
   server: string;
@@ -111,18 +113,25 @@ export class InstitutionalBrokerManager {
     this.adapters.set('MT5', new MT5BridgeAdapter());
   }
 
-  public getConnections(): BrokerStatus[] {
-    return Array.from(this.connections.values());
+  public getConnections(userId?: string): BrokerStatus[] {
+    const all = Array.from(this.connections.values());
+    if (!userId) return all;
+    return all.filter(c => !c.userId || c.userId === userId);
   }
 
-  public getConnection(id: string): BrokerStatus | undefined {
-    return this.connections.get(id);
+  public getConnection(id: string, userId?: string): BrokerStatus | undefined {
+    const conn = this.connections.get(id);
+    if (!conn) return undefined;
+    if (userId && conn.userId && conn.userId !== userId) return undefined;
+    return conn;
   }
 
   public hasActiveLiveBroker(userId?: string): boolean {
     for (const conn of this.connections.values()) {
       if (conn.status === 'CONNECTED' && conn.isVerifiedLive) {
-        return true;
+        if (!userId || !conn.userId || conn.userId === userId) {
+          return true;
+        }
       }
     }
     return false;
@@ -132,6 +141,7 @@ export class InstitutionalBrokerManager {
     if (!config.accountNumber || !config.server || (!config.password && !config.apiToken)) {
       const unconfiguredStatus: BrokerStatus = {
         id: config.id || `BRK-${Date.now()}`,
+        userId: config.userId,
         brokerName: config.brokerName || 'Unconfigured Broker',
         accountNumber: config.accountNumber || '',
         server: config.server || '',
@@ -152,6 +162,7 @@ export class InstitutionalBrokerManager {
     const result = await adapter.testConnection(config);
 
     if (result.success && result.status) {
+      result.status.userId = config.userId;
       this.connections.set(result.status.id, result.status);
       tradingDb.addAuditLog(
         `Broker connected: ${config.brokerName} (${config.platform}) Server ${config.server}. Account: ${maskSensitive(config.accountNumber, 3)}.`,
@@ -162,9 +173,10 @@ export class InstitutionalBrokerManager {
     return result;
   }
 
-  public disconnectBroker(id: string): boolean {
+  public disconnectBroker(id: string, userId?: string): boolean {
     const existing = this.connections.get(id);
     if (!existing) return false;
+    if (userId && existing.userId && existing.userId !== userId) return false;
     existing.status = 'DISCONNECTED';
     existing.isVerifiedLive = false;
     this.connections.delete(id);
