@@ -155,7 +155,7 @@ const defaultAccount: AccountSummary = {
   dailyPnlPercent: 1.42,
   currency: 'USD',
   accountMode: 'paper',
-  openPositionsCount: 2,
+  openPositionsCount: 0,
   winRate: 68.4,
   profitFactor: 2.14,
   maxDrawdown: 3.8,
@@ -931,58 +931,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => clearInterval(microTickInterval);
   }, []);
 
-  // Automated Execution Engine Loop for Full-Auto Mode (With Anti-Duplicate & Cooldown Protection)
+  // Smart Autonomous Position Management: Auto Break-Even only for user-opened positions when profit >= 20 pips
   useEffect(() => {
-    if (executionMode !== 'full-auto' || riskSettings.isTradingHalted) return;
+    if (riskSettings.isTradingHalted || positions.length === 0) return;
 
-    // Scan for qualifying signals not already in active positions
-    const highQualitySignals = signals.filter(
-      s => s.action !== 'NO_TRADE' && s.confidenceScore >= 85 && s.status === 'ACTIVE'
-    );
-
-    const now = Date.now();
-
-    for (const sig of highQualitySignals) {
-      const alreadyOpen = positions.some(p => p.symbol === sig.symbol);
-      const isExecuting = executingSymbolsRef.current.has(sig.symbol);
-      const lastExecTime = lastExecutedTimesRef.current.get(sig.symbol) || 0;
-      const isCoolingDown = now - lastExecTime < 60000; // 60s cooldown
-
-      if (!alreadyOpen && !isExecuting && !isCoolingDown && positions.length < riskSettings.maxOpenPositions) {
-        // Execute automatic entry
-        const pair = quotes.find(q => q.symbol === sig.symbol);
-        if (pair && pair.spreadPips <= riskSettings.maxSpreadPipsAllowed) {
-          executingSymbolsRef.current.add(sig.symbol);
-          lastExecutedTimesRef.current.set(sig.symbol, now);
-
-          addAuditLog(`[Auto-Engine] Khớp lệnh thông minh ${sig.symbol} ${sig.action} (Độ tin cậy ${sig.confidenceScore}%)`, 'success');
-          playNotificationSound('success');
-          
-          fetch('/api/trading/order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              symbol: sig.symbol,
-              type: sig.action,
-              lots: 0.5,
-              stopLoss: sig.stopLoss,
-              takeProfit: sig.takeProfit2 || sig.takeProfit1,
-              strategyName: sig.strategyName,
-              signalId: sig.id,
-            }),
-          })
-            .then(() => refreshMarketData())
-            .catch(() => {})
-            .finally(() => {
-              setTimeout(() => {
-                executingSymbolsRef.current.delete(sig.symbol);
-              }, 4000);
-            });
-        }
-      }
-    }
-
-    // Smart Autonomous Position Management: Auto Break-Even when profit >= 20 pips
     positions.forEach(pos => {
       if (!pos.isBreakEven && pos.pnlPips >= 20) {
         fetch('/api/trading/modify-position', {
@@ -995,7 +947,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }).catch(() => {});
       }
     });
-  }, [executionMode, signals, positions, riskSettings, quotes, addAuditLog, playNotificationSound, refreshMarketData]);
+  }, [positions, riskSettings.isTradingHalted, addAuditLog, refreshMarketData]);
 
   // Execute Order
   const executeOrder = async (params: {

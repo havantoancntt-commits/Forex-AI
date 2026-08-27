@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "lastUpdated": "2026-08-27T12:18:11.626Z",
+  "lastUpdated": "2026-08-27T12:50:57.364Z",
   "users": [
     {
       "id": "USR-DEFAULT-TRADER",
@@ -31,12 +31,12 @@
     }
   ],
   "account": {
-    "balance": 99937,
-    "equity": 99906.5,
-    "margin": 2453.75,
-    "freeMargin": 97452.75,
-    "marginLevel": 4071.58,
-    "floatingPnl": -30.5,
+    "balance": 100000,
+    "equity": 100000,
+    "margin": 0,
+    "freeMargin": 100000,
+    "marginLevel": 0,
+    "floatingPnl": 0,
     "dailyPnl": 1357.5,
     "dailyPnlPercent": 1.36,
     "currency": "USD",
@@ -56,50 +56,7 @@
     "blockHighImpactNewsMinutes": 15,
     "enforceRiskRewardMinimum": 1.5
   },
-  "openPositions": [
-    {
-      "id": "POS-062667-EVE",
-      "symbol": "EURUSD",
-      "type": "BUY",
-      "lots": 1,
-      "openPrice": 1.08456,
-      "currentPrice": 1.08446,
-      "stopLoss": 1.08254,
-      "takeProfit": 1.08954,
-      "trailingStopActive": false,
-      "trailingStopPips": 15,
-      "isBreakEven": false,
-      "openTime": 1787745062667,
-      "pnl": -17,
-      "pnlPips": -1,
-      "pnlPercentage": -0.02,
-      "commission": -7,
-      "swap": 0,
-      "accountMode": "paper",
-      "strategyName": "Closing Test Strategy"
-    },
-    {
-      "id": "POS-062651-JPE",
-      "symbol": "XAUUSD",
-      "type": "BUY",
-      "lots": 0.5,
-      "openPrice": 2738.61,
-      "currentPrice": 2738.41,
-      "stopLoss": 2730.59,
-      "takeProfit": 2758.59,
-      "trailingStopActive": false,
-      "trailingStopPips": 15,
-      "isBreakEven": false,
-      "openTime": 1787745062651,
-      "pnl": -13.5,
-      "pnlPips": -2,
-      "pnlPercentage": -0.01,
-      "commission": -3.5,
-      "swap": 0,
-      "accountMode": "paper",
-      "strategyName": "Unit Test Strategy"
-    }
-  ],
+  "openPositions": [],
   "journalLogs": [
     {
       "id": "TRD-062668",

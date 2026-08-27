@@ -37,10 +37,10 @@ export const INITIAL_MASTER_TRADERS: MasterTrader[] = [
     riskScore: 3,
     recommendedCapital: 1000,
     
-    isCopiedByUser: true,
-    userAllocatedUSD: 2500,
+    isCopiedByUser: false,
+    userAllocatedUSD: 0,
     userRiskMultiplier: 1.0,
-    userProfitEarnedUSD: 418.50,
+    userProfitEarnedUSD: 0,
     userCopyMode: 'PROPORTIONAL',
     
     equityCurve90d: [
@@ -327,47 +327,4 @@ export const INITIAL_MASTER_TRADERS: MasterTrader[] = [
   },
 ];
 
-export const INITIAL_COPIED_POSITIONS: CopiedPosition[] = [
-  {
-    id: 'cp_pos_01',
-    masterId: 'master_smc_alpha',
-    masterName: 'SMC Liquidity Algo Engine v4.2',
-    masterCode: 'SMC-ALGO-V4',
-    algoIcon: 'Zap',
-    symbol: 'XAUUSD',
-    type: 'BUY',
-    masterLots: 2.50,
-    userLots: 0.50,
-    masterEntryPrice: 2644.20,
-    userEntryPrice: 2644.25,
-    currentPrice: 2647.80,
-    stopLoss: 2636.80,
-    takeProfit: 2658.00,
-    pnlUSD: 177.50,
-    pnlPips: 35.5,
-    openTime: Date.now() - 1000 * 60 * 45,
-    slippagePips: 0.5,
-    status: 'ACTIVE',
-  },
-  {
-    id: 'cp_pos_02',
-    masterId: 'master_smc_alpha',
-    masterName: 'SMC Liquidity Algo Engine v4.2',
-    masterCode: 'SMC-ALGO-V4',
-    algoIcon: 'Zap',
-    symbol: 'EURUSD',
-    type: 'BUY',
-    masterLots: 4.00,
-    userLots: 0.80,
-    masterEntryPrice: 1.08630,
-    userEntryPrice: 1.08632,
-    currentPrice: 1.08720,
-    stopLoss: 1.08380,
-    takeProfit: 1.09100,
-    pnlUSD: 70.40,
-    pnlPips: 8.8,
-    openTime: Date.now() - 1000 * 60 * 95,
-    slippagePips: 0.2,
-    status: 'ACTIVE',
-  },
-];
+export const INITIAL_COPIED_POSITIONS: CopiedPosition[] = [];
