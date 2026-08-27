@@ -344,34 +344,55 @@ class TradingDatabase {
     this.init();
   }
 
+  private isTestMode(): boolean {
+    return process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+  }
+
   private init() {
     try {
       if (!fs.existsSync(DB_DIR)) {
         fs.mkdirSync(DB_DIR, { recursive: true });
       }
 
-      if (fs.existsSync(DB_FILE)) {
+      if (!this.isTestMode() && fs.existsSync(DB_FILE)) {
         const raw = fs.readFileSync(DB_FILE, 'utf-8');
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
+          const rawPositions: StoredPosition[] = Array.isArray(parsed.openPositions) ? parsed.openPositions : [];
+          // Filter out synthetic/test orders left over from testing
+          const cleanPositions = rawPositions.filter(
+            p => !p.strategyName?.toLowerCase().includes('test') && !p.id?.includes('POS-0626')
+          );
+
+          const acc = parsed.account ? { ...DEFAULT_ACCOUNT, ...parsed.account } : { ...DEFAULT_ACCOUNT };
+          if (cleanPositions.length === 0) {
+            acc.margin = 0;
+            acc.floatingPnl = 0;
+            acc.freeMargin = acc.balance;
+            acc.equity = acc.balance;
+          }
+
           this.state = {
             version: parsed.version || '2.0.0',
             lastUpdated: parsed.lastUpdated || new Date().toISOString(),
             users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : [...DEFAULT_USERS],
-            account: parsed.account ? { ...DEFAULT_ACCOUNT, ...parsed.account } : { ...DEFAULT_ACCOUNT },
+            account: acc,
             riskSettings: parsed.riskSettings ? { ...DEFAULT_RISK_SETTINGS, ...parsed.riskSettings } : { ...DEFAULT_RISK_SETTINGS },
-            openPositions: Array.isArray(parsed.openPositions) ? parsed.openPositions : [],
+            openPositions: cleanPositions,
             journalLogs: Array.isArray(parsed.journalLogs) ? parsed.journalLogs : [],
             deletedJournalBuffer: Array.isArray(parsed.deletedJournalBuffer) ? parsed.deletedJournalBuffer : [],
             auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           };
           this.isLoaded = true;
+          this.persistSync();
           return;
         }
       }
 
-      // First run: save initial schema
-      this.persistSync();
+      // First run: save initial schema (only in non-test mode)
+      if (!this.isTestMode()) {
+        this.persistSync();
+      }
       this.isLoaded = true;
     } catch (err) {
       console.error('[TradingDatabase] Init error, fallback to default state:', err);
@@ -391,10 +412,13 @@ class TradingDatabase {
       deletedJournalBuffer: [],
       auditLogs: [],
     };
-    this.persistSync();
+    if (!this.isTestMode()) {
+      this.persistSync();
+    }
   }
 
   public persistSync() {
+    if (this.isTestMode()) return;
     try {
       this.state.lastUpdated = new Date().toISOString();
       const tmpPath = `${DB_FILE}.tmp`;
@@ -406,6 +430,7 @@ class TradingDatabase {
   }
 
   public schedulePersist() {
+    if (this.isTestMode()) return;
     if (this.writeTimer) clearTimeout(this.writeTimer);
     this.writeTimer = setTimeout(() => {
       this.persistSync();
@@ -568,6 +593,15 @@ class TradingDatabase {
 
   public setOpenPositions(positions: StoredPosition[]): void {
     this.state.openPositions = positions;
+    this.schedulePersist();
+  }
+
+  public clearAllOpenPositions(): void {
+    this.state.openPositions = [];
+    this.state.account.margin = 0;
+    this.state.account.floatingPnl = 0;
+    this.state.account.freeMargin = this.state.account.balance;
+    this.state.account.equity = this.state.account.balance;
     this.schedulePersist();
   }
 

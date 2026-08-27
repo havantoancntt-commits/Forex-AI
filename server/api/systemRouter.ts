@@ -101,6 +101,18 @@ systemRouter.post(
 );
 
 /**
+ * GET /api/v1/system/database-status - Real PostgreSQL Database Status
+ */
+systemRouter.get('/database-status', (req: Request, res: Response) => {
+  const dbStatus = pgStorage.getStatus();
+  res.json({
+    success: true,
+    database: dbStatus,
+    timestamp: Date.now(),
+  });
+});
+
+/**
  * GET /api/v1/system/economic-calendar
  */
 systemRouter.get('/economic-calendar', (req: Request, res: Response) => {

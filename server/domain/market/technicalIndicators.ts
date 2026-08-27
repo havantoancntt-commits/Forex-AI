@@ -321,3 +321,4 @@ export class TechnicalIndicatorEngine {
 }
 
 export const technicalEngine = new TechnicalIndicatorEngine();
+export const technicalIndicatorEngine = technicalEngine;

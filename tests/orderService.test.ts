@@ -1,9 +1,17 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { orderService } from '../server/domain/trading/orderService';
 import { tradingDb } from '../server/infrastructure/database/tradingDb';
 import { marketDataProvider } from '../server/domain/market/marketDataProvider';
 
 describe('Institutional Order Service Tests', () => {
+  beforeEach(() => {
+    tradingDb.resetToDefaults();
+  });
+
+  afterEach(() => {
+    tradingDb.resetToDefaults();
+  });
+
   it('should execute valid order and deduct standard commission', () => {
     tradingDb.updateRiskSettings({
       hardStopLossRequired: true,

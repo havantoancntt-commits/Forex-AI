@@ -1,11 +1,72 @@
 import { Router, Request, Response } from 'express';
 import { orderService } from '../domain/trading/orderService';
 import { tradingDb } from '../infrastructure/database/tradingDb';
+import { backtestEngine } from '../domain/backtest/backtestEngine';
 import { authenticateUser, requireRole, requireNonDemo, AuthenticatedRequest } from '../middleware/auth';
 import { SubmitOrderSchema, ClosePositionSchema, RiskSettingsSchema, validateBody } from '../security/validation';
 import { tradingOrderRateLimiter } from '../security/rateLimiter';
 
 export const tradingRouter = Router();
+
+/**
+ * POST /api/v1/trading/backtest
+ */
+tradingRouter.post('/backtest', (req: Request, res: Response) => {
+  const {
+    symbol = 'EURUSD',
+    timeframe = 'H1',
+    strategyId = 'smc_liquidity',
+    initialCapital = 100000,
+    riskPercent = 1.0,
+    spreadPips = 1.2,
+    slippagePips = 0.3,
+  } = req.body || {};
+
+  const result = backtestEngine.runBacktest({
+    strategyId,
+    symbol,
+    timeframe: timeframe as any,
+    initialBalance: Number(initialCapital) || 100000,
+    riskPerTrade: Number(riskPercent) || 1.0,
+    spreadPips: Number(spreadPips) || 1.2,
+    commissionPerLot: 7.0,
+    slippagePips: Number(slippagePips) || 0.3,
+    enableMonteCarlo: true,
+    enableWalkForward: true,
+  });
+
+  const avgWinUSD = result.averageWin || (result.winningTrades > 0
+    ? Math.round(result.trades.filter(t => t.pnl > 0).reduce((acc, t) => acc + t.pnl, 0) / result.winningTrades)
+    : 0);
+  const avgLossUSD = result.averageLoss || (result.losingTrades > 0
+    ? Math.round(Math.abs(result.trades.filter(t => t.pnl < 0).reduce((acc, t) => acc + t.pnl, 0)) / result.losingTrades)
+    : 0);
+
+  // Format response for UI compatibility
+  const uiResult = {
+    ...result,
+    totalReturnPercent: result.netProfitPercent,
+    totalReturnNet: Math.round(result.netProfit),
+    recoveryFactor: result.recoveryFactor || 0,
+    avgWin: avgWinUSD,
+    avgLoss: avgLossUSD,
+    expectancyR: result.expectedPayoff,
+    walkForwardEfficiency: result.walkForwardAnalysis ? Math.round(result.walkForwardAnalysis.averageEfficiencyRatio * 100) : 0,
+    equityCurve: result.equityCurve.map(e => ({
+      tradeNumber: e.tradeNumber,
+      date: new Date(e.time).toISOString().split('T')[0],
+      equity: Math.round(e.balance),
+      balance: Math.round(e.balance),
+      drawdown: Math.round(e.drawdownPercent * 10) / 10,
+    })),
+  };
+
+  res.json({
+    success: true,
+    result: uiResult,
+    timestamp: Date.now(),
+  });
+});
 
 /**
  * POST /api/v1/trading/order
@@ -65,6 +126,21 @@ tradingRouter.post(
     });
   }
 );
+
+/**
+ * POST /api/v1/trading/liquidate-all & /api/trading/close-all
+ */
+tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+  const reason = req.body?.reason || 'User Manual Liquidation';
+  const result = orderService.liquidateAllPositions(reason);
+  res.json({
+    success: true,
+    closedCount: result.closedCount,
+    realizedPnl: result.realizedPnl,
+    account: tradingDb.getAccount(),
+    timestamp: Date.now(),
+  });
+});
 
 /**
  * GET /api/v1/trading/positions

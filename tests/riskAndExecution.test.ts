@@ -1,9 +1,17 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { orderService } from '../server/domain/trading/orderService';
 import { brokerManager } from '../server/domain/broker/brokerAdapter';
 import { tradingDb } from '../server/infrastructure/database/tradingDb';
 
 describe('Risk Management & Live Execution Gate Tests', () => {
+  beforeEach(() => {
+    tradingDb.resetToDefaults();
+  });
+
+  afterEach(() => {
+    tradingDb.resetToDefaults();
+  });
+
   it('should reject Live order if submitted by Demo session or unauthenticated user', () => {
     const res = orderService.submitOrder({
       symbol: 'EURUSD',
