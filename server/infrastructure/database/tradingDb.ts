@@ -379,6 +379,21 @@ class TradingDatabase {
     }
   }
 
+  public resetToDefaults(): void {
+    this.state = {
+      version: '2.0.0',
+      lastUpdated: new Date().toISOString(),
+      users: [...DEFAULT_USERS],
+      account: { ...DEFAULT_ACCOUNT },
+      riskSettings: { ...DEFAULT_RISK_SETTINGS },
+      openPositions: [],
+      journalLogs: [...INITIAL_JOURNAL_SEED],
+      deletedJournalBuffer: [],
+      auditLogs: [],
+    };
+    this.persistSync();
+  }
+
   public persistSync() {
     try {
       this.state.lastUpdated = new Date().toISOString();

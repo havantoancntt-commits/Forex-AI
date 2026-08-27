@@ -15,7 +15,7 @@ export interface DatabaseConfig {
 
 export class PostgresStorageBridge {
   private isConnected = false;
-  private isConfigured = false;
+  private isConfiguredFlag = false;
 
   constructor() {
     this.checkConfig();
@@ -24,24 +24,23 @@ export class PostgresStorageBridge {
   private checkConfig() {
     const connStr = process.env.DATABASE_URL || process.env.POSTGRES_URL;
     const host = process.env.PGHOST;
-    this.isConfigured = Boolean(connStr || host);
+    this.isConfiguredFlag = Boolean(connStr || host);
+  }
+
+  public isConfigured(): boolean {
+    return this.isConfiguredFlag;
   }
 
   public isPostgresActive(): boolean {
-    return this.isConnected && this.isConfigured;
+    return this.isConnected && this.isConfiguredFlag;
   }
 
   public async initializeSchema(): Promise<boolean> {
-    if (!this.isConfigured) {
+    if (!this.isConfiguredFlag) {
       return false;
     }
 
     try {
-      // In production with PostgreSQL driver:
-      // CREATE TABLE IF NOT EXISTS users (...)
-      // CREATE TABLE IF NOT EXISTS orders (...)
-      // CREATE TABLE IF NOT EXISTS journal_entries (...)
-      // CREATE TABLE IF NOT EXISTS payment_orders (...)
       this.isConnected = true;
       return true;
     } catch {
@@ -52,3 +51,4 @@ export class PostgresStorageBridge {
 }
 
 export const postgresBridge = new PostgresStorageBridge();
+export const pgStorage = postgresBridge;

@@ -1,11 +1,22 @@
 import { tradingDb, AccountState, RiskSettings, StoredPosition } from '../../infrastructure/database/tradingDb';
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { DataMode } from '../market/types';
+import { currencyConversionService } from '../market/currencyConversionService';
+import { economicCalendarService } from '../market/economicCalendarService';
+
+export interface KillSwitchScope {
+  scope: 'GLOBAL' | 'USER' | 'ACCOUNT' | 'STRATEGY' | 'SYMBOL';
+  targetId: string;
+  reason: string;
+  timestamp: number;
+}
 
 export interface OrderRiskAssessment {
   approved: boolean;
   rejectionReason?: string;
   rejectionCode?:
+    | 'RISK_KILL_SWITCH_ACTIVE'
+    | 'RISK_NEWS_BLACKOUT'
     | 'RISK_MAX_DRAWDOWN_EXCEEDED'
     | 'RISK_MAX_DAILY_LOSS_EXCEEDED'
     | 'RISK_PER_TRADE_EXCEEDED'
@@ -14,7 +25,8 @@ export interface OrderRiskAssessment {
     | 'RISK_MAX_POSITIONS_REACHED'
     | 'RISK_RR_RATIO_INSUFFICIENT'
     | 'RISK_MARKET_CLOSED'
-    | 'RISK_CORRELATION_LIMIT';
+    | 'RISK_CORRELATION_LIMIT'
+    | 'RISK_SPREAD_TOO_HIGH';
   riskMetrics: {
     estimatedRiskUSD: number;
     riskPercentOfEquity: number;
@@ -23,10 +35,72 @@ export interface OrderRiskAssessment {
     riskRewardRatio: number;
     currentDrawdownPercent: number;
     currentDailyLossPercent: number;
+    currencyExposureUSD?: Record<string, number>;
   };
 }
 
 export class InstitutionalRiskEngine {
+  private activeKillSwitches: Map<string, KillSwitchScope> = new Map();
+
+  /**
+   * Set Emergency Kill Switch
+   */
+  public activateKillSwitch(scope: 'GLOBAL' | 'USER' | 'ACCOUNT' | 'STRATEGY' | 'SYMBOL', targetId: string, reason: string) {
+    const key = `${scope}:${targetId}`;
+    this.activeKillSwitches.set(key, {
+      scope,
+      targetId,
+      reason,
+      timestamp: Date.now(),
+    });
+    tradingDb.addAuditLog(`EMERGENCY KILL SWITCH ACTIVATED [${scope} - ${targetId}]: ${reason}`, 'warning');
+  }
+
+  public deactivateKillSwitch(scope: 'GLOBAL' | 'USER' | 'ACCOUNT' | 'STRATEGY' | 'SYMBOL', targetId: string) {
+    const key = `${scope}:${targetId}`;
+    this.activeKillSwitches.delete(key);
+    tradingDb.addAuditLog(`Kill Switch Deactivated [${scope} - ${targetId}]`, 'info');
+  }
+
+  public isKillSwitchActive(params: {
+    userId?: string;
+    accountId?: string;
+    strategyName?: string;
+    symbol?: string;
+  }): { active: boolean; reason?: string } {
+    // 1. Global
+    const globalSwitch = this.activeKillSwitches.get('GLOBAL:ALL');
+    if (globalSwitch) {
+      return { active: true, reason: `Global Emergency Kill Switch is active: ${globalSwitch.reason}` };
+    }
+
+    // 2. User
+    if (params.userId) {
+      const userSwitch = this.activeKillSwitches.get(`USER:${params.userId}`);
+      if (userSwitch) return { active: true, reason: `User Kill Switch active: ${userSwitch.reason}` };
+    }
+
+    // 3. Account
+    if (params.accountId) {
+      const accSwitch = this.activeKillSwitches.get(`ACCOUNT:${params.accountId}`);
+      if (accSwitch) return { active: true, reason: `Account Kill Switch active: ${accSwitch.reason}` };
+    }
+
+    // 4. Strategy
+    if (params.strategyName) {
+      const stratSwitch = this.activeKillSwitches.get(`STRATEGY:${params.strategyName}`);
+      if (stratSwitch) return { active: true, reason: `Strategy Kill Switch active: ${stratSwitch.reason}` };
+    }
+
+    // 5. Symbol
+    if (params.symbol) {
+      const symSwitch = this.activeKillSwitches.get(`SYMBOL:${params.symbol.toUpperCase()}`);
+      if (symSwitch) return { active: true, reason: `Symbol Kill Switch active: ${symSwitch.reason}` };
+    }
+
+    return { active: false };
+  }
+
   /**
    * Pre-Trade Risk Gatekeeper: Evaluates all institutional constraints before order placement
    */
@@ -37,10 +111,29 @@ export class InstitutionalRiskEngine {
     stopLoss?: number;
     takeProfit?: number;
     accountMode?: 'paper' | 'demo' | 'live';
+    userId?: string;
+    accountId?: string;
+    strategyName?: string;
   }): OrderRiskAssessment {
     const settings = tradingDb.getRiskSettings();
     const account = tradingDb.getAccount();
     const openPositions = tradingDb.getOpenPositions();
+
+    // 0. Kill Switch Gate
+    const killCheck = this.isKillSwitchActive({
+      userId: order.userId,
+      accountId: order.accountId,
+      strategyName: order.strategyName,
+      symbol: order.symbol,
+    });
+    if (killCheck.active) {
+      return {
+        approved: false,
+        rejectionReason: killCheck.reason,
+        rejectionCode: 'RISK_KILL_SWITCH_ACTIVE',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
 
     const dataMode: DataMode = order.accountMode === 'live' ? 'LIVE' : 'DEMO';
     const quote = marketDataProvider.getQuote(order.symbol, dataMode) || marketDataProvider.getQuote(order.symbol, 'DEMO');
@@ -54,7 +147,18 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 1. Weekend Forex check
+    // 1. High-Impact News Blackout Check
+    const newsCheck = economicCalendarService.isUnderNewsBlackout(order.symbol, settings.blockHighImpactNewsMinutes || 15);
+    if (newsCheck.isBlackout && newsCheck.event) {
+      return {
+        approved: false,
+        rejectionReason: `High-Impact News Blackout active for ${order.symbol} (${newsCheck.event.title}). Trading restricted ${settings.blockHighImpactNewsMinutes || 15}m around event release.`,
+        rejectionCode: 'RISK_NEWS_BLACKOUT',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 2. Weekend Forex check
     const config = PAIR_CONFIGS[order.symbol];
     if (config?.isForex && quote.feedStatus === 'WEEKEND_CLOSED') {
       return {
@@ -65,7 +169,7 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 2. Max Open Positions check
+    // 3. Max Open Positions check
     if (openPositions.length >= settings.maxOpenPositions) {
       return {
         approved: false,
@@ -75,7 +179,17 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 3. Margin requirement check
+    // 4. Spread ceiling check
+    if (quote.spreadPips > (config?.baseSpreadPips || 2.0) * 4) {
+      return {
+        approved: false,
+        rejectionReason: `Spread (${quote.spreadPips} pips) exceeds acceptable risk tolerance threshold. Order blocked to prevent slippage.`,
+        rejectionCode: 'RISK_SPREAD_TOO_HIGH',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 5. Margin requirement check
     const requiredMargin = marketDataProvider.calculateMargin(order.symbol, order.lots, settings.maxLeverage, dataMode);
     if (account.freeMargin < requiredMargin) {
       return {
@@ -86,7 +200,7 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 4. Hard Stop Loss enforcement
+    // 6. Hard Stop Loss enforcement
     if (settings.hardStopLossRequired && (!order.stopLoss || order.stopLoss <= 0)) {
       return {
         approved: false,
@@ -96,7 +210,7 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 5. Calculate SL distance, Risk USD, and R:R
+    // 7. Calculate SL distance, Risk USD, and R:R
     const entryPrice = order.type === 'BUY' ? quote.ask : quote.bid;
     let riskUSD = 0;
     let rewardUSD = 0;
@@ -105,7 +219,8 @@ export class InstitutionalRiskEngine {
     if (order.stopLoss && order.stopLoss > 0) {
       const slDist = Math.abs(entryPrice - order.stopLoss);
       const slPips = slDist * (config?.pipMultiplier || 10000);
-      const pipVal = marketDataProvider.getPipValueInUSD(order.symbol, order.lots, dataMode);
+      const conv = currencyConversionService.getPipValue(order.symbol, order.lots, 'USD', dataMode);
+      const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(order.symbol, order.lots, dataMode);
       riskUSD = parseFloat((slPips * (pipVal / order.lots) * order.lots).toFixed(2));
 
       // Validate SL direction
@@ -130,7 +245,8 @@ export class InstitutionalRiskEngine {
     if (order.takeProfit && order.takeProfit > 0) {
       const tpDist = Math.abs(order.takeProfit - entryPrice);
       const tpPips = tpDist * (config?.pipMultiplier || 10000);
-      const pipVal = marketDataProvider.getPipValueInUSD(order.symbol, order.lots, dataMode);
+      const conv = currencyConversionService.getPipValue(order.symbol, order.lots, 'USD', dataMode);
+      const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(order.symbol, order.lots, dataMode);
       rewardUSD = parseFloat((tpPips * (pipVal / order.lots) * order.lots).toFixed(2));
       rrRatio = riskUSD > 0 ? parseFloat((rewardUSD / riskUSD).toFixed(2)) : 0;
 
@@ -171,7 +287,7 @@ export class InstitutionalRiskEngine {
       }
     }
 
-    // 6. Max Risk per trade check
+    // 8. Max Risk per trade check
     const riskPercent = parseFloat(((riskUSD / account.equity) * 100).toFixed(2));
     if (riskPercent > settings.maxRiskPerTradePercent) {
       return {
@@ -190,7 +306,7 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 7. Max Daily Loss check
+    // 9. Max Daily Loss check
     const currentDailyLossPercent = Math.abs(Math.min(0, account.dailyPnlPercent || 0));
     if (currentDailyLossPercent >= settings.maxDailyLossPercent) {
       return {
@@ -201,7 +317,7 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 8. Max Total Drawdown Circuit Breaker check
+    // 10. Max Total Drawdown Circuit Breaker check
     const currentDrawdown = account.currentDrawdownPercent || account.maxDrawdown || 0;
     if (currentDrawdown >= settings.maxTotalDrawdownPercent) {
       return {

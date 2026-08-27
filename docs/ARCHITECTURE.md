@@ -1,62 +1,49 @@
-# ForexAI™ Institutional Trading Terminal - System Architecture
+# FOREX-AI Enterprise Architecture Specification
 
-## 1. High-Level Architecture Overview
-
-ForexAI™ is designed as an institutional-grade, full-stack trading application running behind strict containerized reverse proxies with high concurrency, real-time Level 2 ECN data pipelines, deterministic risk guardian engines, and AI Smart Money confluence models.
+## 1. System Overview
+FOREX-AI is an institutional-grade, multi-tier quantitative algorithmic trading platform engineered for high-concurrency Forex, Gold (XAUUSD), and Crypto trade execution.
 
 ```
-+-----------------------------------------------------------------------------------+
-|                                 CLIENT LAYER                                      |
-|  React 19 + Tailwind CSS + Lucide Icons + Recharts + Motion                       |
-|  - Real-time DOM / ECN Depth Viewer                                               |
-|  - Interactive Multi-Timeframe Charting & SMC Zone Indicators                    |
-|  - Trade History Journal & Quantitative Analytics                                 |
-|  - Automated USDT Multi-Chain Crypto Reconciler (TRC20 / BEP20 / ERC20)          |
-+------------------------------------------^----------------------------------------+
-                                           | HTTP / SSE Stream
-+------------------------------------------v----------------------------------------+
-|                              API & MIDDLEWARE GATEWAY                             |
-|  - Security Headers (HSTS, CSP, X-Frame-Options, X-Content-Type)                  |
-|  - Sliding-Window Rate Limiters (Auth, Trading, Payments)                         |
-|  - HMAC SHA-256 JWT Authentication & RBAC Engine                                 |
-|  - Input Validation via Zod Schemas                                               |
-+------------------------------------------^----------------------------------------+
-                                           |
-+------------------------------------------v----------------------------------------+
-|                                CORE DOMAIN SERVICES                               |
-|                                                                                   |
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-|  | Institutional Risk    |  | Institutional Order   |  | Real Market Data Feed |  |
-|  | Engine                |  | Execution Service     |  | & Depth Provider      |  |
-|  | - Max Drawdown Filter |  | - State Lifecycle     |  | - Live Crypto/FX Feed |  |
-|  | - Daily Loss Guard    |  | - Slippage & Spread   |  | - L2 Depth Generation |  |
-|  | - Mandatory Hard SL   |  | - Trailing SL / TP    |  | - Weekend FX Status   |  |
-|  | - Min R:R Policy      |  | - Partial Liquidation |  | - Zero Math.random    |  |
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-|                                                                                   |
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-|  | Quantitative          |  | Gemini AI Market      |  | Multi-Chain Payment   |  |
-|  | Backtesting Engine    |  | Advisory Service      |  | Reconciliation Worker |  |
-|  | - 500-Run Monte Carlo |  | - Smart Money Thesis  |  | - TRC20 / BEP20/ ERC20|  |
-|  | - Sharpe / Sortino    |  | - Confluence Score    |  | - Anti-Replay Ledger  |  |
-|  | - Realistic Slippage  |  | - Post-Mortem Reviews |  | - Auto VIP Activation |  |
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-+------------------------------------------^----------------------------------------+
-                                           |
-+------------------------------------------v----------------------------------------+
-|                          PERSISTENCE & STORAGE LAYER                              |
-|  - Atomic JSON File Engine with temp-file rename (`fs.renameSync`)                |
-|  - User Profiles, Account Balances, Open Positions, Journal History, Audit Logs  |
-|  - AES-256-GCM Broker Credentials Vault                                           |
-+-----------------------------------------------------------------------------------+
+[ Institutional Frontend (React / Tailwind / Lucide / Motion) ]
+                         │
+                    HTTPS / WSS
+                         │
+     [ Express Server API & Security Gateway ]
+     ├─ Rate Limiter & Helmet Headers
+     ├─ JWT Authentication & Dynamic RBAC
+     ├─ VIP Plan & Entitlement Interceptor
+     └─ Request Tracing & Audit Logging
+                         │
+   ┌─────────────────────┼─────────────────────┐
+   │                     │                     │
+[ Domain Services ]   [ Core Quant ]    [ Risk Engine ]
+├─ Market Feed        ├─ Indicators     ├─ Kill Switch
+├─ Order Service      ├─ SMC Structure  ├─ SL/TP Gate
+├─ Currency Conv      ├─ Backtesting    ├─ News Blackout
+└─ Broker Manager     └─ AI Advisor     └─ Margin / DD
+                         │
+    [ Storage & Persistence Layer ]
+    ├─ PostgreSQL 14+ Relational Engine (RLS)
+    └─ Atomic Failover JSON Sync Store
 ```
 
-## 2. Security & RBAC Policy
-- **Authentication**: Cryptographically signed HMAC SHA-256 tokens with server-side validation.
-- **Roles**: `trader`, `analyst`, `risk_manager`, `admin`.
-- **VIP Tiers**: `FREE`, `VIP_TIER_1`, `VIP_TIER_2`, `INSTITUTIONAL`.
-- **Zero Client Trust**: All risk constraints, VIP activations, position calculations, and margin limits are evaluated strictly on the backend.
-
-## 3. Financial Integrity Principles
-- **No Math.random()**: Financial prices, quotes, and backtest simulations are driven by verified real-world feeds, order book mechanics, and deterministic statistical drift algorithms.
-- **Realistic Friction**: All executions account for bid-ask spreads, broker commissions ($7.00/lot roundturn standard), and realistic slippage.
+## 2. Core Domains & Separation of Concerns
+1. **Security & Identity (`/server/security/`, `/server/middleware/`)**:
+   - Argon2id/PBKDF2 cryptographic hashing.
+   - JWT stateless verification with role, VIP tier, and expiration.
+   - Strict Content-Security-Policy, HSTS, X-Frame-Options.
+2. **Market Data Authority (`/server/domain/market/`)**:
+   - `InstitutionalMarketDataProvider`: Strict segregation between `LIVE` and `DEMO` data feeds.
+   - No synthetic or pseudo-random feeds allowed in `LIVE` mode.
+   - `CurrencyConversionService`: Multi-currency quote-to-account conversion.
+   - `TechnicalIndicatorEngine`: Pure deterministic mathematical indicator library.
+   - `MarketStructureEngine`: Smart Money Concepts (BOS, CHOCH, FVG, OB).
+3. **Risk Management (`/server/domain/risk/`)**:
+   - Pre-trade gatekeeper blocking violations of Max Drawdown, Daily Loss, Risk-Reward ratio, High-Impact News Blackout, and active Kill Switches.
+4. **Order Execution (`/server/domain/trading/`)**:
+   - Finite State Machine (`CREATED` -> `VALIDATING` -> `RISK_CHECK` -> `SUBMITTED` -> `FILLED` -> `CLOSED`).
+   - Idempotency key tracking preventing duplicate executions.
+5. **Backtesting (`/server/domain/backtest/`)**:
+   - In-Sample (IS) vs. Out-of-Sample (OOS) evaluation.
+   - Walk-Forward Analysis (WFA) with walk-forward efficiency metrics.
+   - 500-permutation Monte Carlo simulation with 95% confidence intervals.

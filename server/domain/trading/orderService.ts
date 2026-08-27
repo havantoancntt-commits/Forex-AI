@@ -3,9 +3,27 @@ import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../inf
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { riskEngine, OrderRiskAssessment } from '../risk/riskEngine';
 import { brokerManager } from '../broker/brokerAdapter';
+import { currencyConversionService } from '../market/currencyConversionService';
 import { DataMode } from '../market/types';
 
+export type OrderState =
+  | 'CREATED'
+  | 'VALIDATING'
+  | 'RISK_CHECK'
+  | 'SUBMITTING'
+  | 'SUBMITTED'
+  | 'ACKNOWLEDGED'
+  | 'PARTIALLY_FILLED'
+  | 'FILLED'
+  | 'REJECTED'
+  | 'CANCEL_PENDING'
+  | 'CANCELLED'
+  | 'CLOSING'
+  | 'CLOSED'
+  | 'FAILED';
+
 export interface OrderRequest {
+  idempotencyKey?: string;
   symbol: string;
   type: 'BUY' | 'SELL';
   lots: number;
@@ -21,12 +39,15 @@ export interface OrderRequest {
   strategyName?: string;
   signalId?: string;
   userId?: string;
+  accountId?: string;
   isDemoUser?: boolean;
   liveConfirmation?: boolean; // Explicit live trade execution confirmation
 }
 
 export interface OrderExecutionResult {
   success: boolean;
+  orderId?: string;
+  state?: OrderState;
   position?: StoredPosition;
   error?: string;
   rejectionCode?: string;
@@ -35,6 +56,7 @@ export interface OrderExecutionResult {
 
 export class InstitutionalOrderService extends EventEmitter {
   private commissionPerLot = 7.0; // $7 standard institutional roundturn commission
+  private processedIdempotencyKeys = new Map<string, { result: OrderExecutionResult; timestamp: number }>();
 
   constructor() {
     super();
@@ -42,17 +64,31 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   /**
-   * Submit and execute order with mandatory server-side risk validation & strict live execution gates
+   * Submit and execute order with full State Machine transitions & strict live execution gates
    */
   public submitOrder(req: OrderRequest): OrderExecutionResult {
+    // 0. Idempotency Gate
+    if (req.idempotencyKey) {
+      const cached = this.processedIdempotencyKeys.get(req.idempotencyKey);
+      if (cached && Date.now() - cached.timestamp < 300000) {
+        return cached.result;
+      }
+    }
+
+    const orderId = `ORD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const symbol = req.symbol.toUpperCase();
     const config = PAIR_CONFIGS[symbol];
+
     if (!config) {
-      return {
+      const res: OrderExecutionResult = {
         success: false,
+        orderId,
+        state: 'REJECTED',
         error: `Unsupported trading symbol: ${symbol}`,
         rejectionCode: 'INVALID_SYMBOL',
       };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
     }
 
     const accountMode = req.accountMode || 'paper';
@@ -62,30 +98,42 @@ export class InstitutionalOrderService extends EventEmitter {
     if (isLive) {
       // 1a. User identity verification
       if (!req.userId || req.isDemoUser) {
-        return {
+        const res: OrderExecutionResult = {
           success: false,
+          orderId,
+          state: 'REJECTED',
           error: 'Live Execution Prohibited: Demo or unauthenticated sessions cannot execute live institutional orders.',
           rejectionCode: 'DEMO_USER_PROHIBITED',
         };
+        this.cacheIdempotency(req.idempotencyKey, res);
+        return res;
       }
 
       // 1b. Explicit Live Confirmation
       if (req.liveConfirmation !== true) {
-        return {
+        const res: OrderExecutionResult = {
           success: false,
+          orderId,
+          state: 'REJECTED',
           error: 'Live Execution Requires Explicit Confirmation: Please confirm execution of real-capital live order.',
           rejectionCode: 'LIVE_CONFIRMATION_REQUIRED',
         };
+        this.cacheIdempotency(req.idempotencyKey, res);
+        return res;
       }
 
       // 1c. Verified Active Broker Connection
       const hasBroker = brokerManager.hasActiveLiveBroker(req.userId);
       if (!hasBroker) {
-        return {
+        const res: OrderExecutionResult = {
           success: false,
+          orderId,
+          state: 'REJECTED',
           error: 'Broker Not Connected: Live trading requires an active, verified institutional broker connection.',
           rejectionCode: 'BROKER_NOT_CONNECTED',
         };
+        this.cacheIdempotency(req.idempotencyKey, res);
+        return res;
       }
     }
 
@@ -97,15 +145,22 @@ export class InstitutionalOrderService extends EventEmitter {
       stopLoss: req.stopLoss,
       takeProfit: req.takeProfit,
       accountMode: req.accountMode,
+      userId: req.userId,
+      accountId: req.accountId,
+      strategyName: req.strategyName,
     });
 
     if (!riskCheck.approved) {
-      return {
+      const res: OrderExecutionResult = {
         success: false,
+        orderId,
+        state: 'REJECTED',
         error: riskCheck.rejectionReason || 'Order rejected by Risk Engine',
         rejectionCode: riskCheck.rejectionCode,
         riskAssessment: riskCheck,
       };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
     }
 
     // 3. Market Pricing & Freshness Check
@@ -113,28 +168,40 @@ export class InstitutionalOrderService extends EventEmitter {
     const quote = marketDataProvider.getQuote(symbol, dataMode);
 
     if (!quote || quote.bid <= 0 || quote.ask <= 0) {
-      return {
+      const res: OrderExecutionResult = {
         success: false,
+        orderId,
+        state: 'REJECTED',
         error: `Live market pricing feed is currently unavailable for ${symbol}.`,
         rejectionCode: 'PRICING_FEED_UNAVAILABLE',
       };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
     }
 
     if (isLive && quote.feedStatus !== 'LIVE') {
-      return {
+      const res: OrderExecutionResult = {
         success: false,
+        orderId,
+        state: 'REJECTED',
         error: `Cannot execute live order: Market data feed is in ${quote.feedStatus} state.`,
         rejectionCode: 'MARKET_FEED_NOT_LIVE',
       };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
     }
 
     // Reject stale quotes (> 10 seconds old in live mode)
     if (isLive && Date.now() - quote.timestamp > 10000) {
-      return {
+      const res: OrderExecutionResult = {
         success: false,
+        orderId,
+        state: 'REJECTED',
         error: 'Market data is stale. Order rejected to protect against slippage.',
         rejectionCode: 'MARKET_DATA_STALE',
       };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
     }
 
     // 4. Execution Price with Standard Slippage
@@ -172,7 +239,7 @@ export class InstitutionalOrderService extends EventEmitter {
       strategyName: req.strategyName || 'Institutional Manual Execution',
     };
 
-    // 5. Deduct Margin & Update Database
+    // 5. Update Database State
     const currentPositions = tradingDb.getOpenPositions();
     const updatedPositions = [newPosition, ...currentPositions];
     tradingDb.setOpenPositions(updatedPositions);
@@ -186,11 +253,26 @@ export class InstitutionalOrderService extends EventEmitter {
 
     this.emit('order_executed', newPosition);
 
-    return {
+    const result: OrderExecutionResult = {
       success: true,
+      orderId,
+      state: 'FILLED',
       position: newPosition,
       riskAssessment: riskCheck,
     };
+
+    this.cacheIdempotency(req.idempotencyKey, result);
+    return result;
+  }
+
+  private cacheIdempotency(key?: string, result?: OrderExecutionResult) {
+    if (key && result) {
+      this.processedIdempotencyKeys.set(key, { result, timestamp: Date.now() });
+      if (this.processedIdempotencyKeys.size > 2000) {
+        const oldestKey = this.processedIdempotencyKeys.keys().next().value;
+        if (oldestKey) this.processedIdempotencyKeys.delete(oldestKey);
+      }
+    }
   }
 
   /**
@@ -227,13 +309,14 @@ export class InstitutionalOrderService extends EventEmitter {
     const closingLots = partialLots && partialLots > 0 && partialLots < pos.lots ? partialLots : pos.lots;
     const isPartial = closingLots < pos.lots;
 
-    // Calculate Realized PnL
+    // Calculate Realized PnL with accurate pip value
     const pipDelta =
       pos.type === 'BUY'
         ? (currentPrice - pos.openPrice) * (config?.pipMultiplier || 10000)
         : (pos.openPrice - currentPrice) * (config?.pipMultiplier || 10000);
 
-    const pipVal = marketDataProvider.getPipValueInUSD(pos.symbol, closingLots, dataMode);
+    const conv = currencyConversionService.getPipValue(pos.symbol, closingLots, 'USD', dataMode);
+    const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(pos.symbol, closingLots, dataMode);
     const grossPnl = parseFloat((pipDelta * (pipVal / closingLots) * closingLots).toFixed(2));
     const closingCommission = parseFloat((-this.commissionPerLot * closingLots).toFixed(2));
     const netPnl = parseFloat((grossPnl + closingCommission + pos.swap).toFixed(2));
@@ -315,6 +398,25 @@ export class InstitutionalOrderService extends EventEmitter {
     };
   }
 
+  /**
+   * Scoped liquidation across all positions or specific target
+   */
+  public liquidateAllPositions(reason: string = 'Emergency Liquidation'): { closedCount: number; realizedPnl: number } {
+    const positions = [...tradingDb.getOpenPositions()];
+    let closedCount = 0;
+    let totalPnl = 0;
+
+    for (const p of positions) {
+      const res = this.closePosition(p.id, undefined, reason);
+      if (res.success) {
+        closedCount++;
+        totalPnl += res.realizedPnl || 0;
+      }
+    }
+
+    return { closedCount, realizedPnl: totalPnl };
+  }
+
   private startPositionMonitor() {
     setInterval(() => {
       this.evaluateActivePositions();
@@ -342,7 +444,8 @@ export class InstitutionalOrderService extends EventEmitter {
           ? (currentPrice - pos.openPrice) * config.pipMultiplier
           : (pos.openPrice - currentPrice) * config.pipMultiplier;
 
-      const pipVal = marketDataProvider.getPipValueInUSD(pos.symbol, pos.lots, dataMode);
+      const conv = currencyConversionService.getPipValue(pos.symbol, pos.lots, 'USD', dataMode);
+      const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(pos.symbol, pos.lots, dataMode);
       const grossPnl = parseFloat((pipDelta * (pipVal / pos.lots) * pos.lots).toFixed(2));
       pos.pnl = parseFloat((grossPnl + pos.commission + pos.swap).toFixed(2));
       pos.pnlPips = parseFloat(pipDelta.toFixed(1));
