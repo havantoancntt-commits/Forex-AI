@@ -17,6 +17,9 @@ import {
   LineChart,
   Terminal,
   BookOpen,
+  Mail,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 interface ProfToanArchitectModalProps {
@@ -29,6 +32,14 @@ export const ProfToanArchitectModal: React.FC<ProfToanArchitectModalProps> = ({
   onClose,
 }) => {
   const { language } = useTrading();
+  const [copied, setCopied] = React.useState(false);
+  const contactEmail = 'havantoancntt@gmail.com';
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(contactEmail);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
+  };
 
   if (!isOpen) return null;
 
@@ -196,6 +207,43 @@ export const ProfToanArchitectModal: React.FC<ProfToanArchitectModalProps> = ({
                   : 'Every algorithm and signal adheres to the highest interbank trading standards. Zero hallucinated data, uncompromising capital protection, and transparent mathematical rigor across all market conditions.'}
               </p>
             </div>
+          </div>
+
+          {/* Direct Technical Advisory & Engineering Contact */}
+          <div className="p-4 rounded-xl bg-gradient-to-r from-[#0F131A] via-[#131722] to-[#0E1117] border border-[#00FF88]/30 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-[#00FF88]/15 text-[#00FF88] border border-[#00FF88]/30">
+                <Mail className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-xs font-mono font-bold text-white">
+                  {language === 'vi' ? 'HỢP TÁC KỸ THUẬT & TƯ VẤN ĐỊNH CHẾ' : 'GLOBAL INSTITUTIONAL & TECHNICAL ADVISORY'}
+                </div>
+                <div className="text-[11px] text-white/60 font-sans">
+                  {language === 'vi' ? 'Liên hệ trực tiếp với Giáo sư Prof.TOAN:' : 'Direct advisory with Professor Prof.TOAN:'}{' '}
+                  <a href={`mailto:${contactEmail}`} className="text-cyan-400 font-mono font-bold hover:underline">
+                    {contactEmail}
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={handleCopyEmail}
+              className="w-full sm:w-auto px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-white font-mono text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-4 h-4 text-[#00FF88]" />
+                  <span className="text-[#00FF88]">{language === 'vi' ? 'Đã sao chép' : 'Copied'}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-4 h-4 text-white/70" />
+                  <span>{language === 'vi' ? 'Sao Chép Email' : 'Copy Email'}</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
 

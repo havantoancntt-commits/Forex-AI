@@ -19,6 +19,7 @@ import { DataVaultModal } from './components/common/DataVaultModal';
 import { GlobalShareViralModal } from './components/common/GlobalShareViralModal';
 import { GlobalAppInstallModal } from './components/common/GlobalAppInstallModal';
 import { SmartOrderExecutionModal } from './components/trading/SmartOrderExecutionModal';
+import { InstitutionalFooter } from './components/common/InstitutionalFooter';
 
 // Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
@@ -103,11 +104,14 @@ const MainContent: React.FC = () => {
       <TopNavRibbon onOpenCommandPalette={() => setIsCommandPaletteOpen(true)} />
 
       {/* 4. Active Tab Content with ample padding */}
-      <main className="flex-1 w-full max-w-7xl mx-auto pb-28 md:pb-16 transition-all">
+      <main className="flex-1 w-full max-w-7xl mx-auto pb-8 transition-all">
         {renderActiveTab()}
       </main>
 
-      {/* 5. Mobile Floating Dock */}
+      {/* 5. Institutional Prestigious Global Footer */}
+      <InstitutionalFooter />
+
+      {/* 6. Mobile Floating Dock */}
       <BottomNav />
 
       {/* 6. System Modals */}
