@@ -110,21 +110,39 @@ Return a valid JSON object matching this exact schema:
       const validActions = ['STRONG_BUY', 'BUY', 'WAIT_CONFIRMATION', 'SELL', 'STRONG_SELL'];
 
       const sentiment = validSentiments.includes(parsed.sentiment) ? parsed.sentiment : fallbackAnalysis.sentiment;
-      const recommendedAction = validActions.includes(parsed.recommendedAction) ? parsed.recommendedAction : fallbackAnalysis.recommendedAction;
+      let recommendedAction = validActions.includes(parsed.recommendedAction) ? parsed.recommendedAction : fallbackAnalysis.recommendedAction;
       const confluenceScore = typeof parsed.confluenceScore === 'number' && parsed.confluenceScore >= 0 && parsed.confluenceScore <= 100
         ? Math.round(parsed.confluenceScore)
         : fallbackAnalysis.confluenceScore;
 
-      const suggestedStopLoss = typeof parsed.suggestedStopLoss === 'number' && parsed.suggestedStopLoss > 0
+      let suggestedStopLoss = typeof parsed.suggestedStopLoss === 'number' && parsed.suggestedStopLoss > 0
         ? Number(parsed.suggestedStopLoss.toFixed(5))
         : fallbackAnalysis.suggestedStopLoss;
 
-      const suggestedTakeProfit = typeof parsed.suggestedTakeProfit === 'number' && parsed.suggestedTakeProfit > 0
+      let suggestedTakeProfit = typeof parsed.suggestedTakeProfit === 'number' && parsed.suggestedTakeProfit > 0
         ? Number(parsed.suggestedTakeProfit.toFixed(5))
         : fallbackAnalysis.suggestedTakeProfit;
 
-      const stopDistance = Math.abs(quote.mid - suggestedStopLoss);
-      const tpDistance = Math.abs(suggestedTakeProfit - quote.mid);
+      // Strict Financial Rules Validation:
+      // BUY: SL < Entry AND TP > Entry
+      // SELL: SL > Entry AND TP < Entry
+      const entry = quote.mid;
+      if (recommendedAction === 'BUY' || recommendedAction === 'STRONG_BUY') {
+        if (suggestedStopLoss >= entry || suggestedTakeProfit <= entry) {
+          // Mathematically correct SL and TP to avoid financial errors
+          suggestedStopLoss = Number((entry * 0.995).toFixed(5));
+          suggestedTakeProfit = Number((entry * 1.012).toFixed(5));
+        }
+      } else if (recommendedAction === 'SELL' || recommendedAction === 'STRONG_SELL') {
+        if (suggestedStopLoss <= entry || suggestedTakeProfit >= entry) {
+          // Mathematically correct SL and TP to avoid financial errors
+          suggestedStopLoss = Number((entry * 1.005).toFixed(5));
+          suggestedTakeProfit = Number((entry * 0.988).toFixed(5));
+        }
+      }
+
+      const stopDistance = Math.abs(entry - suggestedStopLoss);
+      const tpDistance = Math.abs(suggestedTakeProfit - entry);
       const calculatedRR = stopDistance > 0 ? parseFloat((tpDistance / stopDistance).toFixed(2)) : 2.0;
 
       return {
@@ -135,7 +153,7 @@ Return a valid JSON object matching this exact schema:
         marketStructure: typeof parsed.marketStructure === 'string' ? parsed.marketStructure : fallbackAnalysis.marketStructure,
         tradeThesis: typeof parsed.tradeThesis === 'string' ? parsed.tradeThesis : fallbackAnalysis.tradeThesis,
         recommendedAction,
-        suggestedEntry: quote.mid,
+        suggestedEntry: entry,
         suggestedStopLoss,
         suggestedTakeProfit,
         riskRewardRatio: calculatedRR > 0 ? calculatedRR : 2.0,

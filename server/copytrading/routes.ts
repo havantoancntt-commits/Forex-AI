@@ -252,11 +252,9 @@ copyTradingRouter.get('/user/dashboard', optionalAuth, (req, res) => {
  * 6. POST /api/copytrading/user/subscribe
  * Start copying a master with institutional risk configuration
  */
-copyTradingRouter.post('/user/subscribe', optionalAuth, (req, res) => {
+copyTradingRouter.post('/user/subscribe', authenticateUser, (req, res) => {
   try {
     const {
-      userId: bodyUserId,
-      userEmail: bodyUserEmail,
       masterId,
       allocatedAmountUSD = 1000,
       copyMode = 'PROPORTIONAL',
@@ -269,8 +267,13 @@ copyTradingRouter.post('/user/subscribe', optionalAuth, (req, res) => {
       antiSlippageLimitPips = 1.5,
     } = req.body;
 
-    const effectiveUserId = (req as any).user?.userId || bodyUserId || 'usr_default';
-    const effectiveEmail = (req as any).user?.email || bodyUserEmail || 'toanbtc2017@gmail.com';
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required to subscribe to master trader.' });
+    }
+
+    const effectiveUserId = authUser.userId;
+    const effectiveEmail = authUser.email || 'trader@forexai.terminal';
 
     const master = copyTradingDb.getMasterById(masterId);
     if (!master) {
@@ -328,10 +331,14 @@ copyTradingRouter.post('/user/subscribe', optionalAuth, (req, res) => {
  * 7. POST /api/copytrading/user/unsubscribe
  * Stop copying master and optionally liquidate open positions
  */
-copyTradingRouter.post('/user/unsubscribe', optionalAuth, (req, res) => {
+copyTradingRouter.post('/user/unsubscribe', authenticateUser, (req, res) => {
   try {
-    const { userId: bodyUserId, masterId, closeOpenPositions = true } = req.body;
-    const effectiveUserId = (req as any).user?.userId || bodyUserId || 'usr_default';
+    const { masterId, closeOpenPositions = true } = req.body;
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    }
+    const effectiveUserId = authUser.userId;
     const sub = copyTradingDb.getSubscription(effectiveUserId, masterId);
     const master = copyTradingDb.getMasterById(masterId);
 
@@ -369,9 +376,13 @@ copyTradingRouter.post('/user/unsubscribe', optionalAuth, (req, res) => {
  * 8. GET /api/copytrading/user/positions
  * Get user's live copied positions
  */
-copyTradingRouter.get('/user/positions', optionalAuth, (req, res) => {
+copyTradingRouter.get('/user/positions', authenticateUser, (req, res) => {
   try {
-    const effectiveUserId = (req as any).user?.userId || (req.query.userId as string) || 'usr_default';
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    }
+    const effectiveUserId = authUser.userId;
     const positions = copyTradingDb.getUserCopiedPositions(effectiveUserId);
     res.json({
       success: true,
@@ -387,7 +398,7 @@ copyTradingRouter.get('/user/positions', optionalAuth, (req, res) => {
  * 9. POST /api/copytrading/user/close-position
  * Close a single copied position at current price
  */
-copyTradingRouter.post('/user/close-position', optionalAuth, (req, res) => {
+copyTradingRouter.post('/user/close-position', authenticateUser, (req, res) => {
   try {
     const { positionId, exitPrice } = req.body;
     const pos = copyTradingDb.getCopiedPosition(positionId);
@@ -397,7 +408,11 @@ copyTradingRouter.post('/user/close-position', optionalAuth, (req, res) => {
     }
 
     const authUser = (req as any).user;
-    if (authUser && authUser.role !== 'admin' && pos.userId !== authUser.userId) {
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    }
+
+    if (authUser.role !== 'admin' && pos.userId !== authUser.userId) {
       return res.status(403).json({ error: 'Unauthorized: Cannot close positions belonging to another trader.' });
     }
 
@@ -417,9 +432,13 @@ copyTradingRouter.post('/user/close-position', optionalAuth, (req, res) => {
  * 10. POST /api/copytrading/user/emergency-detach-all
  * Panic Button: Detach from all masters & liquidate all open copied trades
  */
-copyTradingRouter.post('/user/emergency-detach-all', optionalAuth, (req, res) => {
+copyTradingRouter.post('/user/emergency-detach-all', authenticateUser, (req, res) => {
   try {
-    const effectiveUserId = (req as any).user?.userId || (req.body.userId as string) || 'usr_default';
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    }
+    const effectiveUserId = authUser.userId;
     const activePositions = copyTradingDb.getUserCopiedPositions(effectiveUserId);
     const subscriptions = copyTradingDb.getUserSubscriptions(effectiveUserId);
 
@@ -472,9 +491,13 @@ copyTradingRouter.get('/signals/stream', (req, res) => {
  * 12. GET /api/copytrading/history
  * Closed copied trades history
  */
-copyTradingRouter.get('/history', optionalAuth, (req, res) => {
+copyTradingRouter.get('/history', authenticateUser, (req, res) => {
   try {
-    const effectiveUserId = (req as any).user?.userId || (req.query.userId as string) || 'usr_default';
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    }
+    const effectiveUserId = authUser.userId;
     const limit = Number(req.query.limit) || 50;
     const history = copyTradingDb.getClosedHistory(effectiveUserId, limit);
     res.json({

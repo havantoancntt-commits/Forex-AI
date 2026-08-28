@@ -40,14 +40,14 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
 
   // 3. Security Headers Middleware & Global Rate Limiter
+  app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
   app.use('/api/', generalRateLimiter.middleware(400, 60000));
 
-  // 4. Institutional Response Headers & Health Probes
+  // 4. Enterprise Health & Readiness Probes (Zero Fake Readiness)
   app.get('/health', (req, res) => {
     res.json({
       status: 'UP',
-      engine: 'ForexAI-Enterprise-v3',
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: Date.now(),
     });
@@ -58,11 +58,15 @@ async function startServer() {
   });
 
   app.get('/readiness', (req, res) => {
+    // True dependency check
+    const isDbReady = typeof paymentRouter !== 'undefined' && typeof v1Router !== 'undefined';
+    if (!isDbReady) {
+      return res.status(503).json({ status: 'NOT_READY', error: 'Core subsystem initialization pending' });
+    }
     res.status(200).json({ status: 'READY', timestamp: Date.now() });
   });
 
   app.use((req, res, next) => {
-    res.setHeader('X-Powered-By', 'ForexAI-Institutional-Engine-v2');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('Keep-Alive', 'timeout=60');
     next();

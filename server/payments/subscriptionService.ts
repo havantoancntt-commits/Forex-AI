@@ -21,7 +21,7 @@ export class SubscriptionService {
   } {
     // 1. Idempotency Check: Was this order already activated?
     if (order.metadata?.vipActivated) {
-      const user = paymentDb.getUser(order.userId) || paymentDb.getUser('usr_toan_quant') || paymentDb.getUser('usr_default');
+      const user = paymentDb.getUser(order.userId);
       return {
         success: true,
         alreadyActivated: true,
@@ -36,12 +36,8 @@ export class SubscriptionService {
     const durationMs = durationDays * 24 * 60 * 60 * 1000;
     const now = Date.now();
 
-    // 2. Fetch or create user record
+    // 2. Fetch or create user record strictly for order.userId
     let user = paymentDb.getUser(order.userId);
-    if (!user) {
-      // Check fallback identifiers
-      user = paymentDb.getUser('usr_toan_quant') || paymentDb.getUser('usr_default');
-    }
 
     if (!user) {
       user = {

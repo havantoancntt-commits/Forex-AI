@@ -48,18 +48,22 @@ paymentRouter.get('/plans', (req: Request, res: Response) => {
  * POST /api/payments/orders
  * Creates a new Payment Order.
  * Backend sets exact price and token contract — never trusts client input.
+ * Strict Server Authority: userId and userEmail are derived exclusively from verified session.
  */
-paymentRouter.post('/orders', optionalAuth, (req: Request, res: Response) => {
+paymentRouter.post('/orders', authenticateUser, (req: Request, res: Response) => {
   try {
     const {
       planId = 'VIP_1_MONTH',
       network = 'BEP20',
-      userId: bodyUserId,
-      userEmail: bodyUserEmail,
     } = req.body;
 
-    const effectiveUserId = (req as any).user?.userId || bodyUserId || 'usr_toan_quant';
-    const effectiveEmail = (req as any).user?.email || bodyUserEmail || 'toanbtc2017@gmail.com';
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Valid authenticated session required.' });
+    }
+
+    const effectiveUserId = authUser.userId;
+    const effectiveEmail = authUser.email || 'trader@forexai.terminal';
 
     // Validate plan
     const plan = SUBSCRIPTION_PLANS[planId as PlanKey];
@@ -124,9 +128,9 @@ paymentRouter.post('/orders', optionalAuth, (req: Request, res: Response) => {
 
 /**
  * GET /api/payments/orders/:orderId
- * Fetches order details
+ * Fetches order details with strict ownership verification
  */
-paymentRouter.get('/orders/:orderId', optionalAuth, (req: Request, res: Response) => {
+paymentRouter.get('/orders/:orderId', authenticateUser, (req: Request, res: Response) => {
   const { orderId } = req.params;
   const order = paymentDb.getOrder(orderId);
 
@@ -151,14 +155,19 @@ paymentRouter.get('/orders/:orderId', optionalAuth, (req: Request, res: Response
 
 /**
  * GET /api/payments/orders/:orderId/status
- * High-speed real-time polling endpoint for frontend payment modal
+ * High-speed real-time polling endpoint for frontend payment modal with ownership check
  */
-paymentRouter.get('/orders/:orderId/status', (req: Request, res: Response) => {
+paymentRouter.get('/orders/:orderId/status', authenticateUser, (req: Request, res: Response) => {
   const { orderId } = req.params;
   const order = paymentDb.getOrder(orderId);
 
   if (!order) {
     return res.status(404).json({ error: `Order ${orderId} not found` });
+  }
+
+  const authenticatedUser = (req as any).user;
+  if (authenticatedUser && authenticatedUser.role !== 'admin' && order.userId !== authenticatedUser.userId) {
+    return res.status(403).json({ error: 'Unauthorized: Access to this order status is restricted to the order owner.' });
   }
 
   const netConfig = NETWORKS[order.network];
@@ -177,7 +186,6 @@ paymentRouter.get('/orders/:orderId/status', (req: Request, res: Response) => {
     expiresAt: order.expiresAt,
     isExpired,
     paidAt: order.paidAt,
-    reconciliationNotes: order.reconciliationNotes,
     explorerTxUrl: order.txHash ? `${netConfig.explorerTxUrl}${order.txHash}` : null,
   });
 });
@@ -186,7 +194,7 @@ paymentRouter.get('/orders/:orderId/status', (req: Request, res: Response) => {
  * POST /api/payments/orders/:orderId/notify-tx
  * Client submits transaction hash -> backend queries blockchain node immediately and validates
  */
-paymentRouter.post('/orders/:orderId/notify-tx', async (req: Request, res: Response) => {
+paymentRouter.post('/orders/:orderId/notify-tx', authenticateUser, async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
     const { txHash, fromAddress } = req.body;
@@ -198,6 +206,11 @@ paymentRouter.post('/orders/:orderId/notify-tx', async (req: Request, res: Respo
     const order = paymentDb.getOrder(orderId);
     if (!order) {
       return res.status(404).json({ error: `Order ${orderId} not found` });
+    }
+
+    const authenticatedUser = (req as any).user;
+    if (authenticatedUser && authenticatedUser.role !== 'admin' && order.userId !== authenticatedUser.userId) {
+      return res.status(403).json({ error: 'Unauthorized: Only the order owner can submit transaction proofs.' });
     }
 
     if (order.status === 'PAID') {
@@ -299,9 +312,9 @@ paymentRouter.post('/orders/:orderId/notify-tx', async (req: Request, res: Respo
 
 /**
  * POST /api/payments/orders/:orderId/cancel
- * Cancel a pending order
+ * Cancel a pending order with ownership verification
  */
-paymentRouter.post('/orders/:orderId/cancel', optionalAuth, (req: Request, res: Response) => {
+paymentRouter.post('/orders/:orderId/cancel', authenticateUser, (req: Request, res: Response) => {
   const { orderId } = req.params;
   const order = paymentDb.getOrder(orderId);
 

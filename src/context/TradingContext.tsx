@@ -1295,7 +1295,9 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Fetch Snapshots List from Cloud
   const fetchSnapshotsList = useCallback(async () => {
     try {
-      const res = await fetch('/api/backup/snapshots?userId=usr_toan_quant');
+      const userRaw = typeof window !== 'undefined' ? localStorage.getItem('forexai_current_user') : null;
+      const currentUserId = userRaw ? JSON.parse(userRaw)?.id || 'active_trader' : 'active_trader';
+      const res = await fetch(`/api/backup/snapshots?userId=${encodeURIComponent(currentUserId)}`);
       if (res.ok) {
         const data = await res.json();
         if (data.snapshots && Array.isArray(data.snapshots)) {
@@ -1317,6 +1319,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       try {
         const userRaw = typeof window !== 'undefined' ? localStorage.getItem('forexai_current_user') : null;
         const userObj = userRaw ? JSON.parse(userRaw) : null;
+        const currentUserId = userObj?.id || 'active_trader';
         const txsRaw = typeof window !== 'undefined' ? localStorage.getItem('forexai_user_transactions') : null;
         const txsObj = txsRaw ? JSON.parse(txsRaw) : [];
 
@@ -1343,7 +1346,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            userId: userObj?.id || 'usr_toan_quant',
+            userId: currentUserId,
             payload,
             isAutoSnapshot: options?.isAutoSnapshot,
             snapshotName: options?.snapshotName,
@@ -1407,11 +1410,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           },
         };
 
+        const currentUserId = userObj?.id || 'active_trader';
+
         const res = await fetch('/api/backup/create-snapshot', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            userId: userObj?.id || 'usr_toan_quant',
+            userId: currentUserId,
             name: name || `Bản lưu thủ công (${new Date().toLocaleTimeString()})`,
             payload,
           }),
@@ -1436,11 +1441,14 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const restoreCheckpointSnapshot = useCallback(
     async (snapshotId: string): Promise<boolean> => {
       try {
+        const userRaw = typeof window !== 'undefined' ? localStorage.getItem('forexai_current_user') : null;
+        const currentUserId = userRaw ? JSON.parse(userRaw)?.id || 'active_trader' : 'active_trader';
+
         const res = await fetch('/api/backup/restore-snapshot', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            userId: 'usr_toan_quant',
+            userId: currentUserId,
             snapshotId,
           }),
         });
@@ -1793,7 +1801,9 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       addAuditLog('Bắt đầu quy trình quét & phục hồi khẩn cấp 3 lớp...', 'info');
       // 1. Check remote cloud vault
-      const res = await fetch('/api/backup/latest?userId=usr_toan_quant');
+      const userRaw = typeof window !== 'undefined' ? localStorage.getItem('forexai_current_user') : null;
+      const currentUserId = userRaw ? JSON.parse(userRaw)?.id || 'active_trader' : 'active_trader';
+      const res = await fetch(`/api/backup/latest?userId=${encodeURIComponent(currentUserId)}`);
       if (res.ok) {
         const data = await res.json();
         if (data.hasData && data.latest) {

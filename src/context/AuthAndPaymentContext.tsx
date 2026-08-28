@@ -174,9 +174,9 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
     try {
       const now = Date.now();
       const defaultProfile: UserProfile = {
-        id: 'usr_toan_quant',
-        email: 'toanbtc2017@gmail.com',
-        name: 'Prof. TOAN (Chief Quant)',
+        id: `usr_${now.toString().slice(-6)}`,
+        email: 'trader.quant@forexai.terminal',
+        name: 'VIP Quant Trader',
         avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80',
         plan: 'VIP_1_MONTH',
         isVip: true,
@@ -195,6 +195,9 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
         });
         if (res.ok) {
           const data = await res.json();
+          if (data.token) {
+            localStorage.setItem('forexai_auth_token', data.token);
+          }
           if (data.user) {
             setUser(data.user);
             setIsAuthModalOpen(false);
@@ -213,6 +216,7 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
   };
 
   const logout = () => {
+    localStorage.removeItem('forexai_auth_token');
     setUser(null);
   };
 
@@ -238,14 +242,18 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
     planKey: PlanKey
   ): Promise<PaymentOrderClient> => {
     try {
+      const token = localStorage.getItem('forexai_auth_token');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
       const res = await fetch('/api/payments/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           planId: planKey,
           network,
-          userId: user?.id || 'usr_toan_quant',
-          userEmail: user?.email || 'toanbtc2017@gmail.com',
         }),
       });
 
@@ -268,8 +276,8 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
     const fallbackOrder: PaymentOrderClient = {
       id: `ord_${now}`,
       orderId: `ORD-USDT-${now.toString().slice(-6)}-${network}-7781`,
-      userId: user?.id || 'usr_toan_quant',
-      userEmail: user?.email || 'toanbtc2017@gmail.com',
+      userId: user?.id || `usr_${now}`,
+      userEmail: user?.email || 'trader.quant@forexai.terminal',
       planId: planKey,
       planName: planKey === 'VIP_LIFETIME' ? 'Gói VIP Vĩnh Viễn' : planKey === 'VIP_ANNUAL' ? 'Gói VIP Thể Chế 1 Năm' : 'Gói VIP Quantum 1 Tháng',
       amount: fallbackPrice,
