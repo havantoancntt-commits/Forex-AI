@@ -341,6 +341,16 @@ class PaymentDatabase {
       overpaidCount: statusCounts.OVERPAID,
     };
   }
+
+  public resetToDefaults() {
+    this.orders.clear();
+    this.txHashIndex.clear();
+    this.transactions.clear();
+    this.reconciliationLogs = [];
+    this.webhookEvents.clear();
+    this.users.clear();
+    this.seedInitialData();
+  }
 }
 
 // Global Singleton Database Instance

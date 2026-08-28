@@ -27,6 +27,22 @@ class MemoryRateLimiter {
     }
   }
 
+  public checkLimit(key: string, customMax?: number, customWindowMs?: number): boolean {
+    const limit = customMax || this.maxRequests;
+    const windowTime = customWindowMs || this.windowMs;
+    const now = Date.now();
+
+    let record = this.store.get(key);
+    if (!record || record.resetAt <= now) {
+      record = { count: 1, resetAt: now + windowTime };
+      this.store.set(key, record);
+      return true;
+    }
+
+    record.count++;
+    return record.count <= limit;
+  }
+
   public middleware(customMax?: number, customWindowMs?: number) {
     const limit = customMax || this.maxRequests;
     const windowTime = customWindowMs || this.windowMs;

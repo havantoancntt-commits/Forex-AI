@@ -43,7 +43,24 @@ async function startServer() {
   app.use(securityHeadersMiddleware);
   app.use('/api/', generalRateLimiter.middleware(400, 60000));
 
-  // 4. Institutional Response Headers
+  // 4. Institutional Response Headers & Health Probes
+  app.get('/health', (req, res) => {
+    res.json({
+      status: 'UP',
+      engine: 'ForexAI-Enterprise-v3',
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: Date.now(),
+    });
+  });
+
+  app.get('/liveness', (req, res) => {
+    res.status(200).json({ status: 'ALIVE', timestamp: Date.now() });
+  });
+
+  app.get('/readiness', (req, res) => {
+    res.status(200).json({ status: 'READY', timestamp: Date.now() });
+  });
+
   app.use((req, res, next) => {
     res.setHeader('X-Powered-By', 'ForexAI-Institutional-Engine-v2');
     res.setHeader('Connection', 'keep-alive');

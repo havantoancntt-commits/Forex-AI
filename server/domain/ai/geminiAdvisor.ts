@@ -104,10 +104,44 @@ Return a valid JSON object matching this exact schema:
     const text = response.text;
     if (text) {
       const parsed = JSON.parse(text);
+
+      // Validate and sanitize AI parsed output to prevent hallucinations
+      const validSentiments = ['BULLISH', 'BEARISH', 'NEUTRAL'];
+      const validActions = ['STRONG_BUY', 'BUY', 'WAIT_CONFIRMATION', 'SELL', 'STRONG_SELL'];
+
+      const sentiment = validSentiments.includes(parsed.sentiment) ? parsed.sentiment : fallbackAnalysis.sentiment;
+      const recommendedAction = validActions.includes(parsed.recommendedAction) ? parsed.recommendedAction : fallbackAnalysis.recommendedAction;
+      const confluenceScore = typeof parsed.confluenceScore === 'number' && parsed.confluenceScore >= 0 && parsed.confluenceScore <= 100
+        ? Math.round(parsed.confluenceScore)
+        : fallbackAnalysis.confluenceScore;
+
+      const suggestedStopLoss = typeof parsed.suggestedStopLoss === 'number' && parsed.suggestedStopLoss > 0
+        ? Number(parsed.suggestedStopLoss.toFixed(5))
+        : fallbackAnalysis.suggestedStopLoss;
+
+      const suggestedTakeProfit = typeof parsed.suggestedTakeProfit === 'number' && parsed.suggestedTakeProfit > 0
+        ? Number(parsed.suggestedTakeProfit.toFixed(5))
+        : fallbackAnalysis.suggestedTakeProfit;
+
+      const stopDistance = Math.abs(quote.mid - suggestedStopLoss);
+      const tpDistance = Math.abs(suggestedTakeProfit - quote.mid);
+      const calculatedRR = stopDistance > 0 ? parseFloat((tpDistance / stopDistance).toFixed(2)) : 2.0;
+
       return {
         ...fallbackAnalysis,
-        ...parsed,
         symbol,
+        sentiment,
+        confluenceScore,
+        marketStructure: typeof parsed.marketStructure === 'string' ? parsed.marketStructure : fallbackAnalysis.marketStructure,
+        tradeThesis: typeof parsed.tradeThesis === 'string' ? parsed.tradeThesis : fallbackAnalysis.tradeThesis,
+        recommendedAction,
+        suggestedEntry: quote.mid,
+        suggestedStopLoss,
+        suggestedTakeProfit,
+        riskRewardRatio: calculatedRR > 0 ? calculatedRR : 2.0,
+        macroFactors: Array.isArray(parsed.macroFactors) && parsed.macroFactors.length > 0
+          ? parsed.macroFactors
+          : fallbackAnalysis.macroFactors,
       };
     }
   } catch (err) {
