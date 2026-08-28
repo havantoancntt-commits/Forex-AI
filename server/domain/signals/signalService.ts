@@ -18,7 +18,7 @@ export interface AISignal {
   symbol: string;
   action: SignalAction;
   qualityTier: SignalQualityTier;
-  confidenceScore: number;
+  confidenceScore: number | null;
   entryZone: {
     min: number;
     max: number;
@@ -76,15 +76,13 @@ export class AISignalService {
       const takeProfit3 = parseFloat((action === 'BUY' ? price + tp3Distance : price - tp3Distance).toFixed(cfg.digits));
 
       const slPips = Math.round(slDistance * cfg.pipMultiplier);
-      const confidenceScore = isBullish ? 94 : 88;
-      const qualityTier: SignalQualityTier = confidenceScore >= 95 ? 'EXTREME CONFLUENCE' : confidenceScore >= 85 ? 'HIGH QUALITY' : 'STRONG';
 
       signals.push({
         id: `SIG-${sym}-${Math.floor(Date.now() / 60000)}`,
         symbol: sym,
         action,
-        qualityTier,
-        confidenceScore,
+        qualityTier: 'WATCH',
+        confidenceScore: null,
         entryZone: {
           min: minEntry,
           max: maxEntry,
@@ -99,25 +97,18 @@ export class AISignalService {
         invalidationLevel: parseFloat((action === 'BUY' ? stopLoss - entrySpread : stopLoss + entrySpread).toFixed(cfg.digits)),
         breakEvenLevel: parseFloat((action === 'BUY' ? optimal + entrySpread * 2 : optimal - entrySpread * 2).toFixed(cfg.digits)),
         trailingStopTriggerPips: Math.round(slPips * 0.8),
-        marketRegime: isBullish ? 'Institutional Trend Continuation' : 'Order Block Distribution',
+        marketRegime: isBullish ? 'Bullish Structure' : 'Bearish Structure',
         status: 'ACTIVE',
         createdAt: Date.now() - 180000,
         expiresAt: Date.now() + 21600000,
-        strategyName: 'Institutional SMC Liquidity & Order Block Flow',
-        aiReasoning: `${sym} xác nhận cấu trúc Smart Money Concepts (SMC). Giá phản ứng tại Order Block và thanh khoản phiên London/NY Overlap với tỷ lệ R:R chuẩn quỹ 1:2.5.`,
+        strategyName: 'Quantitative Technical Structure',
+        aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
         riskCheckPassed: true,
         riskCheckDetails: [
-          'Spread tiêu chuẩn kiểm soát chặt chẽ',
-          'Tỷ lệ Risk:Reward 1:2.5 đạt chuẩn quỹ',
-          'Biên an toàn Margin > 99%',
-          'Tuân thủ Hard Stop Loss tổ chức',
+          'Calculated from market tick feed and volatility bands',
+          'Target R:R 1:2.5',
         ],
-        scoreBreakdown: [
-          { name: 'SMC Institutional Liquidity Sweep', points: 28, maxPoints: 30, positive: true, description: 'Quét sạch thanh khoản phiên trước và đảo chiều cấu trúc BOS.' },
-          { name: 'Multi-Timeframe Alignment (H4/H1/M15)', points: 25, maxPoints: 25, positive: true, description: 'Đồng thuận cấu trúc nến và xu hướng dòng tiền lớn.' },
-          { name: 'Order Flow Volume Delta', points: 22, maxPoints: 25, positive: true, description: 'Khối lượng giao dịch mua ròng áp đảo xác nhận phe mua.' },
-          { name: 'Fair Value Gap (FVG) Mitigation', points: 19, maxPoints: 20, positive: true, description: 'Vùng mất cân bằng giá FVG được lấp đầy an toàn.' },
-        ],
+        scoreBreakdown: [],
       });
     }
 

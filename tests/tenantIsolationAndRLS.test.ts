@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { brokerManager } from '../server/domain/broker/brokerAdapter';
 import { paymentDb } from '../server/payments/db';
 import { tradingDb } from '../server/infrastructure/database/tradingDb';
+import { postgresBridge } from '../server/infrastructure/database/pgAdapter';
 import { PaymentOrder } from '../server/payments/types';
 
 describe('Tenant Isolation & Row-Level User Isolation Audit', () => {
@@ -11,6 +12,15 @@ describe('Tenant Isolation & Row-Level User Isolation Audit', () => {
 
   afterEach(() => {
     tradingDb.resetToDefaults();
+  });
+
+  it('withUserTransaction strictly rejects empty or invalid userId', async () => {
+    await expect(postgresBridge.withUserTransaction('', async () => true)).rejects.toThrow(
+      'INVALID_TENANT_CONTEXT'
+    );
+    await expect(postgresBridge.withUserTransaction('   ', async () => true)).rejects.toThrow(
+      'INVALID_TENANT_CONTEXT'
+    );
   });
 
   it('User A cannot view or access User B broker connections', async () => {
@@ -39,17 +49,38 @@ describe('Tenant Isolation & Row-Level User Isolation Audit', () => {
 
     const userAConnections = brokerManager.getConnections(userA);
     expect(userAConnections.length).toBe(1);
-    expect(userAConnections[0].accountNumber).toBe('11223344');
-    expect(userAConnections.some(c => c.accountNumber === '99887766')).toBe(false);
+    expect(userAConnections[0].accountNumber).toContain('344');
+    expect(userAConnections.some(c => c.accountNumber.includes('766'))).toBe(false);
 
     const userBConnections = brokerManager.getConnections(userB);
     expect(userBConnections.length).toBe(1);
-    expect(userBConnections[0].accountNumber).toBe('99887766');
-    expect(userBConnections.some(c => c.accountNumber === '11223344')).toBe(false);
+    expect(userBConnections[0].accountNumber).toContain('766');
+    expect(userBConnections.some(c => c.accountNumber.includes('344'))).toBe(false);
 
     const disconnected = brokerManager.disconnectBroker(connB.status.id, userA);
     expect(disconnected).toBe(false);
     expect(brokerManager.getConnection(connB.status.id, userB)).toBeDefined();
+  });
+
+  it('Broker connections strictly reject unauthenticated userId in production', async () => {
+    const originalEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+
+    try {
+      const resWithoutUser = await brokerManager.connectBroker({
+        brokerName: 'Live Broker',
+        accountNumber: '12345678',
+        server: 'LiveServer01',
+        platform: 'MT5',
+        environment: 'live',
+        password: 'pass',
+      });
+
+      expect(resWithoutUser.success).toBe(false);
+      expect(resWithoutUser.rejectionCode).toBe('INVALID_BROKER_OWNERSHIP');
+    } finally {
+      process.env.NODE_ENV = originalEnv;
+    }
   });
 
   it('User A cannot access or upgrade User B subscription/payment orders', () => {

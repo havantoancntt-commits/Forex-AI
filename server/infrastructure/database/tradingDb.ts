@@ -50,9 +50,9 @@ export interface JournalEntry {
   exitReason: string;
   strategyName: string;
   marketRegime: string;
-  aiTradeScore: number;
-  aiReasoning: string;
-  aiPostMortem: string;
+  aiTradeScore: number | null;
+  aiReasoning: string | null;
+  aiPostMortem: string | null;
   userNotes?: string;
   mistakeTags?: string[];
 }
@@ -145,11 +145,11 @@ const INITIAL_JOURNAL_SEED: JournalEntry[] = [
     pnlPercent: 3.33,
     rMultiple: 2.93,
     exitReason: 'Take Profit (TP)',
-    strategyName: 'AI SMC Liquidity Scalper',
+    strategyName: 'Technical SMC Execution',
     marketRegime: 'High Volatility Spike',
-    aiTradeScore: 96,
-    aiReasoning: 'Khớp lệnh tại vùng OTE Fibonacci 61.8% sau khi quét Sell-Side Liquidity phiên London. Giá mở rộng chạm TP3.',
-    aiPostMortem: 'Lệnh mẫu mực: Điểm vào chuẩn xác tại Order Block H1, tỷ lệ R:R đạt 2.93R. Dời SL bảo toàn vốn không bị quét.',
+    aiTradeScore: null,
+    aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+    aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
     userNotes: 'Tuân thủ chặt chẽ kỷ luật, giữ lệnh đúng lộ trình TP.',
     mistakeTags: ['Target Hit', 'Good Discipline', 'Followed Rule'],
   },
@@ -177,10 +177,10 @@ const INITIAL_JOURNAL_SEED: JournalEntry[] = [
     exitReason: 'Take Profit (TP)',
     strategyName: 'Breakout Expansion Pro',
     marketRegime: 'Strong Bullish Trend',
-    aiTradeScore: 92,
-    aiReasoning: 'Phá vỡ kháng cự H4 (BOS) với khối lượng bùng nổ phiên New York. Đà tăng duy trì vững chắc.',
-    aiPostMortem: 'Động lượng tăng trưởng mạnh mẽ, chốt lời tự động ngay tại đỉnh cũ H4.',
-    userNotes: 'Khớp lệnh bán tự động theo tín hiệu AI Confluence 88đ.',
+    aiTradeScore: null,
+    aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+    aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
+    userNotes: 'Khớp lệnh kỹ thuật phá vỡ ngưỡng H4.',
     mistakeTags: ['Target Hit', 'Disciplined Profit'],
   },
   {
@@ -207,9 +207,9 @@ const INITIAL_JOURNAL_SEED: JournalEntry[] = [
     exitReason: 'Take Profit (TP)',
     strategyName: 'Supply/Demand Zone Rejection',
     marketRegime: 'Strong Bearish Trend',
-    aiTradeScore: 89,
-    aiReasoning: 'Mô hình nến Bearish Engulfing tại vùng Cung D1 kết hợp chỉ số DXY suy yếu.',
-    aiPostMortem: 'Xu hướng đồng thuận từ M15 tới H4, khớp lệnh tối ưu không chịu trượt giá.',
+    aiTradeScore: null,
+    aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+    aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
     userNotes: 'Giao dịch sạch, lợi nhuận ổn định.',
     mistakeTags: ['Good Discipline'],
   },
@@ -237,9 +237,9 @@ const INITIAL_JOURNAL_SEED: JournalEntry[] = [
     exitReason: 'Stop Loss (SL)',
     strategyName: 'News Volatility Breakout',
     marketRegime: 'High Volatility Spike',
-    aiTradeScore: 78,
-    aiReasoning: 'Bị quét Stop Loss sau tin tức CPI phát hành ngoài dự kiến. Cơ chế Risk Engine cắt lỗ chuẩn xác.',
-    aiPostMortem: 'Cắt lỗ tự động kích hoạt giúp bảo vệ vốn. Tuy nhiên cần tránh vào lệnh sát 15 phút trước tin High Impact.',
+    aiTradeScore: null,
+    aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+    aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
     userNotes: 'Rủi ro được kiểm soát trong ngưỡng 0.5% tài khoản.',
     mistakeTags: ['Disciplined Stop', 'Followed Rule'],
   },
@@ -267,9 +267,9 @@ const INITIAL_JOURNAL_SEED: JournalEntry[] = [
     exitReason: 'Manual Liquidation',
     strategyName: 'Mean Reversion Bollinger',
     marketRegime: 'Range / Consolidation',
-    aiTradeScore: 84,
-    aiReasoning: 'Chủ động đóng vị thế trước khi bước vào kỳ nghỉ cuối tuần để triệt tiêu rủi ro gap giá.',
-    aiPostMortem: 'Hành động quản trị rủi ro đúng đắn, hiện thực hóa lợi nhuận trước rollover spread giãn nở.',
+    aiTradeScore: null,
+    aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+    aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
     userNotes: 'Đóng tay trước cuối tuần.',
     mistakeTags: ['Good Discipline'],
   },

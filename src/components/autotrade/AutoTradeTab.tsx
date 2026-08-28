@@ -202,7 +202,7 @@ export const AutoTradeTab: React.FC = () => {
   };
 
   const activeAutoSignals = signals.filter(
-    s => s.action !== 'NO_TRADE' && s.confidenceScore >= minScoreThreshold && s.status === 'ACTIVE'
+    s => s.action !== 'NO_TRADE' && (s.confidenceScore ?? 0) >= minScoreThreshold && s.status === 'ACTIVE'
   );
 
   return (

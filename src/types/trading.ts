@@ -183,7 +183,7 @@ export interface AISignal {
   symbol: string;
   action: SignalAction;
   qualityTier: SignalQualityTier;
-  confidenceScore: number; // 0-100
+  confidenceScore: number | null; // 0-100 or null if unavailable
   entryZone: {
     min: number;
     max: number;
@@ -411,7 +411,7 @@ export interface JournalEntry {
   rMultiple: number;
   strategyName: string;
   marketRegime: MarketRegimeType;
-  aiTradeScore: number;
+  aiTradeScore: number | null;
   aiReasoning: string;
   aiPostMortem?: string;
   exitReason?: string;

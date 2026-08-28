@@ -8,8 +8,9 @@ export const brokerRouter = Router();
  * GET /api/v1/broker/connections
  */
 brokerRouter.get('/connections', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.user?.userId;
   res.json({
-    connections: brokerManager.getConnections(),
+    connections: brokerManager.getConnections(userId),
     timestamp: Date.now(),
   });
 });
@@ -18,7 +19,11 @@ brokerRouter.get('/connections', authenticateUser, (req: AuthenticatedRequest, r
  * POST /api/v1/broker/connect
  */
 brokerRouter.post('/connect', authenticateUser, requireNonDemo, async (req: AuthenticatedRequest, res: Response) => {
-  const result = await brokerManager.connectBroker(req.body);
+  const userId = req.user?.userId;
+  const result = await brokerManager.connectBroker({
+    ...req.body,
+    userId,
+  });
   if (!result.success) {
     return res.status(400).json(result);
   }
@@ -30,7 +35,8 @@ brokerRouter.post('/connect', authenticateUser, requireNonDemo, async (req: Auth
  */
 brokerRouter.post('/disconnect', authenticateUser, requireNonDemo, (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.body;
-  const success = brokerManager.disconnectBroker(id);
+  const userId = req.user?.userId;
+  const success = brokerManager.disconnectBroker(id, userId);
   res.json({ success });
 });
 
@@ -49,12 +55,15 @@ brokerRouter.post('/test-connection', authenticateUser, async (req: Authenticate
     });
   }
 
+  const userId = req.user?.userId;
   const connectResult = await brokerManager.connectBroker({
     id: `BRK-${accountId}`,
+    userId,
     brokerName: brokerType,
     accountNumber: accountId,
     server,
     platform: 'MT5',
+    environment: environment === 'live' ? 'live' : 'demo',
     password: req.body.password,
   });
 

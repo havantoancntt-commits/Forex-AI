@@ -1799,7 +1799,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const selectedQuote = quotes.find(q => q.symbol === selectedSymbol) || quotes[0];
   const pendingOrdersCount = signals.filter(s => s.status === 'WAITING').length;
-  const highQualitySignalsCount = signals.filter(s => s.action !== 'NO_TRADE' && s.confidenceScore >= 75).length;
+  const highQualitySignalsCount = signals.filter(s => s.action !== 'NO_TRADE' && (s.confidenceScore ?? 0) >= 75).length;
 
   return (
     <TradingContext.Provider

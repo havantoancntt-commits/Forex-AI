@@ -49,8 +49,8 @@ export const DashboardTab: React.FC = () => {
   const { isVip, setIsPaymentModalOpen } = useAuthAndPayment();
 
   const activeSignalsList = signals.filter(s => s.action !== 'NO_TRADE');
-  const highQualitySignals = activeSignalsList.filter(s => s.confidenceScore >= 70).length > 0
-    ? activeSignalsList.filter(s => s.confidenceScore >= 70)
+  const highQualitySignals = activeSignalsList.filter(s => (s.confidenceScore ?? 0) >= 70).length > 0
+    ? activeSignalsList.filter(s => (s.confidenceScore ?? 0) >= 70)
     : activeSignalsList;
   const nextNewsEvent = economicNews.find(n => n.minutesUntil >= 0) || economicNews[0];
 
@@ -279,7 +279,7 @@ export const DashboardTab: React.FC = () => {
                     </div>
                     <div className="text-right">
                       <span className="text-[9px] uppercase opacity-40 block font-mono">{t.signals.confidence}</span>
-                      <span className="text-sm font-bold font-mono text-[#00FF88]">{sig.confidenceScore}%</span>
+                      <span className="text-sm font-bold font-mono text-[#00FF88]">{sig.confidenceScore != null ? `${sig.confidenceScore}%` : 'N/A'}</span>
                     </div>
                   </div>
 
@@ -303,7 +303,7 @@ export const DashboardTab: React.FC = () => {
                   <div className="bg-white/5 p-2.5 rounded border border-white/5 space-y-1">
                     <div className="text-[9px] font-bold text-white/60 uppercase tracking-widest flex items-center justify-between">
                       <span>{t.signals.whyThisTrade}</span>
-                      <span className="text-[#00FF88] font-mono">{sig.confidenceScore} pts</span>
+                      <span className="text-[#00FF88] font-mono">{sig.confidenceScore != null ? `${sig.confidenceScore} pts` : 'Algorithmic'}</span>
                     </div>
                     <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] text-white/60">
                       {(sig.scoreBreakdown || []).slice(0, 4).map((factor, i) => (

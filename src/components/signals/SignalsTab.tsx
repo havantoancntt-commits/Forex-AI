@@ -221,7 +221,7 @@ export const SignalsTab: React.FC = () => {
           const isBuy = sig.action === 'BUY';
           const isNoTrade = sig.action === 'NO_TRADE';
           const isExpanded = expandedSignalId === sig.id;
-          const isVipLocked = !isVip && (sig.symbol === 'XAUUSD' || sig.confidenceScore >= 95 || sig.qualityTier === 'EXTREME CONFLUENCE');
+          const isVipLocked = !isVip && (sig.symbol === 'XAUUSD' || (sig.confidenceScore != null && sig.confidenceScore >= 95) || sig.qualityTier === 'EXTREME CONFLUENCE');
 
           // Live quote matching
           const liveQuote = quotes.find(q => q.symbol === sig.symbol);
@@ -294,12 +294,12 @@ export const SignalsTab: React.FC = () => {
                     className={`text-lg font-black ${
                       isNoTrade
                         ? 'text-white/40'
-                        : sig.confidenceScore >= 90
+                        : (sig.confidenceScore ?? 0) >= 90
                         ? 'text-[#00FF88] drop-shadow-[0_0_8px_rgba(0,255,136,0.4)]'
                         : 'text-[#F27D26]'
                     }`}
                   >
-                    {sig.confidenceScore}% WIN PROBABILITY
+                    {sig.confidenceScore != null ? `${sig.confidenceScore}% WIN PROBABILITY` : 'QUANTITATIVE PROBABILITY'}
                   </div>
                 </div>
               </div>
@@ -395,12 +395,12 @@ export const SignalsTab: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <ShieldCheck className="w-4 h-4 text-[#00FF88]" />
                           <span className="text-white/70 font-sans text-xs">Độ tin cậy hợp lưu:</span>
-                          <strong className="text-[#00FF88]">{sig.confidenceScore}%</strong>
+                          <strong className="text-[#00FF88]">{sig.confidenceScore != null ? `${sig.confidenceScore}%` : 'N/A'}</strong>
                         </div>
                         <div className="flex-1 max-w-[200px] h-2 bg-white/10 rounded-full overflow-hidden">
                           <div
                             className="h-full bg-gradient-to-r from-cyan-400 to-[#00FF88] rounded-full transition-all duration-500"
-                            style={{ width: `${sig.confidenceScore}%` }}
+                            style={{ width: `${sig.confidenceScore ?? 50}%` }}
                           />
                         </div>
                         <span className="text-[10px] text-white/40 font-mono uppercase">{sig.qualityTier}</span>

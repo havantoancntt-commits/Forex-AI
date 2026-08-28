@@ -160,12 +160,40 @@ export class InstitutionalPostgresDatabase {
 
   public async withTransaction<T>(callback: (client: any) => Promise<T>): Promise<T> {
     if (!this.isConnected || !this.pool) {
-      throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected.');
+      throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected or DATABASE_URL is not configured.');
     }
 
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      const result = await callback(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Execute query with strict transaction-scoped Row-Level Security (RLS) context
+   * Guarantees app.current_user_id is localized strictly to this transaction.
+   */
+  public async withUserTransaction<T>(userId: string, callback: (client: any) => Promise<T>): Promise<T> {
+    if (!userId || typeof userId !== 'string' || userId.trim() === '') {
+      throw new Error('INVALID_TENANT_CONTEXT: userId is required for authenticated database transaction.');
+    }
+
+    if (!this.isPostgresActive()) {
+      throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected or active.');
+    }
+
+    const client = await this.pool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL app.current_user_id = $1', [userId.trim()]);
       const result = await callback(client);
       await client.query('COMMIT');
       return result;

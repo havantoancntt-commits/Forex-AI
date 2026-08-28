@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { orderService } from '../domain/trading/orderService';
 import { tradingDb } from '../infrastructure/database/tradingDb';
+import { positionRepository, tradeJournalRepository, tradingAccountRepository } from '../infrastructure/database/repositories';
 import { backtestEngine } from '../domain/backtest/backtestEngine';
 import { authenticateUser, requireRole, requireNonDemo, AuthenticatedRequest } from '../middleware/auth';
 import { SubmitOrderSchema, ClosePositionSchema, RiskSettingsSchema, validateBody } from '../security/validation';
@@ -145,23 +146,51 @@ tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, (req: Aut
 /**
  * GET /api/v1/trading/positions
  */
-tradingRouter.get('/positions', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
-  res.json({
-    positions: tradingDb.getOpenPositions(),
-    account: tradingDb.getAccount(),
-    timestamp: Date.now(),
-  });
+tradingRouter.get('/positions', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = req.user?.userId;
+    const positions = await positionRepository.getOpenPositions(userId);
+    const account = await tradingAccountRepository.getAccount(userId);
+    res.json({
+      positions,
+      account,
+      timestamp: Date.now(),
+    });
+  } catch (err: any) {
+    if (process.env.NODE_ENV === 'production' || err.message?.includes('DATABASE_UNAVAILABLE')) {
+      return res.status(503).json({
+        success: false,
+        error: 'DATABASE_UNAVAILABLE: Authoritative database unavailable. Refusing to serve stale positions in production.',
+        code: 'DATABASE_UNAVAILABLE',
+      });
+    }
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 /**
  * GET /api/v1/trading/journal
  */
-tradingRouter.get('/journal', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
-  res.json({
-    journalLogs: tradingDb.getJournalLogs(),
-    account: tradingDb.getAccount(),
-    timestamp: Date.now(),
-  });
+tradingRouter.get('/journal', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = req.user?.userId;
+    const journalLogs = await tradeJournalRepository.getTrades(userId);
+    const account = await tradingAccountRepository.getAccount(userId);
+    res.json({
+      journalLogs,
+      account,
+      timestamp: Date.now(),
+    });
+  } catch (err: any) {
+    if (process.env.NODE_ENV === 'production' || err.message?.includes('DATABASE_UNAVAILABLE')) {
+      return res.status(503).json({
+        success: false,
+        error: 'DATABASE_UNAVAILABLE: Trade history unavailable due to database state.',
+        code: 'DATABASE_UNAVAILABLE',
+      });
+    }
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 /**

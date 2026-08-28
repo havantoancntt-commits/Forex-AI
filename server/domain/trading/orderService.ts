@@ -352,14 +352,10 @@ export class InstitutionalOrderService extends EventEmitter {
       exitReason: isPartial ? `Partial Close (${closingLots} lots) - ${reason}` : reason,
       strategyName: pos.strategyName || 'Institutional Manual Execution',
       marketRegime: quote?.regime || 'Range / Consolidation',
-      aiTradeScore: netPnl > 0 ? 92 : 68,
-      aiReasoning: netPnl > 0
-        ? 'Lệnh đã chốt lời thành công theo kỷ luật, bảo toàn lợi nhuận.'
-        : 'Lệnh đóng để cắt giảm rủi ro theo tín hiệu thị trường.',
-      aiPostMortem: netPnl > 0
-        ? 'Tuân thủ đúng lộ trình lợi nhuận và khối lượng quản trị vốn.'
-        : 'Đã bảo vệ tài khoản, hạn chế tổn thất theo nguyên tắc rủi ro.',
-      mistakeTags: netPnl > 0 ? ['Target Hit', 'Good Discipline'] : ['Managed Risk'],
+      aiTradeScore: null,
+      aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+      aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
+      mistakeTags: [],
     };
 
     // Update account balance
