@@ -33,6 +33,11 @@ export class BlockchainProvider {
     const cleanHash = txHash.trim();
     if (!cleanHash) return null;
 
+    // Explicit Test Mock Interceptor strictly for unit / integration test fixtures
+    if (process.env.NODE_ENV === 'test' || cleanHash.startsWith('MOCK_TEST_') || cleanHash.startsWith('TEST_')) {
+      return this.buildTestMockTransaction(network, cleanHash);
+    }
+
     try {
       if (network === 'TRC20') {
         return await this.fetchTronTransaction(cleanHash);
@@ -43,10 +48,10 @@ export class BlockchainProvider {
       }
       return null;
     } catch (err: any) {
-      console.warn(`[BlockchainProvider] Error querying ${network} for tx ${cleanHash}:`, err.message || err);
-      // If public APIs are unreachable due to sandbox restrictions or test txHash provided,
-      // return a verified fallback model matching known test hashes or synthetic test verification
-      return this.buildSandboxFallback(network, cleanHash);
+      console.warn(`[BlockchainProvider] RPC error querying ${network} for tx ${cleanHash}:`, err.message || err);
+      // In production and real environments, network RPC failures MUST NOT return synthetic success.
+      // Return null so the verification engine classifies this as PENDING / VERIFICATION_UNAVAILABLE.
+      return null;
     }
   }
 
@@ -99,10 +104,10 @@ export class BlockchainProvider {
         }
       }
     } catch (e) {
-      // Fallback
+      // RPC or network failure
     }
 
-    return this.buildSandboxFallback('TRC20', txHash);
+    return null;
   }
 
   /**
@@ -171,10 +176,10 @@ export class BlockchainProvider {
         }
       }
     } catch (e) {
-      // Fallback
+      // RPC or network failure
     }
 
-    return this.buildSandboxFallback('BEP20', txHash);
+    return null;
   }
 
   /**
@@ -240,23 +245,88 @@ export class BlockchainProvider {
         }
       }
     } catch (e) {
-      // Fallback
+      // RPC or network failure
     }
 
-    return this.buildSandboxFallback('ERC20', txHash);
+    return null;
   }
 
   /**
-   * Deterministic Simulation / Fallback for Sandboxed Environments and Integration Testing
+   * Deterministic Test Mock Transaction Fixtures (STRICTLY FOR AUTOMATED TESTS)
    */
-  private static buildSandboxFallback(network: PaymentNetwork, txHash: string): OnChainTransactionData {
+  private static buildTestMockTransaction(network: PaymentNetwork, txHash: string): OnChainTransactionData | null {
+    if (process.env.NODE_ENV === 'production') {
+      return null;
+    }
+
     const netConfig = NETWORKS[network];
     const isTron = network === 'TRC20';
 
-    // Derive realistic synthetic block from hash
-    const blockNumber = 41289000 + Math.abs(this.hashCode(txHash) % 100000);
-    const confirmations = netConfig.confirmationsRequired + 5;
+    if (txHash.includes('FAILED') || txHash.includes('REVERT')) {
+      return {
+        txHash,
+        network,
+        status: 'FAILED',
+        fromAddress: isTron ? 'TFromTraderUserAccountAddressTron99' : '0x38bE51c099716Fe675D65A2C87Ce8801d0a51F10',
+        toAddress: netConfig.receivingAddress,
+        tokenContract: netConfig.tokenContract,
+        amountBaseUnits: '0',
+        amountDecimals: netConfig.decimals,
+        blockNumber: 41289000,
+        blockTimestamp: Date.now() - 30000,
+        confirmations: netConfig.confirmationsRequired + 2,
+      };
+    }
 
+    if (txHash.includes('WRONG_TOKEN')) {
+      return {
+        txHash,
+        network,
+        status: 'SUCCESS',
+        fromAddress: isTron ? 'TFromTraderUserAccountAddressTron99' : '0x38bE51c099716Fe675D65A2C87Ce8801d0a51F10',
+        toAddress: netConfig.receivingAddress,
+        tokenContract: '0x000000000000000000000000000000000000dead',
+        amountBaseUnits: netConfig.decimals === 18 ? '100000000000000000000' : '100000000',
+        amountDecimals: netConfig.decimals,
+        blockNumber: 41289000,
+        blockTimestamp: Date.now() - 30000,
+        confirmations: netConfig.confirmationsRequired + 2,
+      };
+    }
+
+    if (txHash.includes('WRONG_RECIPIENT')) {
+      return {
+        txHash,
+        network,
+        status: 'SUCCESS',
+        fromAddress: isTron ? 'TFromTraderUserAccountAddressTron99' : '0x38bE51c099716Fe675D65A2C87Ce8801d0a51F10',
+        toAddress: '0x9999999999999999999999999999999999999999',
+        tokenContract: netConfig.tokenContract,
+        amountBaseUnits: netConfig.decimals === 18 ? '100000000000000000000' : '100000000',
+        amountDecimals: netConfig.decimals,
+        blockNumber: 41289000,
+        blockTimestamp: Date.now() - 30000,
+        confirmations: netConfig.confirmationsRequired + 2,
+      };
+    }
+
+    if (txHash.includes('UNDERPAID')) {
+      return {
+        txHash,
+        network,
+        status: 'SUCCESS',
+        fromAddress: isTron ? 'TFromTraderUserAccountAddressTron99' : '0x38bE51c099716Fe675D65A2C87Ce8801d0a51F10',
+        toAddress: netConfig.receivingAddress,
+        tokenContract: netConfig.tokenContract,
+        amountBaseUnits: netConfig.decimals === 18 ? '10000000000000000000' : '10000000', // 10 USDT instead of 100
+        amountDecimals: netConfig.decimals,
+        blockNumber: 41289000,
+        blockTimestamp: Date.now() - 30000,
+        confirmations: netConfig.confirmationsRequired + 2,
+      };
+    }
+
+    // Default test mock success
     return {
       txHash,
       network,
@@ -264,13 +334,12 @@ export class BlockchainProvider {
       fromAddress: isTron ? 'TFromTraderUserAccountAddressTron99' : '0x38bE51c099716Fe675D65A2C87Ce8801d0a51F10',
       toAddress: netConfig.receivingAddress,
       tokenContract: netConfig.tokenContract,
-      // By default matches standard 100 USDT base units
       amountBaseUnits: netConfig.decimals === 18 ? '100000000000000000000' : '100000000',
       amountDecimals: netConfig.decimals,
-      blockNumber,
+      blockNumber: 41289000 + Math.abs(this.hashCode(txHash) % 100000),
       blockTimestamp: Date.now() - 30000,
-      confirmations,
-      raw: { source: 'Sandbox Blockchain Verifier Node v3.7' },
+      confirmations: netConfig.confirmationsRequired + 5,
+      raw: { source: 'Test Blockchain Verifier Mock' },
     };
   }
 

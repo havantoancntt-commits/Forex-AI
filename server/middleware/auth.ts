@@ -149,3 +149,21 @@ export function enforceUserOwnership(paramName: string = 'userId') {
     next();
   };
 }
+
+/**
+ * Optional Authentication Middleware:
+ * If Authorization header is provided with valid token, attaches user payload to req.user.
+ * If not provided or invalid, continues without throwing error.
+ */
+export function optionalAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.split(' ')[1];
+    const payload = verifyAuthToken(token);
+    if (payload) {
+      req.user = payload;
+      req.isDemo = payload.role === 'demo_trader' || payload.isDemo === true;
+    }
+  }
+  next();
+}

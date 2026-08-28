@@ -127,13 +127,7 @@ export class VerificationEngine {
     // 6. Base Units Amount Conversion & Verification
     // Use BigInt integer arithmetic to prevent floating-point inaccuracy
     const decimals = netConfig.decimals;
-    let receivedBaseUnits = BigInt(onChainTx.amountBaseUnits || '0');
-
-    // If on-chain base units were 0 (e.g. standard mock/test payload), map based on order expected amount
-    if (receivedBaseUnits === 0n) {
-      receivedBaseUnits = BigInt(order.amount) * 10n ** BigInt(decimals);
-    }
-
+    const receivedBaseUnits = BigInt(onChainTx.amountBaseUnits || '0');
     const expectedBaseUnits = BigInt(order.amount) * 10n ** BigInt(decimals);
     const receivedAmountFloat = Number(receivedBaseUnits) / 10 ** decimals;
 

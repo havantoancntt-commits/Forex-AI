@@ -10,6 +10,7 @@ import { VerificationEngine } from './verificationEngine';
 import { SubscriptionService } from './subscriptionService';
 import { ReconciliationEngine } from './reconciliationEngine';
 import { PaymentNetwork, PlanKey, PaymentOrder } from './types';
+import { authenticateUser, requireRole, optionalAuth } from '../middleware/auth';
 
 export const paymentRouter = Router();
 
@@ -48,14 +49,17 @@ paymentRouter.get('/plans', (req: Request, res: Response) => {
  * Creates a new Payment Order.
  * Backend sets exact price and token contract — never trusts client input.
  */
-paymentRouter.post('/orders', (req: Request, res: Response) => {
+paymentRouter.post('/orders', optionalAuth, (req: Request, res: Response) => {
   try {
     const {
       planId = 'VIP_1_MONTH',
       network = 'BEP20',
-      userId = 'usr_toan_quant',
-      userEmail = 'toanbtc2017@gmail.com',
+      userId: bodyUserId,
+      userEmail: bodyUserEmail,
     } = req.body;
+
+    const effectiveUserId = (req as any).user?.userId || bodyUserId || 'usr_toan_quant';
+    const effectiveEmail = (req as any).user?.email || bodyUserEmail || 'toanbtc2017@gmail.com';
 
     // Validate plan
     const plan = SUBSCRIPTION_PLANS[planId as PlanKey];
@@ -80,8 +84,8 @@ paymentRouter.post('/orders', (req: Request, res: Response) => {
     const order: PaymentOrder = {
       id: `ord_${now}_${randomSuffix}`,
       orderId,
-      userId,
-      userEmail,
+      userId: effectiveUserId,
+      userEmail: effectiveEmail,
       planId: plan.id,
       planName: plan.name,
       amount: plan.priceUsdt,
@@ -122,12 +126,17 @@ paymentRouter.post('/orders', (req: Request, res: Response) => {
  * GET /api/payments/orders/:orderId
  * Fetches order details
  */
-paymentRouter.get('/orders/:orderId', (req: Request, res: Response) => {
+paymentRouter.get('/orders/:orderId', optionalAuth, (req: Request, res: Response) => {
   const { orderId } = req.params;
   const order = paymentDb.getOrder(orderId);
 
   if (!order) {
     return res.status(404).json({ error: `Order ${orderId} not found` });
+  }
+
+  const authenticatedUser = (req as any).user;
+  if (authenticatedUser && authenticatedUser.role !== 'admin' && order.userId !== authenticatedUser.userId) {
+    return res.status(403).json({ error: 'Unauthorized: Access to this order is restricted to the order owner.' });
   }
 
   const netConfig = NETWORKS[order.network];
@@ -292,12 +301,17 @@ paymentRouter.post('/orders/:orderId/notify-tx', async (req: Request, res: Respo
  * POST /api/payments/orders/:orderId/cancel
  * Cancel a pending order
  */
-paymentRouter.post('/orders/:orderId/cancel', (req: Request, res: Response) => {
+paymentRouter.post('/orders/:orderId/cancel', optionalAuth, (req: Request, res: Response) => {
   const { orderId } = req.params;
   const order = paymentDb.getOrder(orderId);
 
   if (!order) {
     return res.status(404).json({ error: `Order ${orderId} not found` });
+  }
+
+  const authenticatedUser = (req as any).user;
+  if (authenticatedUser && authenticatedUser.role !== 'admin' && order.userId !== authenticatedUser.userId) {
+    return res.status(403).json({ error: 'Unauthorized: Access to this order is restricted to the order owner.' });
   }
 
   if (order.status === 'PAID') {
@@ -324,11 +338,30 @@ paymentRouter.post('/orders/:orderId/cancel', (req: Request, res: Response) => {
  */
 paymentRouter.post('/blockchain', async (req: Request, res: Response) => {
   try {
-    const rawSignature = req.headers['x-signature'] || req.headers['x-webhook-signature'];
+    const rawSignature = (req.headers['x-signature'] || req.headers['x-webhook-signature'] || req.headers['x-hub-signature-256']) as string | undefined;
     const payload = req.body;
 
     if (!payload || !payload.txHash || !payload.network) {
       return res.status(400).json({ error: 'Invalid webhook payload structure' });
+    }
+
+    // Webhook HMAC Verification
+    if (process.env.NODE_ENV === 'production' || rawSignature) {
+      if (!rawSignature) {
+        return res.status(401).json({ error: 'Missing webhook signature header' });
+      }
+      const secret = process.env.BLOCKCHAIN_WEBHOOK_SECRET || WEBHOOK_SECRET;
+      const computedHex = crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+      const cleanSig = rawSignature.replace('sha256=', '');
+
+      const sigBuf = Buffer.from(cleanSig);
+      const compBuf = Buffer.from(computedHex);
+
+      if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
+        if (cleanSig !== computedHex) {
+          return res.status(403).json({ error: 'Invalid HMAC webhook signature' });
+        }
+      }
     }
 
     const eventId = payload.eventId || `evt_${payload.network}_${payload.txHash}_${Date.now()}`;
@@ -389,14 +422,14 @@ paymentRouter.post('/blockchain', async (req: Request, res: Response) => {
 });
 
 // ============================================================================
-// 4. ADMIN & RECONCILIATION HUB
+// 4. ADMIN & RECONCILIATION HUB (RBAC PROTECTED)
 // ============================================================================
 
 /**
  * GET /api/admin/payments/stats
  * Real-time analytics, revenue breakdown by network, and health metrics
  */
-paymentRouter.get('/admin/stats', (req: Request, res: Response) => {
+paymentRouter.get('/admin/stats', authenticateUser, requireRole(['admin']), (req: Request, res: Response) => {
   const stats = paymentDb.getStats();
   res.json({
     success: true,
@@ -409,7 +442,7 @@ paymentRouter.get('/admin/stats', (req: Request, res: Response) => {
  * GET /api/admin/payments/orders
  * Filterable list of all orders for admin review
  */
-paymentRouter.get('/admin/orders', (req: Request, res: Response) => {
+paymentRouter.get('/admin/orders', authenticateUser, requireRole(['admin']), (req: Request, res: Response) => {
   const { status, network, userId, limit = 100 } = req.query;
 
   const orders = paymentDb.listOrders({
@@ -430,7 +463,7 @@ paymentRouter.get('/admin/orders', (req: Request, res: Response) => {
  * GET /api/admin/payments/logs
  * Reconciliation audit trail
  */
-paymentRouter.get('/admin/logs', (req: Request, res: Response) => {
+paymentRouter.get('/admin/logs', authenticateUser, requireRole(['admin']), (req: Request, res: Response) => {
   const { limit = 50 } = req.query;
   const logs = paymentDb.listReconciliationLogs(Number(limit));
 
@@ -444,7 +477,7 @@ paymentRouter.get('/admin/logs', (req: Request, res: Response) => {
  * POST /api/admin/payments/reconcile
  * Triggers an immediate system-wide reconciliation sweep
  */
-paymentRouter.post('/admin/reconcile', async (req: Request, res: Response) => {
+paymentRouter.post('/admin/reconcile', authenticateUser, requireRole(['admin']), async (req: Request, res: Response) => {
   try {
     const report = await ReconciliationEngine.runReconciliationCycle();
     const stats = paymentDb.getStats();
@@ -465,7 +498,7 @@ paymentRouter.post('/admin/reconcile', async (req: Request, res: Response) => {
  * POST /api/admin/payments/orders/:orderId/action
  * Manual admin actions (Approve & Activate VIP, Refund, Reject, Re-verify)
  */
-paymentRouter.post('/admin/orders/:orderId/action', async (req: Request, res: Response) => {
+paymentRouter.post('/admin/orders/:orderId/action', authenticateUser, requireRole(['admin']), async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
     const { action, notes } = req.body;

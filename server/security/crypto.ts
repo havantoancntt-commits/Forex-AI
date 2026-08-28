@@ -1,7 +1,26 @@
 import crypto from 'crypto';
 
-const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'forex-ai-institutional-quantum-secret-key-prod-2026';
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'forex-ai-32-byte-encryption-key-for-credentials!'; // 32 chars
+export function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET || process.env.SESSION_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('FATAL SECURITY ERROR: JWT_SECRET environment variable is strictly required in production mode.');
+    }
+    return 'dev-forex-ai-institutional-quantum-secret-key-2026';
+  }
+  return secret;
+}
+
+export function getEncryptionKey(): string {
+  const key = process.env.ENCRYPTION_KEY;
+  if (!key) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('FATAL SECURITY ERROR: ENCRYPTION_KEY environment variable is strictly required in production mode.');
+    }
+    return 'dev-forex-ai-32-byte-key-for-credentials-dev!';
+  }
+  return key;
+}
 
 export interface UserTokenPayload {
   userId: string;
@@ -25,8 +44,9 @@ export function generateAuthToken(payload: Omit<UserTokenPayload, 'exp' | 'iat'>
   const base64Header = Buffer.from(JSON.stringify(header)).toString('base64url');
   const base64Payload = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
 
+  const secret = getJwtSecret();
   const signature = crypto
-    .createHmac('sha256', JWT_SECRET)
+    .createHmac('sha256', secret)
     .update(`${base64Header}.${base64Payload}`)
     .digest('base64url');
 
@@ -60,12 +80,16 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
     if (parts.length !== 3) return null;
 
     const [headerB64, payloadB64, signature] = parts;
+    const secret = getJwtSecret();
     const expectedSig = crypto
-      .createHmac('sha256', JWT_SECRET)
+      .createHmac('sha256', secret)
       .update(`${headerB64}.${payloadB64}`)
       .digest('base64url');
 
-    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSig))) {
+    const sigBuf = Buffer.from(signature);
+    const expBuf = Buffer.from(expectedSig);
+
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       return null;
     }
 
@@ -88,7 +112,8 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
  */
 export function encryptSecret(plainText: string): string {
   const iv = crypto.randomBytes(16);
-  const key = crypto.createHash('sha256').update(ENCRYPTION_KEY).digest();
+  const encKey = getEncryptionKey();
+  const key = crypto.createHash('sha256').update(encKey).digest();
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
 
   let encrypted = cipher.update(plainText, 'utf8', 'hex');
@@ -109,7 +134,8 @@ export function decryptSecret(encryptedPayload: string): string {
     const [ivHex, authTagHex, cipherTextHex] = parts;
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
-    const key = crypto.createHash('sha256').update(ENCRYPTION_KEY).digest();
+    const encKey = getEncryptionKey();
+    const key = crypto.createHash('sha256').update(encKey).digest();
 
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);

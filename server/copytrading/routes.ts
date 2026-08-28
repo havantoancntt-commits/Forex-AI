@@ -6,6 +6,7 @@ import {
   CopierSubscription,
   SignalIngestPayload,
 } from './types';
+import { optionalAuth, authenticateUser, requireRole } from '../middleware/auth';
 
 export const copyTradingRouter = Router();
 
@@ -209,12 +210,12 @@ copyTradingRouter.post('/masters/:id/webhook', (req, res) => {
  * 5. GET /api/copytrading/user/dashboard
  * Summary of user's active copy portfolio
  */
-copyTradingRouter.get('/user/dashboard', (req, res) => {
+copyTradingRouter.get('/user/dashboard', optionalAuth, (req, res) => {
   try {
-    const userId = (req.query.userId as string) || 'usr_default';
-    const subscriptions = copyTradingDb.getUserSubscriptions(userId);
-    const activePositions = copyTradingDb.getUserCopiedPositions(userId);
-    const closedHistory = copyTradingDb.getClosedHistory(userId, 50);
+    const effectiveUserId = (req as any).user?.userId || (req.query.userId as string) || 'usr_default';
+    const subscriptions = copyTradingDb.getUserSubscriptions(effectiveUserId);
+    const activePositions = copyTradingDb.getUserCopiedPositions(effectiveUserId);
+    const closedHistory = copyTradingDb.getClosedHistory(effectiveUserId, 50);
 
     const totalAllocated = subscriptions
       .filter(s => s.status === 'ACTIVE')
@@ -251,11 +252,11 @@ copyTradingRouter.get('/user/dashboard', (req, res) => {
  * 6. POST /api/copytrading/user/subscribe
  * Start copying a master with institutional risk configuration
  */
-copyTradingRouter.post('/user/subscribe', (req, res) => {
+copyTradingRouter.post('/user/subscribe', optionalAuth, (req, res) => {
   try {
     const {
-      userId = 'usr_default',
-      userEmail = 'toanbtc2017@gmail.com',
+      userId: bodyUserId,
+      userEmail: bodyUserEmail,
       masterId,
       allocatedAmountUSD = 1000,
       copyMode = 'PROPORTIONAL',
@@ -268,18 +269,21 @@ copyTradingRouter.post('/user/subscribe', (req, res) => {
       antiSlippageLimitPips = 1.5,
     } = req.body;
 
+    const effectiveUserId = (req as any).user?.userId || bodyUserId || 'usr_default';
+    const effectiveEmail = (req as any).user?.email || bodyUserEmail || 'toanbtc2017@gmail.com';
+
     const master = copyTradingDb.getMasterById(masterId);
     if (!master) {
       return res.status(404).json({ error: 'Master Trader không tồn tại.' });
     }
 
-    const subId = `${userId}_${masterId}`;
-    const existing = copyTradingDb.getSubscription(userId, masterId);
+    const subId = `${effectiveUserId}_${masterId}`;
+    const existing = copyTradingDb.getSubscription(effectiveUserId, masterId);
 
     const sub: CopierSubscription = {
       id: subId,
-      userId,
-      userEmail,
+      userId: effectiveUserId,
+      userEmail: effectiveEmail,
       masterId,
       allocatedAmountUSD: Number(allocatedAmountUSD),
       copyMode,
@@ -324,10 +328,11 @@ copyTradingRouter.post('/user/subscribe', (req, res) => {
  * 7. POST /api/copytrading/user/unsubscribe
  * Stop copying master and optionally liquidate open positions
  */
-copyTradingRouter.post('/user/unsubscribe', (req, res) => {
+copyTradingRouter.post('/user/unsubscribe', optionalAuth, (req, res) => {
   try {
-    const { userId = 'usr_default', masterId, closeOpenPositions = true } = req.body;
-    const sub = copyTradingDb.getSubscription(userId, masterId);
+    const { userId: bodyUserId, masterId, closeOpenPositions = true } = req.body;
+    const effectiveUserId = (req as any).user?.userId || bodyUserId || 'usr_default';
+    const sub = copyTradingDb.getSubscription(effectiveUserId, masterId);
     const master = copyTradingDb.getMasterById(masterId);
 
     if (sub) {
@@ -337,7 +342,7 @@ copyTradingRouter.post('/user/unsubscribe', (req, res) => {
 
     let closedCount = 0;
     if (closeOpenPositions) {
-      const userPositions = copyTradingDb.getUserCopiedPositions(userId).filter(p => p.masterId === masterId);
+      const userPositions = copyTradingDb.getUserCopiedPositions(effectiveUserId).filter(p => p.masterId === masterId);
       for (const pos of userPositions) {
         copyTradingDb.closeCopiedPosition(pos.id, pos.currentPrice, 'USER_UNSUBSCRIBE_LIQUIDATE');
         closedCount++;
@@ -364,10 +369,10 @@ copyTradingRouter.post('/user/unsubscribe', (req, res) => {
  * 8. GET /api/copytrading/user/positions
  * Get user's live copied positions
  */
-copyTradingRouter.get('/user/positions', (req, res) => {
+copyTradingRouter.get('/user/positions', optionalAuth, (req, res) => {
   try {
-    const userId = (req.query.userId as string) || 'usr_default';
-    const positions = copyTradingDb.getUserCopiedPositions(userId);
+    const effectiveUserId = (req as any).user?.userId || (req.query.userId as string) || 'usr_default';
+    const positions = copyTradingDb.getUserCopiedPositions(effectiveUserId);
     res.json({
       success: true,
       total: positions.length,
@@ -382,13 +387,18 @@ copyTradingRouter.get('/user/positions', (req, res) => {
  * 9. POST /api/copytrading/user/close-position
  * Close a single copied position at current price
  */
-copyTradingRouter.post('/user/close-position', (req, res) => {
+copyTradingRouter.post('/user/close-position', optionalAuth, (req, res) => {
   try {
     const { positionId, exitPrice } = req.body;
     const pos = copyTradingDb.getCopiedPosition(positionId);
 
     if (!pos) {
       return res.status(404).json({ error: 'Vị thế sao chép không tồn tại hoặc đã được đóng.' });
+    }
+
+    const authUser = (req as any).user;
+    if (authUser && authUser.role !== 'admin' && pos.userId !== authUser.userId) {
+      return res.status(403).json({ error: 'Unauthorized: Cannot close positions belonging to another trader.' });
     }
 
     const closed = copyTradingDb.closeCopiedPosition(positionId, exitPrice || pos.currentPrice, 'USER_MANUAL_CLOSE');
@@ -407,11 +417,11 @@ copyTradingRouter.post('/user/close-position', (req, res) => {
  * 10. POST /api/copytrading/user/emergency-detach-all
  * Panic Button: Detach from all masters & liquidate all open copied trades
  */
-copyTradingRouter.post('/user/emergency-detach-all', (req, res) => {
+copyTradingRouter.post('/user/emergency-detach-all', optionalAuth, (req, res) => {
   try {
-    const userId = (req.body.userId as string) || 'usr_default';
-    const activePositions = copyTradingDb.getUserCopiedPositions(userId);
-    const subscriptions = copyTradingDb.getUserSubscriptions(userId);
+    const effectiveUserId = (req as any).user?.userId || (req.body.userId as string) || 'usr_default';
+    const activePositions = copyTradingDb.getUserCopiedPositions(effectiveUserId);
+    const subscriptions = copyTradingDb.getUserSubscriptions(effectiveUserId);
 
     let closedCount = 0;
     let totalRealizedPnl = 0;
@@ -462,11 +472,11 @@ copyTradingRouter.get('/signals/stream', (req, res) => {
  * 12. GET /api/copytrading/history
  * Closed copied trades history
  */
-copyTradingRouter.get('/history', (req, res) => {
+copyTradingRouter.get('/history', optionalAuth, (req, res) => {
   try {
-    const userId = (req.query.userId as string) || 'usr_default';
+    const effectiveUserId = (req as any).user?.userId || (req.query.userId as string) || 'usr_default';
     const limit = Number(req.query.limit) || 50;
-    const history = copyTradingDb.getClosedHistory(userId, limit);
+    const history = copyTradingDb.getClosedHistory(effectiveUserId, limit);
     res.json({
       success: true,
       total: history.length,
