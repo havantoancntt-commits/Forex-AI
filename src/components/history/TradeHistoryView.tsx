@@ -736,10 +736,11 @@ export const TradeHistoryView: React.FC<TradeHistoryViewProps> = ({
                                   )}
                                 </div>
                                 <p className="text-slate-300 text-[11px] leading-relaxed">
-                                  {trade.aiPostMortem ||
-                                    (trade.pnl && trade.pnl > 0
-                                      ? 'Lệnh giao dịch tuân thủ chặt chẽ kế hoạch quản lý rủi ro và đạt mục tiêu tỷ lệ R:R dự kiến.'
-                                      : 'Lệnh đã được kích hoạt dừng lỗ an toàn bởi Risk Engine để bảo vệ số dư tài khoản.')}
+                                  {trade.aiPostMortem && trade.aiPostMortem !== 'AI_ANALYSIS_UNAVAILABLE'
+                                    ? trade.aiPostMortem
+                                    : (trade.pnl && trade.pnl > 0
+                                        ? (language === 'vi' ? 'Lệnh giao dịch tuân thủ chặt chẽ kế hoạch quản lý rủi ro và đạt mục tiêu tỷ lệ R:R dự kiến.' : 'Trade executed according to risk parameters and reached target R:R.')
+                                        : (language === 'vi' ? 'Lệnh đã được kích hoạt dừng lỗ an toàn bởi Risk Engine để bảo vệ số dư tài khoản.' : 'Stop-loss executed safely by Risk Engine to preserve capital.'))}
                                 </p>
 
                                 {/* Tags */}
