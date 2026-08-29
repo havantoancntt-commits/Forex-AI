@@ -88,6 +88,7 @@ export interface RiskSettings {
   hardStopLossRequired: boolean;
   blockHighImpactNewsMinutes: number;
   enforceRiskRewardMinimum: number;
+  weekendTradingAllowed?: boolean;
 }
 
 export interface UserProfile {

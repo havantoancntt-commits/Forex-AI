@@ -5,12 +5,62 @@ import { tradingDb, StoredPosition, JournalEntry, AccountState, RiskSettings, Us
 const isProduction = () => process.env.NODE_ENV === 'production';
 
 export class InstitutionalUserRepository {
+  public async createUser(user: { id: string; email: string; fullName: string; passwordHash: string; passwordSalt?: string; role?: string; vipTier?: string }): Promise<UserProfile> {
+    const formattedEmail = user.email.toLowerCase().trim();
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        await postgresBridge.query(
+          `INSERT INTO users (id, email, full_name, password_hash, is_active, created_at)
+           VALUES ($1, $2, $3, $4, true, NOW())`,
+          [user.id, formattedEmail, user.fullName, user.passwordHash]
+        );
+        // Create initial trading account
+        await postgresBridge.query(
+          `INSERT INTO trading_accounts (id, user_id, account_number, account_name, balance, equity, currency, leverage)
+           VALUES ($1, $2, $3, $4, 100000.00, 100000.00, 'USD', 100)
+           ON CONFLICT DO NOTHING`,
+          [`ACC-${user.id}`, user.id, `ACC-${user.id}`, `${user.fullName} Trading Account`]
+        );
+        // Create initial risk limits
+        await postgresBridge.query(
+          `INSERT INTO risk_limits (id, user_id, max_risk_per_trade_percent, max_daily_loss_percent, max_total_drawdown_percent, max_open_positions, max_leverage, hard_stop_loss_required)
+           VALUES (gen_random_uuid(), $1, 1.0, 3.0, 6.0, 5, 100, true)
+           ON CONFLICT DO NOTHING`,
+          [user.id]
+        );
+      } catch (err: any) {
+        if (isProduction()) {
+          throw new Error(`DATABASE_UNAVAILABLE: PostgreSQL user creation failed in production: ${err.message}`);
+        }
+        console.warn('[PostgreSQL UserRepository] createUser failed in dev mode:', err);
+      }
+    } else if (isProduction()) {
+      throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected in production environment.');
+    }
+
+    const newUser: UserProfile = {
+      id: user.id,
+      email: formattedEmail,
+      fullName: user.fullName,
+      passwordHash: user.passwordHash,
+      passwordSalt: user.passwordSalt,
+      role: (user.role as any) || 'trader',
+      vipTier: (user.vipTier as any) || 'FREE',
+      createdAt: Date.now(),
+    };
+    const users = tradingDb.getUsers();
+    users.push(newUser);
+    tradingDb.persistSync();
+    return newUser;
+  }
+
   public async findByEmail(email: string): Promise<UserProfile | null> {
+    const formattedEmail = email.toLowerCase().trim();
     if (postgresBridge.isPostgresActive()) {
       try {
         const res: QueryResult = await postgresBridge.query(
           'SELECT id, email, full_name as "fullName", password_hash as "passwordHash" FROM users WHERE email = $1 AND is_active = true',
-          [email.toLowerCase().trim()]
+          [formattedEmail]
         );
         if (res.rows.length > 0) {
           const row = res.rows[0];
@@ -66,7 +116,7 @@ export class InstitutionalUserRepository {
     } else if (isProduction()) {
       throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected in production environment.');
     }
-    return tradingDb.getUserById(userId);
+    return tradingDb.getUserById(userId) || null;
   }
 }
 

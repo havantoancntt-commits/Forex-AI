@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { tradingDb } from '../infrastructure/database/tradingDb';
+import { userRepository } from '../infrastructure/database/repositories';
 import { authenticateUser, AuthenticatedRequest } from '../middleware/auth';
 import { generateAuthToken, generateDemoToken, hashPassword, verifyPassword } from '../security/crypto';
 import { LoginSchema, RegisterSchema, validateBody } from '../security/validation';
@@ -14,41 +15,42 @@ authRouter.post(
   '/register',
   authRateLimiter.middleware(10, 60000),
   validateBody(RegisterSchema),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const { email, password, fullName } = req.body;
-    const existing = tradingDb.getUserByEmail(email);
-    if (existing) {
-      return res.status(409).json({ error: 'Email already registered', code: 'EMAIL_EXISTS' });
+    try {
+      const existing = await userRepository.findByEmail(email);
+      if (existing) {
+        return res.status(409).json({ error: 'Email already registered', code: 'EMAIL_EXISTS' });
+      }
+
+      const { hash, salt } = hashPassword(password);
+      const newUserId = `USR-${Date.now().toString().slice(-6)}`;
+      const newUser = await userRepository.createUser({
+        id: newUserId,
+        email,
+        fullName,
+        passwordHash: hash,
+        passwordSalt: salt,
+        role: 'trader',
+        vipTier: 'FREE',
+      });
+
+      const token = generateAuthToken({
+        userId: newUser.id,
+        email: newUser.email,
+        role: newUser.role,
+        vipTier: newUser.vipTier,
+      });
+
+      res.json({
+        success: true,
+        token,
+        user: { id: newUser.id, email: newUser.email, fullName: newUser.fullName, role: newUser.role, vipTier: newUser.vipTier },
+      });
+    } catch (err: any) {
+      console.error('[AuthRouter] Registration error:', err);
+      res.status(500).json({ error: err.message || 'Registration failed', code: 'REGISTRATION_ERROR' });
     }
-
-    const { hash, salt } = hashPassword(password);
-    const newUser = {
-      id: `USR-${Date.now().toString().slice(-6)}`,
-      email,
-      fullName,
-      passwordHash: hash,
-      passwordSalt: salt,
-      role: 'trader' as const,
-      vipTier: 'FREE' as const,
-      createdAt: Date.now(),
-    };
-
-    const users = tradingDb.getUsers();
-    users.push(newUser);
-    tradingDb.persistSync();
-
-    const token = generateAuthToken({
-      userId: newUser.id,
-      email: newUser.email,
-      role: newUser.role,
-      vipTier: newUser.vipTier,
-    });
-
-    res.json({
-      success: true,
-      token,
-      user: { id: newUser.id, email: newUser.email, fullName: newUser.fullName, role: newUser.role, vipTier: newUser.vipTier },
-    });
   }
 );
 
@@ -59,43 +61,51 @@ authRouter.post(
   '/login',
   authRateLimiter.middleware(15, 60000),
   validateBody(LoginSchema),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const { email, password } = req.body;
-    const user = tradingDb.getUserByEmail(email);
+    try {
+      const user = await userRepository.findByEmail(email);
 
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
-    }
+      if (!user) {
+        return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
+      }
 
-    if (!user.passwordHash || !user.passwordSalt) {
-      return res.status(401).json({ error: 'Account has no password configured. Please register or reset password.', code: 'INVALID_CREDENTIALS' });
-    }
+      if (!user.passwordHash) {
+        return res.status(401).json({ error: 'Account has no password configured. Please register or reset password.', code: 'INVALID_CREDENTIALS' });
+      }
 
-    const isValid = verifyPassword(password, user.passwordHash, user.passwordSalt);
-    if (!isValid) {
-      return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
-    }
+      // Check password: if salt exists, verify with salt; otherwise standard check
+      const isValid = user.passwordSalt
+        ? verifyPassword(password, user.passwordHash, user.passwordSalt)
+        : verifyPassword(password, user.passwordHash, '');
+      if (!isValid) {
+        return res.status(401).json({ error: 'Invalid email or password credentials', code: 'INVALID_CREDENTIALS' });
+      }
 
-    const targetUser = user;
+      const targetUser = user;
 
-    const token = generateAuthToken({
-      userId: targetUser.id,
-      email: targetUser.email,
-      role: targetUser.role,
-      vipTier: targetUser.vipTier,
-    });
-
-    res.json({
-      success: true,
-      token,
-      user: {
-        id: targetUser.id,
+      const token = generateAuthToken({
+        userId: targetUser.id,
         email: targetUser.email,
-        fullName: targetUser.fullName,
         role: targetUser.role,
         vipTier: targetUser.vipTier,
-      },
-    });
+      });
+
+      res.json({
+        success: true,
+        token,
+        user: {
+          id: targetUser.id,
+          email: targetUser.email,
+          fullName: targetUser.fullName,
+          role: targetUser.role,
+          vipTier: targetUser.vipTier,
+        },
+      });
+    } catch (err: any) {
+      console.error('[AuthRouter] Login error:', err);
+      res.status(500).json({ error: err.message || 'Authentication service error', code: 'AUTH_ERROR' });
+    }
   }
 );
 
@@ -125,9 +135,9 @@ authRouter.post('/demo-session', (req: Request, res: Response) => {
 /**
  * GET /api/v1/auth/me
  */
-authRouter.get('/me', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+authRouter.get('/me', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
   if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
-  const dbUser = tradingDb.getUserById(req.user.userId);
+  const dbUser = await userRepository.findById(req.user.userId);
 
   res.json({
     user: dbUser || {
