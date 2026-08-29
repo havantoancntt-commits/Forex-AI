@@ -264,42 +264,67 @@ export class InstitutionalOrderService extends EventEmitter {
     };
 
     // 5. Update Database State (PostgreSQL authoritative execution if active)
+    if (isProduction() && !postgresBridge.isPostgresActive()) {
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        state: 'FAILED',
+        error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
+        rejectionCode: 'DATABASE_UNAVAILABLE',
+      };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
+    }
+
     if (postgresBridge.isPostgresActive() && req.userId) {
-      postgresBridge.withUserTransaction(req.userId, async (client) => {
-        // Lock account row
-        await client.query(
-          'SELECT id, balance FROM trading_accounts WHERE user_id = $1 FOR UPDATE',
-          [req.userId]
-        );
-        // Insert order record
-        await client.query(
-          `INSERT INTO orders (id, user_id, symbol, side, order_type, lots, price, status, created_at)
-           VALUES ($1, $2, $3, $4, 'MARKET', $5, $6, 'FILLED', NOW())`,
-          [orderId, req.userId, symbol, req.type, req.lots, executionPrice]
-        );
-        // Insert position record
-        await client.query(
-          `INSERT INTO positions (
-            id, user_id, symbol, side, lots, entry_price, current_price,
-            stop_loss, take_profit, commission, swap, unrealized_pnl, status, open_time
-          ) VALUES (
-            $1, $2, $3, $4, $5, $6, $6,
-            $7, $8, $9, 0, $9, 'OPEN', NOW()
-          )`,
-          [
-            positionId, req.userId, symbol, req.type, req.lots, executionPrice,
-            req.stopLoss || null, req.takeProfit || null, initialCommission
-          ]
-        );
-        // Insert audit log
-        await client.query(
-          `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
-           VALUES (gen_random_uuid(), $1, 'ORDER_EXECUTED', 'ORDER', $2, 'INFO', $3, NOW())`,
-          [req.userId, orderId, JSON.stringify({ symbol, lots: req.lots, price: executionPrice, mode: accountMode })]
-        );
-      }).catch(err => {
-        console.warn('[PostgreSQL OrderService] Transaction warning:', err);
-      });
+      try {
+        postgresBridge.withUserTransaction(req.userId, async (client) => {
+          // Lock account row
+          await client.query(
+            'SELECT id, balance FROM trading_accounts WHERE user_id = $1 FOR UPDATE',
+            [req.userId]
+          );
+          // Insert order record
+          await client.query(
+            `INSERT INTO orders (id, user_id, symbol, side, order_type, lots, price, status, created_at)
+             VALUES ($1, $2, $3, $4, 'MARKET', $5, $6, 'FILLED', NOW())`,
+            [orderId, req.userId, symbol, req.type, req.lots, executionPrice]
+          );
+          // Insert position record
+          await client.query(
+            `INSERT INTO positions (
+              id, user_id, symbol, side, lots, entry_price, current_price,
+              stop_loss, take_profit, commission, swap, unrealized_pnl, status, open_time
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $6,
+              $7, $8, $9, 0, $9, 'OPEN', NOW()
+            )`,
+            [
+              positionId, req.userId, symbol, req.type, req.lots, executionPrice,
+              req.stopLoss || null, req.takeProfit || null, initialCommission
+            ]
+          );
+          // Insert audit log
+          await client.query(
+            `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
+             VALUES (gen_random_uuid(), $1, 'ORDER_EXECUTED', 'ORDER', $2, 'INFO', $3, NOW())`,
+            [req.userId, orderId, JSON.stringify({ symbol, lots: req.lots, price: executionPrice, mode: accountMode })]
+          );
+        });
+      } catch (err: any) {
+        if (isProduction()) {
+          const res: OrderExecutionResult = {
+            success: false,
+            orderId,
+            state: 'FAILED',
+            error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
+            rejectionCode: 'DATABASE_TRANSACTION_FAILED',
+          };
+          this.cacheIdempotency(req.idempotencyKey, res);
+          return res;
+        }
+        console.warn('[PostgreSQL OrderService] Transaction error:', err);
+      }
     }
 
     const currentPositions = tradingDb.getOpenPositions();
@@ -434,40 +459,55 @@ export class InstitutionalOrderService extends EventEmitter {
     };
 
     // Update PostgreSQL if active
+    if (isProduction() && !postgresBridge.isPostgresActive()) {
+      return {
+        success: false,
+        error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
+      };
+    }
+
     if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
       const activeUserId = requestingUserId || pos.userId;
-      postgresBridge.withUserTransaction(activeUserId, async (client) => {
-        await client.query('SELECT id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
-        await client.query(
-          `INSERT INTO trades (
-            id, user_id, symbol, side, lots, entry_price, exit_price,
-            realized_pnl, commission, swap, open_time, close_time
-          ) VALUES (
-            gen_random_uuid(), $1, $2, $3, $4, $5, $6,
-            $7, $8, $9, to_timestamp($10 / 1000.0), NOW()
-          )`,
-          [
-            activeUserId, pos.symbol, pos.type, closingLots, pos.openPrice, currentPrice,
-            netPnl, closingCommission, pos.swap, pos.openTime
-          ]
-        );
-        if (isPartial) {
-          await client.query('UPDATE positions SET lots = lots - $1 WHERE id = $2', [closingLots, positionId]);
-        } else {
-          await client.query("UPDATE positions SET status = 'CLOSED' WHERE id = $1", [positionId]);
+      try {
+        postgresBridge.withUserTransaction(activeUserId, async (client) => {
+          await client.query('SELECT id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+          await client.query(
+            `INSERT INTO trades (
+              id, user_id, symbol, side, lots, entry_price, exit_price,
+              realized_pnl, commission, swap, open_time, close_time
+            ) VALUES (
+              gen_random_uuid(), $1, $2, $3, $4, $5, $6,
+              $7, $8, $9, to_timestamp($10 / 1000.0), NOW()
+            )`,
+            [
+              activeUserId, pos.symbol, pos.type, closingLots, pos.openPrice, currentPrice,
+              netPnl, closingCommission, pos.swap, pos.openTime
+            ]
+          );
+          if (isPartial) {
+            await client.query('UPDATE positions SET lots = lots - $1 WHERE id = $2', [closingLots, positionId]);
+          } else {
+            await client.query("UPDATE positions SET status = 'CLOSED' WHERE id = $1", [positionId]);
+          }
+          await client.query(
+            'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1 WHERE user_id = $2',
+            [netPnl, activeUserId]
+          );
+          await client.query(
+            `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
+             VALUES (gen_random_uuid(), $1, 'POSITION_CLOSED', 'POSITION', $2, 'INFO', $3, NOW())`,
+            [activeUserId, positionId, JSON.stringify({ symbol: pos.symbol, realizedPnl: netPnl, reason })]
+          );
+        });
+      } catch (err: any) {
+        if (isProduction()) {
+          return {
+            success: false,
+            error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
+          };
         }
-        await client.query(
-          'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1 WHERE user_id = $2',
-          [netPnl, activeUserId]
-        );
-        await client.query(
-          `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
-           VALUES (gen_random_uuid(), $1, 'POSITION_CLOSED', 'POSITION', $2, 'INFO', $3, NOW())`,
-          [activeUserId, positionId, JSON.stringify({ symbol: pos.symbol, realizedPnl: netPnl, reason })]
-        );
-      }).catch(err => {
-        console.warn('[PostgreSQL OrderService] Transaction warning:', err);
-      });
+        console.warn('[PostgreSQL OrderService] Transaction error:', err);
+      }
     }
 
     // Update account balance
