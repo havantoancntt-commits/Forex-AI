@@ -112,10 +112,13 @@ tradingRouter.post(
   validateBody(ClosePositionSchema),
   (req: AuthenticatedRequest, res: Response) => {
     const { positionId, partialLots, reason } = req.body;
-    const result = orderService.closePosition(positionId, partialLots, reason);
+    const requestingUserId = req.user?.userId;
+    const isAdmin = req.user?.role === 'admin';
+    const result = orderService.closePosition(positionId, partialLots, reason, requestingUserId, isAdmin);
 
     if (!result.success) {
-      return res.status(400).json({ success: false, error: result.error });
+      const statusCode = result.error?.startsWith('FORBIDDEN') ? 403 : 400;
+      return res.status(statusCode).json({ success: false, error: result.error });
     }
 
     res.json({
@@ -133,12 +136,45 @@ tradingRouter.post(
  */
 tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, (req: AuthenticatedRequest, res: Response) => {
   const reason = req.body?.reason || 'User Manual Liquidation';
-  const result = orderService.liquidateAllPositions(reason);
+  const requestingUserId = req.user?.userId;
+  const isAdmin = req.user?.role === 'admin';
+
+  const result = orderService.liquidateAllPositions(reason, {
+    userId: requestingUserId,
+    isAdmin,
+  });
+
   res.json({
     success: true,
     closedCount: result.closedCount,
     realizedPnl: result.realizedPnl,
     account: tradingDb.getAccount(),
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * POST /api/v1/trading/accounts/:accountId/liquidate-all
+ */
+tradingRouter.post('/accounts/:accountId/liquidate-all', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+  const { accountId } = req.params;
+  const requestingUserId = req.user?.userId;
+  const isAdmin = req.user?.role === 'admin';
+  const reason = req.body?.reason || `Emergency Liquidation for Account ${accountId}`;
+
+  const result = orderService.liquidateAllPositions(reason, {
+    userId: requestingUserId,
+    accountId,
+    isAdmin,
+  });
+
+  tradingDb.addAuditLog(`Thanh lý toàn bộ vị thế cho tài khoản ${accountId} thành công. Số lệnh đóng: ${result.closedCount}`, 'warning');
+
+  res.json({
+    success: true,
+    accountId,
+    closedCount: result.closedCount,
+    realizedPnl: result.realizedPnl,
     timestamp: Date.now(),
   });
 });
@@ -197,7 +233,11 @@ tradingRouter.get('/journal', authenticateUser, async (req: AuthenticatedRequest
  * POST /api/v1/trading/journal/delete
  */
 tradingRouter.post('/journal/delete', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
-  const result = tradingDb.deleteJournalLogs(req.body);
+  const result = tradingDb.deleteJournalLogs({
+    ...req.body,
+    userId: req.user?.userId,
+    isAdmin: req.user?.role === 'admin',
+  });
   res.json(result);
 });
 
@@ -205,7 +245,11 @@ tradingRouter.post('/journal/delete', authenticateUser, (req: AuthenticatedReque
  * POST /api/v1/trading/journal/restore
  */
 tradingRouter.post('/journal/restore', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
-  const result = tradingDb.restoreJournalLogs(req.body?.tradesToRestore);
+  const result = tradingDb.restoreJournalLogs(
+    req.body?.tradesToRestore,
+    req.user?.userId,
+    req.user?.role === 'admin'
+  );
   res.json(result);
 });
 

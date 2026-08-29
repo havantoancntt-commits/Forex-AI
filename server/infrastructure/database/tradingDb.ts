@@ -3,6 +3,8 @@ import path from 'path';
 
 export interface StoredPosition {
   id: string;
+  userId?: string;
+  accountId?: string;
   symbol: string;
   type: 'BUY' | 'SELL';
   lots: number;
@@ -28,6 +30,8 @@ export interface StoredPosition {
 
 export interface JournalEntry {
   id: string;
+  userId?: string;
+  accountId?: string;
   positionId: string;
   symbol: string;
   type: 'BUY' | 'SELL';
@@ -486,6 +490,8 @@ class TradingDatabase {
     filterType?: string;
     filterParam?: any;
     resetBalance?: boolean;
+    userId?: string;
+    isAdmin?: boolean;
   }): {
     success: boolean;
     deletedCount: number;
@@ -495,17 +501,25 @@ class TradingDatabase {
     newBalance: number;
   } {
     let deletedItems: JournalEntry[] = [];
+    const userId = options.userId;
+    const isAdmin = options.isAdmin || false;
+
+    const belongsToUser = (t: JournalEntry) => {
+      if (isAdmin || !userId) return true;
+      return t.userId === userId;
+    };
 
     if (options.mode === 'all') {
-      deletedItems = [...this.state.journalLogs];
-      this.state.journalLogs = [];
+      deletedItems = this.state.journalLogs.filter(belongsToUser);
+      this.state.journalLogs = this.state.journalLogs.filter(t => !belongsToUser(t));
     } else if (options.mode === 'selected' && Array.isArray(options.tradeIds) && options.tradeIds.length > 0) {
       const idSet = new Set(options.tradeIds);
-      deletedItems = this.state.journalLogs.filter(t => idSet.has(t.id));
-      this.state.journalLogs = this.state.journalLogs.filter(t => !idSet.has(t.id));
+      deletedItems = this.state.journalLogs.filter(t => idSet.has(t.id) && belongsToUser(t));
+      this.state.journalLogs = this.state.journalLogs.filter(t => !(idSet.has(t.id) && belongsToUser(t)));
     } else if (options.mode === 'filter' && options.filterType) {
       const now = Date.now();
       const shouldDelete = (t: JournalEntry) => {
+        if (!belongsToUser(t)) return false;
         switch (options.filterType) {
           case 'losses':
             return (t.pnl || 0) < 0;
@@ -560,21 +574,25 @@ class TradingDatabase {
     };
   }
 
-  public restoreJournalLogs(tradesToRestore?: JournalEntry[]): {
+  public restoreJournalLogs(tradesToRestore?: JournalEntry[], userId?: string, isAdmin: boolean = false): {
     success: boolean;
     restoredCount: number;
     totalCount: number;
     journalLogs: JournalEntry[];
   } {
-    const list = Array.isArray(tradesToRestore) && tradesToRestore.length > 0
+    let list = Array.isArray(tradesToRestore) && tradesToRestore.length > 0
       ? tradesToRestore
       : this.state.deletedJournalBuffer;
+
+    if (userId && !isAdmin) {
+      list = list.filter(t => t.userId === userId);
+    }
 
     if (list.length > 0) {
       const existingIds = new Set(this.state.journalLogs.map(t => t.id));
       const nonDuplicate = list.filter(t => !existingIds.has(t.id));
       this.state.journalLogs = [...nonDuplicate, ...this.state.journalLogs];
-      this.state.deletedJournalBuffer = [];
+      this.state.deletedJournalBuffer = this.state.deletedJournalBuffer.filter(t => !nonDuplicate.some(nd => nd.id === t.id));
       this.persistSync();
     }
 

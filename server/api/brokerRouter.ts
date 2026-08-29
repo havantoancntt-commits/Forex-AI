@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { brokerManager } from '../domain/broker/brokerAdapter';
-import { authenticateUser, requireNonDemo, AuthenticatedRequest } from '../middleware/auth';
+import { brokerReconciliationEngine } from '../domain/broker/reconciliationEngine';
+import { authenticateUser, requireNonDemo, requireRole, AuthenticatedRequest } from '../middleware/auth';
 
 export const brokerRouter = Router();
 
@@ -79,3 +80,57 @@ brokerRouter.post('/test-connection', authenticateUser, async (req: Authenticate
     error: connectResult.error,
   });
 });
+
+/**
+ * POST /api/v1/broker/reconcile
+ */
+brokerRouter.post('/reconcile', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const { accountId, brokerId = 'BRK-DEFAULT' } = req.body || {};
+
+  if (accountId) {
+    const report = await brokerReconciliationEngine.reconcileAccount(accountId, brokerId);
+    return res.json({ success: true, report, timestamp: Date.now() });
+  }
+
+  const reports = await brokerReconciliationEngine.reconcileAllAccounts();
+  res.json({
+    success: true,
+    reports,
+    totalAccounts: reports.length,
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * GET /api/v1/broker/reconcile/reports
+ */
+brokerRouter.get('/reconcile/reports', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+  const reports = brokerReconciliationEngine.getAllReports();
+  res.json({
+    reports,
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * POST /api/v1/broker/reconcile/unlock
+ */
+brokerRouter.post(
+  '/reconcile/unlock',
+  authenticateUser,
+  requireRole(['admin', 'risk_manager']),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { accountId, reason = 'Admin authorized override' } = req.body;
+    if (!accountId) {
+      return res.status(400).json({ success: false, error: 'accountId is required' });
+    }
+
+    const unlocked = brokerReconciliationEngine.unlockAccount(accountId, reason);
+    res.json({
+      success: true,
+      unlocked,
+      accountId,
+      timestamp: Date.now(),
+    });
+  }
+);

@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { tradingDb } from '../infrastructure/database/tradingDb';
-import { pgStorage } from '../infrastructure/database/pgAdapter';
+import { pgStorage, postgresBridge } from '../infrastructure/database/pgAdapter';
+import { auditLogRepository } from '../infrastructure/database/repositories';
 import { marketDataProvider } from '../domain/market/marketDataProvider';
 import { brokerManager } from '../domain/broker/brokerAdapter';
+import { brokerReconciliationEngine } from '../domain/broker/reconciliationEngine';
 import { riskEngine } from '../domain/risk/riskEngine';
 import { orderService } from '../domain/trading/orderService';
 import { economicCalendarService } from '../domain/market/economicCalendarService';
@@ -14,16 +16,24 @@ export const systemRouter = Router();
  * GET /api/v1/system/health - Liveness probe
  */
 systemRouter.get('/health', (req: Request, res: Response) => {
+  const dbStatus = pgStorage.getStatus();
+  const isPostgresActive = postgresBridge.isPostgresActive();
   res.json({
     status: 'HEALTHY',
     version: '3.0.0-ENTERPRISE',
     uptimeSeconds: Math.floor(process.uptime()),
     memoryUsageMB: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+    database: {
+      isPostgresActive,
+      isConfigured: dbStatus.isConfigured,
+      isConnected: dbStatus.isConnected,
+      status: dbStatus.status,
+    },
     services: {
       marketDataFeed: 'ONLINE',
       riskEngine: 'ACTIVE',
       orderEngine: 'ONLINE',
-      databaseStorage: 'SYNCED',
+      databaseStorage: isPostgresActive ? 'POSTGRES_AUTHORITATIVE' : 'SYNCED',
       reconciliationWorker: 'RUNNING',
     },
     timestamp: Date.now(),
@@ -31,14 +41,15 @@ systemRouter.get('/health', (req: Request, res: Response) => {
 });
 
 /**
- * GET /api/v1/system/ready - Readiness probe
+ * GET /api/v1/system/ready - Readiness probe with strict production checks
  */
 systemRouter.get('/ready', (req: Request, res: Response) => {
   const isPgConfigured = pgStorage.isConfigured();
+  const isPostgresActive = postgresBridge.isPostgresActive();
+  const isProduction = process.env.NODE_ENV === 'production';
   const quotesCount = Object.keys(marketDataProvider.getAllQuotes('DEMO')).length;
-  const isReady = quotesCount > 0;
 
-  if (!isReady) {
+  if (quotesCount === 0) {
     return res.status(503).json({
       status: 'NOT_READY',
       reason: 'Market data feed initialization pending',
@@ -47,9 +58,19 @@ systemRouter.get('/ready', (req: Request, res: Response) => {
     });
   }
 
+  if (isProduction && !isPostgresActive) {
+    return res.status(503).json({
+      status: 'NOT_READY',
+      reason: 'Authoritative PostgreSQL database connection is required in production environment.',
+      isPgConfigured,
+      timestamp: Date.now(),
+    });
+  }
+
   res.json({
     status: 'READY',
     isPgConfigured,
+    isPostgresActive,
     activeQuotesCount: quotesCount,
     timestamp: Date.now(),
   });
@@ -69,7 +90,9 @@ systemRouter.post(
 
     let liquidatedResult;
     if (liquidateOpenPositions) {
-      liquidatedResult = orderService.liquidateAllPositions(`Emergency Kill Switch [${scope} - ${targetId}]: ${reason}`);
+      liquidatedResult = orderService.liquidateAllPositions(`Emergency Kill Switch [${scope} - ${targetId}]: ${reason}`, {
+        isAdmin: true,
+      });
     }
 
     res.json({
@@ -126,9 +149,25 @@ systemRouter.get('/economic-calendar', (req: Request, res: Response) => {
 /**
  * GET /api/v1/system/audit-logs
  */
-systemRouter.get('/audit-logs', authenticateUser, requireRole(['admin', 'risk_manager', 'trader']), (req: AuthenticatedRequest, res: Response) => {
-  res.json({
-    auditLogs: tradingDb.getAccount() ? tradingDb.getJournalLogs() : [],
-    timestamp: Date.now(),
-  });
-});
+systemRouter.get(
+  '/audit-logs',
+  authenticateUser,
+  requireRole(['admin', 'risk_manager', 'trader']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.user?.role === 'admin' ? undefined : req.user?.userId;
+    const limit = Number(req.query.limit) || 100;
+
+    try {
+      const logs = await auditLogRepository.getLogs(userId, limit);
+      res.json({
+        auditLogs: logs,
+        timestamp: Date.now(),
+      });
+    } catch (err: any) {
+      res.json({
+        auditLogs: tradingDb.getAccount() ? tradingDb.getJournalLogs() : [],
+        timestamp: Date.now(),
+      });
+    }
+  }
+);

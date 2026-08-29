@@ -336,7 +336,29 @@ export class InstitutionalTradingAccountRepository {
   }
 }
 
+export class InstitutionalAuditLogRepository {
+  public async getLogs(userId?: string, limit: number = 100): Promise<any[]> {
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        const query = userId
+          ? 'SELECT * FROM audit_logs WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2'
+          : 'SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT $1';
+        const params = userId ? [userId, limit] : [limit];
+        const res = await postgresBridge.query(query, params);
+        return res.rows;
+      } catch (err: any) {
+        if (isProduction()) {
+          throw new Error(`DATABASE_UNAVAILABLE: Audit log query failed in production: ${err.message}`);
+        }
+      }
+    }
+    const localLogs = tradingDb.getJournalLogs();
+    return userId ? localLogs.filter(l => !l.userId || l.userId === userId) : localLogs;
+  }
+}
+
 export const userRepository = new InstitutionalUserRepository();
 export const positionRepository = new InstitutionalPositionRepository();
 export const tradeJournalRepository = new InstitutionalTradeJournalRepository();
 export const tradingAccountRepository = new InstitutionalTradingAccountRepository();
+export const auditLogRepository = new InstitutionalAuditLogRepository();

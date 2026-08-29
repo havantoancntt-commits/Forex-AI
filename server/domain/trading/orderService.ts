@@ -3,6 +3,7 @@ import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../inf
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { riskEngine, OrderRiskAssessment } from '../risk/riskEngine';
 import { brokerManager } from '../broker/brokerAdapter';
+import { brokerReconciliationEngine } from '../broker/reconciliationEngine';
 import { currencyConversionService } from '../market/currencyConversionService';
 import { DataMode } from '../market/types';
 
@@ -137,6 +138,19 @@ export class InstitutionalOrderService extends EventEmitter {
       }
     }
 
+    // 1d. Broker Reconciliation Safety Lock Check
+    if (req.accountId && brokerReconciliationEngine.isAccountLocked(req.accountId)) {
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        state: 'REJECTED',
+        error: `SAFETY_LOCK_ENGAGED: Account ${req.accountId} is locked by Broker Reconciliation Engine due to detected state desynchronization. Order execution blocked for financial safety.`,
+        rejectionCode: 'RECONCILIATION_LOCK_ENGAGED',
+      };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
+    }
+
     // 2. Pre-Trade Server-Side Risk Engine Assessment
     const riskCheck = riskEngine.evaluateOrder({
       symbol,
@@ -213,9 +227,13 @@ export class InstitutionalOrderService extends EventEmitter {
 
     const positionId = `POS-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
     const initialCommission = parseFloat((-this.commissionPerLot * req.lots).toFixed(2));
+    const effectiveUserId = req.userId || 'USR-DEFAULT-TRADER';
+    const effectiveAccountId = req.accountId || `ACC-${effectiveUserId}`;
 
     const newPosition: StoredPosition = {
       id: positionId,
+      userId: effectiveUserId,
+      accountId: effectiveAccountId,
       symbol,
       type: req.type,
       lots: req.lots,
@@ -276,12 +294,14 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   /**
-   * Close or partially close an open position
+   * Close or partially close an open position with strict ownership verification
    */
   public closePosition(
     positionId: string,
     partialLots?: number,
-    reason: string = 'Manual Liquidation'
+    reason: string = 'Manual Liquidation',
+    requestingUserId?: string,
+    isAdmin: boolean = false
   ): {
     success: boolean;
     error?: string;
@@ -296,6 +316,15 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     const pos = positions[posIndex];
+
+    // P0 Financial Security: Strict position ownership verification
+    if (requestingUserId && pos.userId && pos.userId !== requestingUserId && !isAdmin) {
+      return {
+        success: false,
+        error: 'FORBIDDEN: Position ownership verification failed. You cannot close a position belonging to another tenant or account.',
+      };
+    }
+
     const dataMode: DataMode = pos.accountMode === 'live' ? 'LIVE' : 'DEMO';
     const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
     const config = PAIR_CONFIGS[pos.symbol];
@@ -328,6 +357,8 @@ export class InstitutionalOrderService extends EventEmitter {
 
     const journalEntry: JournalEntry = {
       id: `TRD-${Date.now().toString().slice(-6)}`,
+      userId: pos.userId,
+      accountId: pos.accountId,
       positionId: pos.id,
       symbol: pos.symbol,
       type: pos.type,
@@ -395,15 +426,31 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   /**
-   * Scoped liquidation across all positions or specific target
+   * Scoped liquidation across all positions or specific target with strict authorization
    */
-  public liquidateAllPositions(reason: string = 'Emergency Liquidation'): { closedCount: number; realizedPnl: number } {
-    const positions = [...tradingDb.getOpenPositions()];
+  public liquidateAllPositions(
+    reason: string = 'Emergency Liquidation',
+    filter?: { userId?: string; accountId?: string; isAdmin?: boolean }
+  ): { closedCount: number; realizedPnl: number } {
+    const allPositions = [...tradingDb.getOpenPositions()];
+    const targetPositions = allPositions.filter(p => {
+      if (filter?.isAdmin && !filter?.userId && !filter?.accountId) {
+        return true; // Admin global liquidation
+      }
+      if (filter?.userId && p.userId && p.userId !== filter.userId) {
+        return false;
+      }
+      if (filter?.accountId && p.accountId && p.accountId !== filter.accountId) {
+        return false;
+      }
+      return true;
+    });
+
     let closedCount = 0;
     let totalPnl = 0;
 
-    for (const p of positions) {
-      const res = this.closePosition(p.id, undefined, reason);
+    for (const p of targetPositions) {
+      const res = this.closePosition(p.id, undefined, reason, filter?.userId, filter?.isAdmin);
       if (res.success) {
         closedCount++;
         totalPnl += res.realizedPnl || 0;
