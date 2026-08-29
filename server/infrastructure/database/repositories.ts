@@ -169,8 +169,12 @@ export class InstitutionalPositionRepository {
     return tradingDb.getOpenPositions();
   }
 
-  public async savePosition(pos: StoredPosition, userId = 'USR-DEFAULT-TRADER'): Promise<void> {
-    if (postgresBridge.isPostgresActive()) {
+  public async savePosition(pos: StoredPosition, userId?: string): Promise<void> {
+    const effectiveUserId = userId || pos.userId;
+    if (isProduction() && !effectiveUserId) {
+      throw new Error('DATABASE_UNAVAILABLE: savePosition requires an authenticated userId in production.');
+    }
+    if (postgresBridge.isPostgresActive() && effectiveUserId) {
       try {
         await postgresBridge.query(
           `INSERT INTO positions (
@@ -188,7 +192,7 @@ export class InstitutionalPositionRepository {
             is_break_even = EXCLUDED.is_break_even,
             updated_at = NOW()`,
           [
-            userId,
+            effectiveUserId,
             pos.symbol,
             pos.type,
             pos.lots,
@@ -287,8 +291,12 @@ export class InstitutionalTradeJournalRepository {
     return tradingDb.getJournalLogs();
   }
 
-  public async saveTrade(entry: JournalEntry, userId = 'USR-DEFAULT-TRADER'): Promise<void> {
-    if (postgresBridge.isPostgresActive()) {
+  public async saveTrade(entry: JournalEntry, userId?: string): Promise<void> {
+    const effectiveUserId = userId || entry.userId;
+    if (isProduction() && !effectiveUserId) {
+      throw new Error('DATABASE_UNAVAILABLE: saveTrade requires an authenticated userId in production.');
+    }
+    if (postgresBridge.isPostgresActive() && effectiveUserId) {
       try {
         await postgresBridge.query(
           `INSERT INTO trades (
@@ -301,7 +309,7 @@ export class InstitutionalTradeJournalRepository {
             $16, $17, $18, $19, $20, $21, $22
           )`,
           [
-            userId,
+            effectiveUserId,
             entry.symbol,
             entry.type,
             entry.entryPrice,

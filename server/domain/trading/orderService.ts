@@ -8,6 +8,7 @@ import { brokerManager } from '../broker/brokerAdapter';
 import { brokerReconciliationEngine } from '../broker/reconciliationEngine';
 import { currencyConversionService } from '../market/currencyConversionService';
 import { DataMode } from '../market/types';
+import { ProductionTruthPolicy } from '../ProductionTruthPolicy';
 
 function isProduction(): boolean {
   return process.env.NODE_ENV === 'production';
@@ -103,14 +104,28 @@ export class InstitutionalOrderService extends EventEmitter {
 
     // 1. LIVE EXECUTION GUARD CHECK
     if (isLive) {
-      // 1a. User identity verification & no default users in live
-      if (!req.userId || req.isDemoUser || req.userId === 'USR-DEFAULT-TRADER' || req.accountId === 'ACC-DEFAULT') {
+      // 1a. User identity verification & no demo/unauthenticated users in live
+      if (req.isDemoUser || !req.userId || req.userId === 'USR-DEFAULT-TRADER' || req.accountId === 'ACC-DEFAULT') {
         const res: OrderExecutionResult = {
           success: false,
           orderId,
           state: 'REJECTED',
           error: 'Live Execution Prohibited: Demo or unauthenticated sessions cannot execute live institutional orders.',
           rejectionCode: 'DEMO_USER_PROHIBITED',
+        };
+        this.cacheIdempotency(req.idempotencyKey, res);
+        return res;
+      }
+
+      try {
+        ProductionTruthPolicy.assertAuthoritativeIdentity(req.userId, req.accountId);
+      } catch (err: any) {
+        const res: OrderExecutionResult = {
+          success: false,
+          orderId,
+          state: 'REJECTED',
+          error: `Live Execution Prohibited: ${err.message}`,
+          rejectionCode: 'INVALID_IDENTITY',
         };
         this.cacheIdempotency(req.idempotencyKey, res);
         return res;
@@ -233,8 +248,21 @@ export class InstitutionalOrderService extends EventEmitter {
 
     const positionId = `POS-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
     const initialCommission = parseFloat((-this.commissionPerLot * req.lots).toFixed(2));
-    const effectiveUserId = req.userId || 'USR-DEFAULT-TRADER';
-    const effectiveAccountId = req.accountId || `ACC-${effectiveUserId}`;
+    
+    if (isProduction() && (!req.userId || req.userId.trim() === '')) {
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        state: 'REJECTED',
+        error: 'AUTHENTICATION_REQUIRED: Order execution requires an authenticated user identity in production.',
+        rejectionCode: 'AUTHENTICATION_REQUIRED',
+      };
+      this.cacheIdempotency(req.idempotencyKey, res);
+      return res;
+    }
+
+    const effectiveUserId = req.userId || 'USR-LOCAL-TEST';
+    const effectiveAccountId = req.accountId || (req.userId ? `ACC-${req.userId}` : 'ACC-LOCAL-TEST');
 
     const newPosition: StoredPosition = {
       id: positionId,

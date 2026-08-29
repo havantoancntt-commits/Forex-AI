@@ -74,9 +74,21 @@ export class BrokerReconciliationEngine extends EventEmitter {
   }
 
   /**
+   * Explicitly lock account due to safety desynchronization or emergency drill
+   */
+  public lockAccount(accountId: string, reason: string = 'Safety Lock Engaged'): void {
+    this.lockedAccounts.add(accountId);
+    tradingDb.addAuditLog(
+      `[Reconciliation] Tài khoản ${accountId} đã bị khóa an toàn: ${reason}`,
+      'critical'
+    );
+    this.emit('account_locked', { accountId, reason, timestamp: Date.now() });
+  }
+
+  /**
    * Unlock account after manual resolution
    */
-  public unlockAccount(accountId: string, adminReason: string): boolean {
+  public unlockAccount(accountId: string, adminReason: string = 'Manual Unlock by Admin'): boolean {
     if (this.lockedAccounts.has(accountId)) {
       this.lockedAccounts.delete(accountId);
       tradingDb.addAuditLog(

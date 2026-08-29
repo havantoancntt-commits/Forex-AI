@@ -335,14 +335,15 @@ class TradingDatabase {
   private writeTimer: NodeJS.Timeout | null = null;
 
   constructor() {
+    const isProd = process.env.NODE_ENV === 'production';
     this.state = {
       version: '2.0.0',
       lastUpdated: new Date().toISOString(),
-      users: [...DEFAULT_USERS],
-      account: { ...DEFAULT_ACCOUNT },
+      users: isProd ? [] : [...DEFAULT_USERS],
+      account: isProd ? { ...DEFAULT_ACCOUNT, balance: 0, equity: 0, freeMargin: 0, margin: 0 } : { ...DEFAULT_ACCOUNT },
       riskSettings: { ...DEFAULT_RISK_SETTINGS },
       openPositions: [],
-      journalLogs: [...INITIAL_JOURNAL_SEED],
+      journalLogs: isProd ? [] : [...INITIAL_JOURNAL_SEED],
       deletedJournalBuffer: [],
       auditLogs: [],
     };
@@ -406,14 +407,15 @@ class TradingDatabase {
   }
 
   public resetToDefaults(): void {
+    const isProd = process.env.NODE_ENV === 'production';
     this.state = {
       version: '2.0.0',
       lastUpdated: new Date().toISOString(),
-      users: [...DEFAULT_USERS],
-      account: { ...DEFAULT_ACCOUNT },
+      users: isProd ? [] : [...DEFAULT_USERS],
+      account: isProd ? { ...DEFAULT_ACCOUNT, balance: 0, equity: 0, freeMargin: 0, margin: 0 } : { ...DEFAULT_ACCOUNT },
       riskSettings: { ...DEFAULT_RISK_SETTINGS },
       openPositions: [],
-      journalLogs: [...INITIAL_JOURNAL_SEED],
+      journalLogs: isProd ? [] : [...INITIAL_JOURNAL_SEED],
       deletedJournalBuffer: [],
       auditLogs: [],
     };
