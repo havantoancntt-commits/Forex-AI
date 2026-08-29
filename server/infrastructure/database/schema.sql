@@ -253,21 +253,42 @@ CREATE TABLE IF NOT EXISTS trades (
     close_time TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 7. RISK LIMITS & EMERGENCY KILL SWITCH
+-- 7. RISK LIMITS & PER-ACCOUNT RISK POLICIES
 CREATE TABLE IF NOT EXISTS risk_limits (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    account_id UUID REFERENCES trading_accounts(id) ON DELETE CASCADE,
     max_risk_per_trade_percent NUMERIC(5, 2) NOT NULL DEFAULT 1.00,
     max_daily_loss_percent NUMERIC(5, 2) NOT NULL DEFAULT 3.00,
     max_total_drawdown_percent NUMERIC(5, 2) NOT NULL DEFAULT 6.00,
     max_open_positions INT NOT NULL DEFAULT 5,
     max_leverage INT NOT NULL DEFAULT 100,
+    max_correlated_exposure_percent NUMERIC(5, 2) DEFAULT 10.00,
+    max_spread_pips NUMERIC(6, 2) DEFAULT 4.00,
+    max_slippage_pips NUMERIC(6, 2) DEFAULT 1.00,
     hard_stop_loss_required BOOLEAN NOT NULL DEFAULT true,
     enforce_risk_reward_minimum NUMERIC(4, 2) NOT NULL DEFAULT 1.50,
     weekend_trading_allowed BOOLEAN NOT NULL DEFAULT false,
     news_blackout_minutes INT NOT NULL DEFAULT 15,
+    trading_sessions JSONB DEFAULT '{"asian": true, "london": true, "newYork": true}',
+    symbol_restrictions JSONB DEFAULT '[]',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 7b. PERSISTENT IDEMPOTENCY KEYS TABLE
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key VARCHAR(128) PRIMARY KEY,
+    user_id VARCHAR(128),
+    account_id VARCHAR(128),
+    operation VARCHAR(64) NOT NULL,
+    request_hash VARCHAR(128),
+    status VARCHAR(32) NOT NULL CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED')),
+    response JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at);
+CREATE INDEX IF NOT EXISTS idx_idempotency_keys_user ON idempotency_keys(user_id, operation);
 
 CREATE TABLE IF NOT EXISTS kill_switch_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

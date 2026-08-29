@@ -76,12 +76,29 @@ export class InstitutionalPostgresDatabase {
 
     try {
       const connStr = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+      const isProd = process.env.NODE_ENV === 'production';
+      
+      // Institutional TLS Configuration
+      let sslConfig: any = undefined;
+      const caCert = process.env.PGSSLROOTCERT || process.env.CA_CERT;
+      const allowInsecureTls = process.env.PG_ALLOW_INSECURE_TLS === 'true';
+
+      if (isProd && !connStr?.includes('localhost')) {
+        sslConfig = {
+          rejectUnauthorized: !allowInsecureTls,
+          ca: caCert ? (fs.existsSync(caCert) ? fs.readFileSync(caCert, 'utf8') : caCert) : undefined,
+        };
+      } else if (process.env.PGSSLMODE === 'require' || connStr?.includes('sslmode=require')) {
+        sslConfig = {
+          rejectUnauthorized: isProd ? !allowInsecureTls : false,
+          ca: caCert ? (fs.existsSync(caCert) ? fs.readFileSync(caCert, 'utf8') : caCert) : undefined,
+        };
+      }
+
       const config: PoolConfig = connStr
         ? {
             connectionString: connStr,
-            ssl: process.env.NODE_ENV === 'production' && !connStr.includes('localhost')
-              ? { rejectUnauthorized: false }
-              : undefined,
+            ssl: sslConfig,
             max: 20,
             idleTimeoutMillis: 30000,
             connectionTimeoutMillis: 5000,
@@ -92,7 +109,7 @@ export class InstitutionalPostgresDatabase {
             database: process.env.PGDATABASE || 'forex_ai',
             user: process.env.PGUSER || 'postgres',
             password: process.env.PGPASSWORD || '',
-            ssl: process.env.PGSSLMODE === 'require' ? { rejectUnauthorized: false } : undefined,
+            ssl: sslConfig,
             max: 20,
             idleTimeoutMillis: 30000,
             connectionTimeoutMillis: 5000,

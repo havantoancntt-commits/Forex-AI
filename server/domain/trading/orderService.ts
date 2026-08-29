@@ -1,11 +1,17 @@
 import { EventEmitter } from 'events';
 import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../infrastructure/database/tradingDb';
+import { postgresBridge } from '../../infrastructure/database/pgAdapter';
+import { idempotencyRepository } from '../../infrastructure/database/repositories';
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { riskEngine, OrderRiskAssessment } from '../risk/riskEngine';
 import { brokerManager } from '../broker/brokerAdapter';
 import { brokerReconciliationEngine } from '../broker/reconciliationEngine';
 import { currencyConversionService } from '../market/currencyConversionService';
 import { DataMode } from '../market/types';
+
+function isProduction(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
 
 export type OrderState =
   | 'CREATED'
@@ -97,8 +103,8 @@ export class InstitutionalOrderService extends EventEmitter {
 
     // 1. LIVE EXECUTION GUARD CHECK
     if (isLive) {
-      // 1a. User identity verification
-      if (!req.userId || req.isDemoUser) {
+      // 1a. User identity verification & no default users in live
+      if (!req.userId || req.isDemoUser || req.userId === 'USR-DEFAULT-TRADER' || req.accountId === 'ACC-DEFAULT') {
         const res: OrderExecutionResult = {
           success: false,
           orderId,
@@ -257,7 +263,45 @@ export class InstitutionalOrderService extends EventEmitter {
       strategyName: req.strategyName || 'Institutional Manual Execution',
     };
 
-    // 5. Update Database State
+    // 5. Update Database State (PostgreSQL authoritative execution if active)
+    if (postgresBridge.isPostgresActive() && req.userId) {
+      postgresBridge.withUserTransaction(req.userId, async (client) => {
+        // Lock account row
+        await client.query(
+          'SELECT id, balance FROM trading_accounts WHERE user_id = $1 FOR UPDATE',
+          [req.userId]
+        );
+        // Insert order record
+        await client.query(
+          `INSERT INTO orders (id, user_id, symbol, side, order_type, lots, price, status, created_at)
+           VALUES ($1, $2, $3, $4, 'MARKET', $5, $6, 'FILLED', NOW())`,
+          [orderId, req.userId, symbol, req.type, req.lots, executionPrice]
+        );
+        // Insert position record
+        await client.query(
+          `INSERT INTO positions (
+            id, user_id, symbol, side, lots, entry_price, current_price,
+            stop_loss, take_profit, commission, swap, unrealized_pnl, status, open_time
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $6,
+            $7, $8, $9, 0, $9, 'OPEN', NOW()
+          )`,
+          [
+            positionId, req.userId, symbol, req.type, req.lots, executionPrice,
+            req.stopLoss || null, req.takeProfit || null, initialCommission
+          ]
+        );
+        // Insert audit log
+        await client.query(
+          `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
+           VALUES (gen_random_uuid(), $1, 'ORDER_EXECUTED', 'ORDER', $2, 'INFO', $3, NOW())`,
+          [req.userId, orderId, JSON.stringify({ symbol, lots: req.lots, price: executionPrice, mode: accountMode })]
+        );
+      }).catch(err => {
+        console.warn('[PostgreSQL OrderService] Transaction warning:', err);
+      });
+    }
+
     const currentPositions = tradingDb.getOpenPositions();
     const updatedPositions = [newPosition, ...currentPositions];
     tradingDb.setOpenPositions(updatedPositions);
@@ -388,6 +432,43 @@ export class InstitutionalOrderService extends EventEmitter {
       aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
       mistakeTags: [],
     };
+
+    // Update PostgreSQL if active
+    if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
+      const activeUserId = requestingUserId || pos.userId;
+      postgresBridge.withUserTransaction(activeUserId, async (client) => {
+        await client.query('SELECT id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+        await client.query(
+          `INSERT INTO trades (
+            id, user_id, symbol, side, lots, entry_price, exit_price,
+            realized_pnl, commission, swap, open_time, close_time
+          ) VALUES (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, to_timestamp($10 / 1000.0), NOW()
+          )`,
+          [
+            activeUserId, pos.symbol, pos.type, closingLots, pos.openPrice, currentPrice,
+            netPnl, closingCommission, pos.swap, pos.openTime
+          ]
+        );
+        if (isPartial) {
+          await client.query('UPDATE positions SET lots = lots - $1 WHERE id = $2', [closingLots, positionId]);
+        } else {
+          await client.query("UPDATE positions SET status = 'CLOSED' WHERE id = $1", [positionId]);
+        }
+        await client.query(
+          'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1 WHERE user_id = $2',
+          [netPnl, activeUserId]
+        );
+        await client.query(
+          `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
+           VALUES (gen_random_uuid(), $1, 'POSITION_CLOSED', 'POSITION', $2, 'INFO', $3, NOW())`,
+          [activeUserId, positionId, JSON.stringify({ symbol: pos.symbol, realizedPnl: netPnl, reason })]
+        );
+      }).catch(err => {
+        console.warn('[PostgreSQL OrderService] Transaction warning:', err);
+      });
+    }
 
     // Update account balance
     const acc = tradingDb.getAccount();
@@ -551,3 +632,4 @@ export class InstitutionalOrderService extends EventEmitter {
 }
 
 export const orderService = new InstitutionalOrderService();
+

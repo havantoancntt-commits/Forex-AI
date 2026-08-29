@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { orderService } from '../domain/trading/orderService';
 import { tradingDb } from '../infrastructure/database/tradingDb';
-import { positionRepository, tradeJournalRepository, tradingAccountRepository } from '../infrastructure/database/repositories';
+import { positionRepository, tradeJournalRepository, tradingAccountRepository, riskPolicyRepository, auditLogRepository } from '../infrastructure/database/repositories';
 import { backtestEngine } from '../domain/backtest/backtestEngine';
 import { authenticateUser, requireRole, requireNonDemo, AuthenticatedRequest } from '../middleware/auth';
 import { SubmitOrderSchema, ClosePositionSchema, RiskSettingsSchema, validateBody } from '../security/validation';
@@ -254,12 +254,54 @@ tradingRouter.post('/journal/restore', authenticateUser, (req: AuthenticatedRequ
 });
 
 /**
+ * GET /api/v1/trading/accounts/:accountId/risk-policy
+ */
+tradingRouter.get('/accounts/:accountId/risk-policy', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const { accountId } = req.params;
+  const userId = req.user?.userId;
+  if (!userId) return res.status(401).json({ success: false, error: 'UNAUTHORIZED' });
+
+  try {
+    const riskSettings = await riskPolicyRepository.getRiskPolicy(userId, accountId);
+    res.json({ success: true, accountId, riskSettings });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * PUT /api/v1/trading/accounts/:accountId/risk-policy
+ */
+tradingRouter.put(
+  '/accounts/:accountId/risk-policy',
+  authenticateUser,
+  requireRole(['risk_manager', 'admin', 'trader']),
+  validateBody(RiskSettingsSchema),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const { accountId } = req.params;
+    const userId = req.user?.userId;
+    if (!userId) return res.status(401).json({ success: false, error: 'UNAUTHORIZED' });
+
+    try {
+      const updated = await riskPolicyRepository.updateRiskPolicy(userId, req.body, accountId);
+      tradingDb.addAuditLog(`Cập nhật chính sách Risk Policy cho tài khoản ${accountId} thành công.`, 'warning');
+      res.json({ success: true, accountId, riskSettings: updated });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
+/**
  * GET /api/v1/trading/risk-settings
  */
-tradingRouter.get('/risk-settings', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+tradingRouter.get('/risk-settings', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.user?.userId;
+  const riskSettings = userId ? await riskPolicyRepository.getRiskPolicy(userId) : tradingDb.getRiskSettings();
+  const account = await tradingAccountRepository.getAccount(userId);
   res.json({
-    riskSettings: tradingDb.getRiskSettings(),
-    account: tradingDb.getAccount(),
+    riskSettings,
+    account,
   });
 });
 
@@ -271,9 +313,13 @@ tradingRouter.put(
   authenticateUser,
   requireRole(['risk_manager', 'admin', 'trader']),
   validateBody(RiskSettingsSchema),
-  (req: AuthenticatedRequest, res: Response) => {
-    const updated = tradingDb.updateRiskSettings(req.body);
+  async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.user?.userId;
+    const updated = userId
+      ? await riskPolicyRepository.updateRiskPolicy(userId, req.body)
+      : tradingDb.updateRiskSettings(req.body);
     tradingDb.addAuditLog('Cập nhật chính sách Risk Engine thành công.', 'warning');
     res.json({ success: true, riskSettings: updated });
   }
 );
+

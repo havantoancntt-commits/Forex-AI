@@ -357,8 +357,182 @@ export class InstitutionalAuditLogRepository {
   }
 }
 
+export class InstitutionalRiskPolicyRepository {
+  public async getRiskPolicy(userId: string, accountId?: string): Promise<RiskSettings> {
+    if (postgresBridge.isPostgresActive() && userId) {
+      try {
+        const query = accountId
+          ? 'SELECT * FROM risk_limits WHERE user_id = $1 AND account_id = $2 LIMIT 1'
+          : 'SELECT * FROM risk_limits WHERE user_id = $1 LIMIT 1';
+        const params = accountId ? [userId, accountId] : [userId];
+        const res = await postgresBridge.query(query, params);
+        if (res.rows.length > 0) {
+          const r = res.rows[0];
+          return {
+            maxRiskPerTradePercent: Number(r.max_risk_per_trade_percent),
+            maxDailyLossPercent: Number(r.max_daily_loss_percent),
+            maxTotalDrawdownPercent: Number(r.max_total_drawdown_percent),
+            maxOpenPositions: Number(r.max_open_positions),
+            maxLeverage: Number(r.max_leverage),
+            hardStopLossRequired: Boolean(r.hard_stop_loss_required),
+            enforceRiskRewardMinimum: Number(r.enforce_risk_reward_minimum),
+            weekendTradingAllowed: Boolean(r.weekend_trading_allowed),
+            blockHighImpactNewsMinutes: Number(r.news_blackout_minutes),
+          };
+        }
+      } catch (err: any) {
+        if (isProduction()) {
+          throw new Error(`DATABASE_UNAVAILABLE: Risk policy query failed in production: ${err.message}`);
+        }
+        console.warn('[PostgreSQL RiskPolicyRepository] getRiskPolicy failed in dev mode:', err);
+      }
+    }
+    return tradingDb.getRiskSettings();
+  }
+
+  public async updateRiskPolicy(userId: string, policy: Partial<RiskSettings>, accountId?: string): Promise<RiskSettings> {
+    if (postgresBridge.isPostgresActive() && userId) {
+      try {
+        await postgresBridge.query(
+          `INSERT INTO risk_limits (
+            id, user_id, account_id, max_risk_per_trade_percent, max_daily_loss_percent,
+            max_total_drawdown_percent, max_open_positions, max_leverage, hard_stop_loss_required,
+            enforce_risk_reward_minimum, weekend_trading_allowed, news_blackout_minutes, updated_at
+          ) VALUES (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW()
+          ) ON CONFLICT (user_id) DO UPDATE SET
+            max_risk_per_trade_percent = COALESCE(EXCLUDED.max_risk_per_trade_percent, risk_limits.max_risk_per_trade_percent),
+            max_daily_loss_percent = COALESCE(EXCLUDED.max_daily_loss_percent, risk_limits.max_daily_loss_percent),
+            max_total_drawdown_percent = COALESCE(EXCLUDED.max_total_drawdown_percent, risk_limits.max_total_drawdown_percent),
+            max_open_positions = COALESCE(EXCLUDED.max_open_positions, risk_limits.max_open_positions),
+            max_leverage = COALESCE(EXCLUDED.max_leverage, risk_limits.max_leverage),
+            hard_stop_loss_required = COALESCE(EXCLUDED.hard_stop_loss_required, risk_limits.hard_stop_loss_required),
+            enforce_risk_reward_minimum = COALESCE(EXCLUDED.enforce_risk_reward_minimum, risk_limits.enforce_risk_reward_minimum),
+            weekend_trading_allowed = COALESCE(EXCLUDED.weekend_trading_allowed, risk_limits.weekend_trading_allowed),
+            news_blackout_minutes = COALESCE(EXCLUDED.news_blackout_minutes, risk_limits.news_blackout_minutes),
+            updated_at = NOW()`,
+          [
+            userId,
+            accountId || null,
+            policy.maxRiskPerTradePercent ?? 1.0,
+            policy.maxDailyLossPercent ?? 3.0,
+            policy.maxTotalDrawdownPercent ?? 6.0,
+            policy.maxOpenPositions ?? 5,
+            policy.maxLeverage ?? 100,
+            policy.hardStopLossRequired ?? true,
+            policy.enforceRiskRewardMinimum ?? 1.5,
+            policy.weekendTradingAllowed ?? false,
+            policy.blockHighImpactNewsMinutes ?? 15,
+          ]
+        );
+        if (isProduction()) {
+          return this.getRiskPolicy(userId, accountId);
+        }
+      } catch (err: any) {
+        if (isProduction()) {
+          throw new Error(`DATABASE_UNAVAILABLE: Risk policy update failed in production: ${err.message}`);
+        }
+        console.warn('[PostgreSQL RiskPolicyRepository] updateRiskPolicy failed in dev mode:', err);
+      }
+    }
+    return tradingDb.updateRiskSettings(policy);
+  }
+}
+
+export class InstitutionalIdempotencyRepository {
+  private inMemoryCache = new Map<string, { status: 'PENDING' | 'COMPLETED' | 'FAILED'; response?: any; timestamp: number }>();
+
+  public async checkAndReserve(
+    key: string,
+    operation: string,
+    userId?: string,
+    accountId?: string
+  ): Promise<{ isDuplicate: boolean; status?: string; response?: any; error?: string }> {
+    if (!key) return { isDuplicate: false };
+
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        const checkRes = await postgresBridge.query(
+          'SELECT status, response, expires_at FROM idempotency_keys WHERE key = $1',
+          [key]
+        );
+        if (checkRes.rows.length > 0) {
+          const row = checkRes.rows[0];
+          if (row.status === 'COMPLETED') {
+            return { isDuplicate: true, status: 'COMPLETED', response: row.response };
+          }
+          if (row.status === 'PENDING') {
+            return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS' };
+          }
+        }
+        // Reserve new key with 5 minute expiration
+        await postgresBridge.query(
+          `INSERT INTO idempotency_keys (key, user_id, account_id, operation, status, expires_at)
+           VALUES ($1, $2, $3, $4, 'PENDING', NOW() + INTERVAL '5 minutes')
+           ON CONFLICT (key) DO NOTHING`,
+          [key, userId || null, accountId || null, operation]
+        );
+        return { isDuplicate: false };
+      } catch (err: any) {
+        if (isProduction()) {
+          throw new Error(`DATABASE_UNAVAILABLE: Idempotency check failed in production: ${err.message}`);
+        }
+      }
+    }
+
+    // In-memory fallback for non-Postgres development / tests
+    const cached = this.inMemoryCache.get(key);
+    if (cached && Date.now() - cached.timestamp < 300000) {
+      if (cached.status === 'COMPLETED') {
+        return { isDuplicate: true, status: 'COMPLETED', response: cached.response };
+      }
+      return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS' };
+    }
+
+    this.inMemoryCache.set(key, { status: 'PENDING', timestamp: Date.now() });
+    return { isDuplicate: false };
+  }
+
+  public async complete(key: string, response: any): Promise<void> {
+    if (!key) return;
+
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        await postgresBridge.query(
+          'UPDATE idempotency_keys SET status = $1, response = $2 WHERE key = $3',
+          ['COMPLETED', JSON.stringify(response), key]
+        );
+      } catch (err: any) {
+        console.warn('[PostgreSQL IdempotencyRepository] complete update failed:', err);
+      }
+    }
+
+    this.inMemoryCache.set(key, { status: 'COMPLETED', response, timestamp: Date.now() });
+  }
+
+  public async fail(key: string, error: any): Promise<void> {
+    if (!key) return;
+
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        await postgresBridge.query(
+          'UPDATE idempotency_keys SET status = $1, response = $2 WHERE key = $3',
+          ['FAILED', JSON.stringify({ error: error?.message || error }), key]
+        );
+      } catch (err: any) {
+        console.warn('[PostgreSQL IdempotencyRepository] fail update failed:', err);
+      }
+    }
+
+    this.inMemoryCache.set(key, { status: 'FAILED', response: { error }, timestamp: Date.now() });
+  }
+}
+
 export const userRepository = new InstitutionalUserRepository();
 export const positionRepository = new InstitutionalPositionRepository();
 export const tradeJournalRepository = new InstitutionalTradeJournalRepository();
 export const tradingAccountRepository = new InstitutionalTradingAccountRepository();
 export const auditLogRepository = new InstitutionalAuditLogRepository();
+export const riskPolicyRepository = new InstitutionalRiskPolicyRepository();
+export const idempotencyRepository = new InstitutionalIdempotencyRepository();
+
