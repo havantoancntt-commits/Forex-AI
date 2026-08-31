@@ -30,7 +30,7 @@ describe('ProductionTruthPolicy & Fail-Closed Forensic Tests', () => {
           leverage: 100,
           openPositionsCount: 0,
         },
-      });
+      }, true);
     }).toThrow();
   });
 

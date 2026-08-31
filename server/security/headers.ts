@@ -7,9 +7,6 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
   // Prevent MIME-sniffing
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
-  // Prevent Clickjacking outside authorized preview frame
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-
   // XSS Protection for legacy browsers
   res.setHeader('X-XSS-Protection', '1; mode=block');
 
@@ -19,13 +16,10 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
   // Permissions Policy
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
 
-  // Strict Transport Security (HSTS)
-  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
-
-  // Content Security Policy
+  // Content Security Policy - allow framing from AI Studio preview and standard origins
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self' 'unsafe-inline' 'unsafe-eval' https: data: blob:; img-src 'self' data: https: blob:; connect-src 'self' https: wss:; font-src 'self' https: data:;"
+    "default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: blob:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; img-src 'self' data: https: blob:; connect-src 'self' https: wss: ws:; frame-ancestors 'self' https://*.google.com https://*.run.app https://aistudio.google.com;"
   );
 
   // Disable caching for financial / sensitive API routes

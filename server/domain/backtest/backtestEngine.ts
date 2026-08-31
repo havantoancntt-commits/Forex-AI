@@ -222,23 +222,38 @@ export class InstitutionalBacktestEngine {
         let exitReason = '';
 
         if (activePosition.type === 'BUY') {
-          // Check Stop Loss
-          if (currentCandle.low <= activePosition.stopLoss) {
+          const hitSL = currentCandle.low <= activePosition.stopLoss;
+          const hitTP = currentCandle.high >= activePosition.takeProfit;
+
+          if (hitSL && hitTP) {
+            // Intrabar ambiguity: conservative execution assumes Stop Loss was hit first
+            isClosed = true;
+            exitPrice = activePosition.stopLoss - (slippagePips / pipMultiplier);
+            exitReason = 'Stop Loss (SL - Intrabar Conservative)';
+          } else if (hitSL) {
             isClosed = true;
             exitPrice = activePosition.stopLoss - (slippagePips / pipMultiplier);
             exitReason = 'Stop Loss (SL)';
-          } else if (currentCandle.high >= activePosition.takeProfit) {
+          } else if (hitTP) {
             isClosed = true;
             exitPrice = activePosition.takeProfit;
             exitReason = 'Take Profit (TP)';
           }
         } else {
           // SELL Position
-          if (currentCandle.high >= activePosition.stopLoss) {
+          const hitSL = currentCandle.high >= activePosition.stopLoss;
+          const hitTP = currentCandle.low <= activePosition.takeProfit;
+
+          if (hitSL && hitTP) {
+            // Intrabar ambiguity: conservative execution assumes Stop Loss was hit first
+            isClosed = true;
+            exitPrice = activePosition.stopLoss + (slippagePips / pipMultiplier);
+            exitReason = 'Stop Loss (SL - Intrabar Conservative)';
+          } else if (hitSL) {
             isClosed = true;
             exitPrice = activePosition.stopLoss + (slippagePips / pipMultiplier);
             exitReason = 'Stop Loss (SL)';
-          } else if (currentCandle.low <= activePosition.takeProfit) {
+          } else if (hitTP) {
             isClosed = true;
             exitPrice = activePosition.takeProfit;
             exitReason = 'Take Profit (TP)';

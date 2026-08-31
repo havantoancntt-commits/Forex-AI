@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
 import { MarketQuote } from '../market/types';
 
 let genAIClient: GoogleGenAI | null = null;
@@ -26,6 +27,19 @@ export interface AiMarketAnalysis {
   riskRewardRatio: number;
   macroFactors: string[];
 }
+
+// Strict Zod schema for untrusted AI output
+const GeminiAnalysisSchema = z.object({
+  sentiment: z.enum(['BULLISH', 'BEARISH', 'NEUTRAL']),
+  confluenceScore: z.number().min(0).max(100),
+  marketStructure: z.string().min(1).max(300),
+  tradeThesis: z.string().min(1).max(1000),
+  recommendedAction: z.enum(['STRONG_BUY', 'BUY', 'WAIT_CONFIRMATION', 'SELL', 'STRONG_SELL']),
+  suggestedStopLoss: z.number().finite().positive(),
+  suggestedTakeProfit: z.number().finite().positive(),
+  riskRewardRatio: z.number().finite().positive().max(20),
+  macroFactors: z.array(z.string().max(200)).max(10),
+});
 
 export async function analyzeMarketWithAI(quote: MarketQuote): Promise<AiMarketAnalysis> {
   const client = getGeminiClient();
@@ -93,7 +107,8 @@ Return a valid JSON object matching this exact schema:
   "macroFactors": string[]
 }`;
 
-    const response = await client.models.generateContent({
+    // Execute with 8000ms timeout
+    const generatePromise = client.models.generateContent({
       model: 'gemini-2.5-flash',
       contents: prompt,
       config: {
@@ -101,41 +116,38 @@ Return a valid JSON object matching this exact schema:
       },
     });
 
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('AI_REQUEST_TIMEOUT')), 8000)
+    );
+
+    const response = await Promise.race([generatePromise, timeoutPromise]);
     const text = response.text;
+
     if (text) {
-      const parsed = JSON.parse(text);
+      const rawParsed = JSON.parse(text);
+      const validationResult = GeminiAnalysisSchema.safeParse(rawParsed);
 
-      // Validate and sanitize AI parsed output to prevent hallucinations
-      const validSentiments = ['BULLISH', 'BEARISH', 'NEUTRAL'];
-      const validActions = ['STRONG_BUY', 'BUY', 'WAIT_CONFIRMATION', 'SELL', 'STRONG_SELL'];
+      if (!validationResult.success) {
+        console.warn('[GeminiAdvisor] AI schema validation failed:', validationResult.error.format());
+        return fallbackAnalysis;
+      }
 
-      const sentiment = validSentiments.includes(parsed.sentiment) ? parsed.sentiment : fallbackAnalysis.sentiment;
-      let recommendedAction = validActions.includes(parsed.recommendedAction) ? parsed.recommendedAction : fallbackAnalysis.recommendedAction;
-      const confluenceScore = typeof parsed.confluenceScore === 'number' && parsed.confluenceScore >= 0 && parsed.confluenceScore <= 100
-        ? Math.round(parsed.confluenceScore)
-        : fallbackAnalysis.confluenceScore;
-
-      let suggestedStopLoss = typeof parsed.suggestedStopLoss === 'number' && parsed.suggestedStopLoss > 0
-        ? Number(parsed.suggestedStopLoss.toFixed(5))
-        : fallbackAnalysis.suggestedStopLoss;
-
-      let suggestedTakeProfit = typeof parsed.suggestedTakeProfit === 'number' && parsed.suggestedTakeProfit > 0
-        ? Number(parsed.suggestedTakeProfit.toFixed(5))
-        : fallbackAnalysis.suggestedTakeProfit;
-
-      // Strict Financial Rules Validation:
-      // BUY: SL < Entry AND TP > Entry
-      // SELL: SL > Entry AND TP < Entry
+      const parsed = validationResult.data;
       const entry = quote.mid;
+      let suggestedStopLoss = parsed.suggestedStopLoss;
+      let suggestedTakeProfit = parsed.suggestedTakeProfit;
+      const recommendedAction = parsed.recommendedAction;
+
+      // Deterministic Financial Risk Validation:
+      // BUY: SL MUST be strictly below Entry AND TP MUST be strictly above Entry
+      // SELL: SL MUST be strictly above Entry AND TP MUST be strictly below Entry
       if (recommendedAction === 'BUY' || recommendedAction === 'STRONG_BUY') {
         if (suggestedStopLoss >= entry || suggestedTakeProfit <= entry) {
-          // Mathematically correct SL and TP to avoid financial errors
           suggestedStopLoss = Number((entry * 0.995).toFixed(5));
           suggestedTakeProfit = Number((entry * 1.012).toFixed(5));
         }
       } else if (recommendedAction === 'SELL' || recommendedAction === 'STRONG_SELL') {
         if (suggestedStopLoss <= entry || suggestedTakeProfit >= entry) {
-          // Mathematically correct SL and TP to avoid financial errors
           suggestedStopLoss = Number((entry * 1.005).toFixed(5));
           suggestedTakeProfit = Number((entry * 0.988).toFixed(5));
         }
@@ -143,27 +155,34 @@ Return a valid JSON object matching this exact schema:
 
       const stopDistance = Math.abs(entry - suggestedStopLoss);
       const tpDistance = Math.abs(suggestedTakeProfit - entry);
-      const calculatedRR = stopDistance > 0 ? parseFloat((tpDistance / stopDistance).toFixed(2)) : 2.0;
+
+      // Prevent impossible RR or zero-distance stops
+      if (stopDistance <= 0 || !Number.isFinite(stopDistance)) {
+        return fallbackAnalysis;
+      }
+
+      const calculatedRR = parseFloat((tpDistance / stopDistance).toFixed(2));
+      if (!Number.isFinite(calculatedRR) || calculatedRR <= 0 || calculatedRR > 20) {
+        return fallbackAnalysis;
+      }
 
       return {
         ...fallbackAnalysis,
         symbol,
-        sentiment,
-        confluenceScore,
-        marketStructure: typeof parsed.marketStructure === 'string' ? parsed.marketStructure : fallbackAnalysis.marketStructure,
-        tradeThesis: typeof parsed.tradeThesis === 'string' ? parsed.tradeThesis : fallbackAnalysis.tradeThesis,
+        sentiment: parsed.sentiment,
+        confluenceScore: Math.round(parsed.confluenceScore),
+        marketStructure: parsed.marketStructure,
+        tradeThesis: parsed.tradeThesis,
         recommendedAction,
         suggestedEntry: entry,
-        suggestedStopLoss,
-        suggestedTakeProfit,
-        riskRewardRatio: calculatedRR > 0 ? calculatedRR : 2.0,
-        macroFactors: Array.isArray(parsed.macroFactors) && parsed.macroFactors.length > 0
-          ? parsed.macroFactors
-          : fallbackAnalysis.macroFactors,
+        suggestedStopLoss: Number(suggestedStopLoss.toFixed(5)),
+        suggestedTakeProfit: Number(suggestedTakeProfit.toFixed(5)),
+        riskRewardRatio: calculatedRR,
+        macroFactors: parsed.macroFactors.length > 0 ? parsed.macroFactors : fallbackAnalysis.macroFactors,
       };
     }
   } catch (err) {
-    console.warn('[GeminiAdvisor] API call failed, falling back to institutional engine:', err);
+    console.warn('[GeminiAdvisor] AI generation error, falling back to deterministic SMC engine:', err);
   }
 
   return fallbackAnalysis;

@@ -1,6 +1,7 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import compression from 'compression';
 import path from 'path';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { paymentRouter } from './server/payments/routes';
@@ -14,6 +15,7 @@ import { brokerRouter } from './server/api/brokerRouter';
 import { signalsRouter } from './server/api/signalsRouter';
 import { authRouter } from './server/api/authRouter';
 import { backtestEngine } from './server/domain/backtest/backtestEngine';
+import { pgStorage } from './server/infrastructure/database/pgAdapter';
 
 dotenv.config();
 
@@ -39,31 +41,58 @@ async function startServer() {
   // 2. Body Parser with 10MB limit
   app.use(express.json({ limit: '10mb' }));
 
-  // 3. Security Headers Middleware & Global Rate Limiter
+  // 3. Request-ID & Security Headers Middleware
   app.disable('x-powered-by');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqId = (req.headers['x-request-id'] as string) || crypto.randomUUID();
+    (req as any).id = reqId;
+    res.setHeader('X-Request-Id', reqId);
+    next();
+  });
+
   app.use(securityHeadersMiddleware);
   app.use('/api/', generalRateLimiter.middleware(400, 60000));
 
-  // 4. Enterprise Health & Readiness Probes (Zero Fake Readiness)
-  app.get('/health', (req, res) => {
+  // 4. Enterprise Health & Readiness Probes (Strict Dependency Check)
+  app.get('/health', (req: Request, res: Response) => {
+    const dbStatus = pgStorage.getStatus();
     res.json({
       status: 'UP',
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: Date.now(),
+      environment: process.env.NODE_ENV || 'development',
+      database: {
+        isConfigured: dbStatus.isConfigured,
+        isConnected: dbStatus.isConnected,
+        status: dbStatus.status,
+        schemaVersion: dbStatus.schemaVersion,
+      },
     });
   });
 
-  app.get('/liveness', (req, res) => {
+  app.get('/liveness', (req: Request, res: Response) => {
     res.status(200).json({ status: 'ALIVE', timestamp: Date.now() });
   });
 
-  app.get('/readiness', (req, res) => {
-    // True dependency check
-    const isDbReady = typeof paymentRouter !== 'undefined' && typeof v1Router !== 'undefined';
-    if (!isDbReady) {
-      return res.status(503).json({ status: 'NOT_READY', error: 'Core subsystem initialization pending' });
+  app.get('/readiness', async (req: Request, res: Response) => {
+    // True dependency check: if PostgreSQL is configured, verify it can execute query
+    if (pgStorage.isConfigured()) {
+      if (!pgStorage.isPostgresActive()) {
+        const canConnect = await pgStorage.connect();
+        if (!canConnect) {
+          return res.status(503).json({
+            status: 'NOT_READY',
+            reason: 'PostgreSQL database connection unavailable',
+            timestamp: Date.now(),
+          });
+        }
+      }
     }
-    res.status(200).json({ status: 'READY', timestamp: Date.now() });
+    return res.status(200).json({
+      status: 'READY',
+      database: pgStorage.isConfigured() ? 'CONNECTED' : 'LOCAL_STORAGE_MODE',
+      timestamp: Date.now(),
+    });
   });
 
   app.use((req, res, next) => {
@@ -116,7 +145,7 @@ async function startServer() {
     let maxConsecLosses = 0;
     for (const t of result.trades) {
       if (t.pnl > 0) {
-        consecutiveWins++;
+        consecWins();
         consecutiveLosses = 0;
         if (consecutiveWins > maxConsecWins) maxConsecWins = consecutiveWins;
       } else {
@@ -124,6 +153,10 @@ async function startServer() {
         consecutiveWins = 0;
         if (consecutiveLosses > maxConsecLosses) maxConsecLosses = consecutiveLosses;
       }
+    }
+
+    function consecWins() {
+      consecutiveWins++;
     }
 
     const avgWinUSD = result.winningTrades > 0
@@ -165,7 +198,19 @@ async function startServer() {
     });
   });
 
-  // 7. Vite / SPA Static Middleware
+  // 7. Global error handling middleware (No stack trace leaks)
+  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+    const requestId = (req as any).id || crypto.randomUUID();
+    console.error(`[Error Handler] [Request ${requestId}]`, err);
+    res.status(err.status || 500).json({
+      error: process.env.NODE_ENV === 'production' ? 'Internal server error' : (err.message || 'Internal server error'),
+      code: err.code || 'INTERNAL_ERROR',
+      requestId,
+      timestamp: Date.now(),
+    });
+  });
+
+  // 8. Vite / SPA Static Middleware
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -180,9 +225,32 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[ForexAI Engine] Server successfully started on http://0.0.0.0:${PORT}`);
   });
+
+  // 9. Graceful Shutdown Handler
+  const shutdown = async (signal: string) => {
+    console.log(`[ForexAI Engine] Received ${signal}. Starting graceful shutdown...`);
+    server.close(async () => {
+      try {
+        await pgStorage.close();
+        console.log('[ForexAI Engine] Closed database connection pool.');
+      } catch (e) {
+        console.error('[ForexAI Engine] Error closing DB pool during shutdown:', e);
+      }
+      process.exit(0);
+    });
+
+    // Force exit after 10s if hanging
+    setTimeout(() => {
+      console.error('[ForexAI Engine] Forced shutdown due to timeout.');
+      process.exit(1);
+    }, 10000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch(err => {

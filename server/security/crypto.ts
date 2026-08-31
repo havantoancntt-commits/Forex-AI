@@ -1,23 +1,32 @@
 import crypto from 'crypto';
 
+let devRuntimeJwtSecret: string | null = null;
+let devRuntimeEncryptionKey: string | null = null;
+
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET || process.env.SESSION_SECRET;
-  if (!secret) {
+  if (!secret || secret.trim() === '') {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('FATAL SECURITY ERROR: JWT_SECRET environment variable is strictly required in production mode.');
+      throw new Error('FATAL SECURITY ERROR: JWT_SECRET environment variable is strictly required in production.');
     }
-    return 'dev-forex-ai-institutional-quantum-secret-key-2026';
+    if (!devRuntimeJwtSecret) {
+      devRuntimeJwtSecret = crypto.randomBytes(32).toString('hex');
+    }
+    return devRuntimeJwtSecret;
   }
   return secret;
 }
 
 export function getEncryptionKey(): string {
   const key = process.env.ENCRYPTION_KEY;
-  if (!key) {
+  if (!key || key.trim() === '') {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('FATAL SECURITY ERROR: ENCRYPTION_KEY environment variable is strictly required in production mode.');
+      throw new Error('FATAL SECURITY ERROR: ENCRYPTION_KEY environment variable is strictly required in production.');
     }
-    return 'dev-forex-ai-32-byte-key-for-credentials-dev!';
+    if (!devRuntimeEncryptionKey) {
+      devRuntimeEncryptionKey = crypto.randomBytes(32).toString('hex');
+    }
+    return devRuntimeEncryptionKey;
   }
   return key;
 }
@@ -28,17 +37,45 @@ export interface UserTokenPayload {
   role: 'trader' | 'analyst' | 'risk_manager' | 'admin' | 'demo_trader';
   vipTier: 'FREE' | 'VIP_TIER_1' | 'VIP_TIER_2' | 'INSTITUTIONAL';
   isDemo?: boolean;
+  jti?: string;
+  iss?: string;
+  aud?: string;
   exp: number;
   iat: number;
 }
 
+// In-memory token revocation blacklist (synced with persistent security store)
+const revokedTokenIds = new Set<string>();
+
+export function revokeToken(jti: string): void {
+  if (jti) {
+    revokedTokenIds.add(jti);
+  }
+}
+
+export function isTokenRevoked(jti?: string): boolean {
+  if (!jti) return false;
+  return revokedTokenIds.has(jti);
+}
+
 /**
- * Generates a signed JWT-compatible HMAC SHA-256 token
+ * Generates a signed JWT HMAC SHA-256 token with strict claims (iss, aud, jti, exp, iat)
  */
-export function generateAuthToken(payload: Omit<UserTokenPayload, 'exp' | 'iat'>, expiresInMs: number = 86400000 * 7): string {
+export function generateAuthToken(
+  payload: Omit<UserTokenPayload, 'exp' | 'iat'>,
+  expiresInMs: number = 86400000 * 7
+): string {
   const iat = Math.floor(Date.now() / 1000);
   const exp = Math.floor((Date.now() + expiresInMs) / 1000);
-  const fullPayload: UserTokenPayload = { ...payload, exp, iat };
+  const jti = payload.jti || `jti_${crypto.randomUUID()}`;
+  const fullPayload: UserTokenPayload = {
+    ...payload,
+    iss: payload.iss || 'forex-ai-auth',
+    aud: payload.aud || 'forex-ai-api',
+    jti,
+    exp,
+    iat,
+  };
 
   const header = { alg: 'HS256', typ: 'JWT' };
   const base64Header = Buffer.from(JSON.stringify(header)).toString('base64url');
@@ -54,10 +91,10 @@ export function generateAuthToken(payload: Omit<UserTokenPayload, 'exp' | 'iat'>
 }
 
 /**
- * Generates a restricted demo session token
+ * Generates a restricted demo session token with UUID
  */
 export function generateDemoToken(sessionId?: string): string {
-  const id = sessionId || `DEMO-${Date.now().toString().slice(-6)}`;
+  const id = sessionId || `usr_demo_${crypto.randomUUID()}`;
   return generateAuthToken(
     {
       userId: id,
@@ -71,7 +108,7 @@ export function generateDemoToken(sessionId?: string): string {
 }
 
 /**
- * Verifies and decodes a signed token
+ * Verifies and decodes a signed token with strict algorithm enforcement and revocation check
  */
 export function verifyAuthToken(token: string): UserTokenPayload | null {
   try {
@@ -80,6 +117,14 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
     if (parts.length !== 3) return null;
 
     const [headerB64, payloadB64, signature] = parts;
+
+    // Strict Header & Algorithm Verification (prevent alg: none or algorithm confusion)
+    const headerJson = Buffer.from(headerB64, 'base64url').toString('utf-8');
+    const header = JSON.parse(headerJson);
+    if (header.alg !== 'HS256' || header.typ !== 'JWT') {
+      return null;
+    }
+
     const secret = getJwtSecret();
     const expectedSig = crypto
       .createHmac('sha256', secret)
@@ -96,9 +141,18 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
     const payloadJson = Buffer.from(payloadB64, 'base64url').toString('utf-8');
     const payload: UserTokenPayload = JSON.parse(payloadJson);
 
+    // Expiration & Not Before validation
     const now = Math.floor(Date.now() / 1000);
     if (payload.exp && payload.exp < now) {
       return null; // Expired
+    }
+    if (payload.iat && payload.iat > now + 60) {
+      return null; // Issued in future (clock skew tolerance 60s)
+    }
+
+    // Token Revocation Check
+    if (payload.jti && isTokenRevoked(payload.jti)) {
+      return null;
     }
 
     return payload;
@@ -159,8 +213,32 @@ export function hashPassword(password: string): { hash: string; salt: string } {
 }
 
 export function verifyPassword(password: string, hash: string, salt: string): boolean {
-  const computedHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(computedHash, 'hex'), Buffer.from(hash, 'hex'));
+  try {
+    const computedHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+    const computedBuf = Buffer.from(computedHash, 'hex');
+    const targetBuf = Buffer.from(hash, 'hex');
+    if (computedBuf.length !== targetBuf.length) return false;
+    return crypto.timingSafeEqual(computedBuf, targetBuf);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Generates secure password reset token
+ */
+export function generatePasswordResetToken(userId: string): { token: string; hash: string; expiresAt: Date } {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const fullToken = `${userId}_${rawToken}`;
+  const hash = crypto.createHash('sha256').update(fullToken).digest('hex');
+  const expiresAt = new Date(Date.now() + 3600000); // 1 hour validity
+  return { token: fullToken, hash, expiresAt };
+}
+
+export function verifyPasswordResetToken(fullToken: string, storedHash: string, expiresAt: Date): boolean {
+  if (Date.now() > expiresAt.getTime()) return false;
+  const hash = crypto.createHash('sha256').update(fullToken).digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(storedHash, 'hex'));
 }
 
 export function maskSensitive(text: string, visibleChars = 4): string {

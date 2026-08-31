@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import { tradingDb } from '../infrastructure/database/tradingDb';
 import { userRepository } from '../infrastructure/database/repositories';
 import { authenticateUser, AuthenticatedRequest } from '../middleware/auth';
@@ -24,7 +25,7 @@ authRouter.post(
       }
 
       const { hash, salt } = hashPassword(password);
-      const newUserId = `USR-${Date.now().toString().slice(-6)}`;
+      const newUserId = `usr_${crypto.randomUUID()}`;
       const newUser = await userRepository.createUser({
         id: newUserId,
         email,
@@ -114,7 +115,7 @@ authRouter.post(
  * Creates an explicitly bounded demo session token (cannot execute live trades or configure real brokers)
  */
 authRouter.post('/demo-session', (req: Request, res: Response) => {
-  const sessionId = `DEMO-${Date.now().toString().slice(-6)}`;
+  const sessionId = req.body?.sessionId || `demo_${crypto.randomUUID()}`;
   const token = generateDemoToken(sessionId);
 
   res.json({
