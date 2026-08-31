@@ -9,9 +9,9 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
     tradingDb.setOpenPositions([]);
   });
 
-  it('should allow user to close their own position', () => {
+  it('should allow user to close their own position', async () => {
     const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
-    const orderRes = orderService.submitOrder({
+    const orderRes = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -26,14 +26,14 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
     const posId = orderRes.position!.id;
 
     // Alice closes her own position
-    const closeRes = orderService.closePosition(posId, undefined, 'Alice Manual Close', 'USR-ALICE-123', false);
+    const closeRes = await orderService.closePosition(posId, undefined, 'Alice Manual Close', 'USR-ALICE-123', false);
     expect(closeRes.success).toBe(true);
     expect(closeRes.journalEntry?.userId).toBe('USR-ALICE-123');
   });
 
-  it('should reject position closure when requested by an unauthorized user (IDOR prevention)', () => {
+  it('should reject position closure when requested by an unauthorized user (IDOR prevention)', async () => {
     const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
-    const orderRes = orderService.submitOrder({
+    const orderRes = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -48,7 +48,7 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
     const posId = orderRes.position!.id;
 
     // Bob attempts to close Alice's position
-    const closeRes = orderService.closePosition(posId, undefined, 'Malicious Bob Close', 'USR-BOB-456', false);
+    const closeRes = await orderService.closePosition(posId, undefined, 'Malicious Bob Close', 'USR-BOB-456', false);
     expect(closeRes.success).toBe(false);
     expect(closeRes.error).toContain('FORBIDDEN');
 
@@ -57,9 +57,9 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
     expect(openPositions.some(p => p.id === posId)).toBe(true);
   });
 
-  it('should allow system admin to close positions during operational interventions', () => {
+  it('should allow system admin to close positions during operational interventions', async () => {
     const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
-    const orderRes = orderService.submitOrder({
+    const orderRes = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -74,16 +74,16 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
     const posId = orderRes.position!.id;
 
     // Admin closes position
-    const closeRes = orderService.closePosition(posId, undefined, 'Admin Risk Action', 'USR-ADMIN-999', true);
+    const closeRes = await orderService.closePosition(posId, undefined, 'Admin Risk Action', 'USR-ADMIN-999', true);
     expect(closeRes.success).toBe(true);
   });
 
-  it('should isolate account liquidation so Alice only liquidates her own positions', () => {
+  it('should isolate account liquidation so Alice only liquidates her own positions', async () => {
     const quoteEUR = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
     const quoteGBP = marketDataProvider.getQuote('GBPUSD', 'DEMO') || { ask: 1.2700, bid: 1.2698 };
 
     // Create positions for Alice and Bob
-    const aliceOrder = orderService.submitOrder({
+    const aliceOrder = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -93,7 +93,7 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
       userId: 'USR-ALICE',
       accountId: 'ACC-ALICE',
     });
-    const bobOrder = orderService.submitOrder({
+    const bobOrder = await orderService.submitOrder({
       symbol: 'GBPUSD',
       type: 'BUY',
       lots: 0.2,
@@ -109,7 +109,7 @@ describe('Institutional Financial Authorization & Ownership Verification', () =>
     expect(tradingDb.getOpenPositions().length).toBe(2);
 
     // Alice liquidates her account
-    const liqRes = orderService.liquidateAllPositions('Alice Margin Liquidation', {
+    const liqRes = await orderService.liquidateAllPositions('Alice Margin Liquidation', {
       userId: 'USR-ALICE',
       accountId: 'ACC-ALICE',
       isAdmin: false,

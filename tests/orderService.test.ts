@@ -12,7 +12,7 @@ describe('Institutional Order Service Tests', () => {
     tradingDb.resetToDefaults();
   });
 
-  it('should execute valid order and deduct standard commission', () => {
+  it('should execute valid order and deduct standard commission', async () => {
     tradingDb.updateRiskSettings({
       hardStopLossRequired: true,
       enforceRiskRewardMinimum: 1.5,
@@ -20,7 +20,7 @@ describe('Institutional Order Service Tests', () => {
     });
 
     const quote = marketDataProvider.getQuote('XAUUSD', 'DEMO') || { ask: 2740.00, bid: 2739.80 };
-    const res = orderService.submitOrder({
+    const res = await orderService.submitOrder({
       symbol: 'XAUUSD',
       type: 'BUY',
       lots: 0.5,
@@ -37,9 +37,9 @@ describe('Institutional Order Service Tests', () => {
     expect(res.position?.commission).toBe(-3.5); // $7/lot * 0.5 lots = -$3.50
   });
 
-  it('should close position, record to journal, and update account balance', () => {
+  it('should close position, record to journal, and update account balance', async () => {
     const quote = marketDataProvider.getQuote('EURUSD', 'DEMO') || { ask: 1.0850, bid: 1.0848 };
-    const order = orderService.submitOrder({
+    const order = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 1.0,
@@ -52,7 +52,7 @@ describe('Institutional Order Service Tests', () => {
     expect(order.success).toBe(true);
     const posId = order.position!.id;
 
-    const closeRes = orderService.closePosition(posId, undefined, 'Manual Liquidation Test');
+    const closeRes = await orderService.closePosition(posId, undefined, 'Manual Liquidation Test');
     expect(closeRes.success).toBe(true);
     expect(closeRes.journalEntry).toBeDefined();
     expect(closeRes.journalEntry?.positionId).toBe(posId);

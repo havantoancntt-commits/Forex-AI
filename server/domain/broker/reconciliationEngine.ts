@@ -86,6 +86,27 @@ export class BrokerReconciliationEngine extends EventEmitter {
   }
 
   /**
+   * Schedule reconciliation for an account when an ambiguous order state is detected
+   */
+  public scheduleReconciliation(accountId: string, orderId?: string): void {
+    tradingDb.addAuditLog(
+      `[Reconciliation] Lên lịch đối soát trạng thái broker cho tài khoản ${accountId}${orderId ? ` (Lệnh: ${orderId})` : ''}`,
+      'warning'
+    );
+    setTimeout(async () => {
+      try {
+        const conns = brokerManager.getConnections();
+        const target = conns.find(c => c.accountNumber === accountId || c.accountInfo?.accountId === accountId);
+        if (target) {
+          await this.reconcileAccount(accountId, target.id);
+        }
+      } catch (err) {
+        console.warn(`[ReconciliationEngine] Scheduled reconciliation failed for ${accountId}:`, err);
+      }
+    }, 1000);
+  }
+
+  /**
    * Unlock account after manual resolution
    */
   public unlockAccount(accountId: string, adminReason: string = 'Manual Unlock by Admin'): boolean {

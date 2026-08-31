@@ -77,16 +77,17 @@ tradingRouter.post(
   authenticateUser,
   tradingOrderRateLimiter.middleware(60, 60000),
   validateBody(SubmitOrderSchema),
-  (req: AuthenticatedRequest, res: Response) => {
+  async (req: AuthenticatedRequest, res: Response) => {
     const isDemo = req.isDemo || req.user?.role === 'demo_trader';
-    const result = orderService.submitOrder({
+    const result = await orderService.submitOrder({
       ...req.body,
       userId: req.user?.userId,
       isDemoUser: isDemo,
     });
 
     if (!result.success) {
-      return res.status(400).json({
+      const statusCode = result.error?.includes('IDEMPOTENCY_CONFLICT') || result.rejectionCode === 'IDEMPOTENCY_CONFLICT' ? 409 : 400;
+      return res.status(statusCode).json({
         success: false,
         error: result.error,
         rejectionCode: result.rejectionCode,
@@ -97,6 +98,8 @@ tradingRouter.post(
     res.json({
       success: true,
       position: result.position,
+      orderId: result.orderId,
+      orderReference: result.orderReference,
       riskAssessment: result.riskAssessment,
       timestamp: Date.now(),
     });
@@ -110,11 +113,11 @@ tradingRouter.post(
   '/close',
   authenticateUser,
   validateBody(ClosePositionSchema),
-  (req: AuthenticatedRequest, res: Response) => {
+  async (req: AuthenticatedRequest, res: Response) => {
     const { positionId, partialLots, reason } = req.body;
     const requestingUserId = req.user?.userId;
     const isAdmin = req.user?.role === 'admin';
-    const result = orderService.closePosition(positionId, partialLots, reason, requestingUserId, isAdmin);
+    const result = await orderService.closePosition(positionId, partialLots, reason, requestingUserId, isAdmin);
 
     if (!result.success) {
       const statusCode = result.error?.startsWith('FORBIDDEN') ? 403 : 400;
@@ -134,12 +137,12 @@ tradingRouter.post(
 /**
  * POST /api/v1/trading/liquidate-all & /api/trading/close-all
  */
-tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
   const reason = req.body?.reason || 'User Manual Liquidation';
   const requestingUserId = req.user?.userId;
   const isAdmin = req.user?.role === 'admin';
 
-  const result = orderService.liquidateAllPositions(reason, {
+  const result = await orderService.liquidateAllPositions(reason, {
     userId: requestingUserId,
     isAdmin,
   });
@@ -156,13 +159,21 @@ tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, (req: Aut
 /**
  * POST /api/v1/trading/accounts/:accountId/liquidate-all
  */
-tradingRouter.post('/accounts/:accountId/liquidate-all', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+tradingRouter.post('/accounts/:accountId/liquidate-all', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
   const { accountId } = req.params;
   const requestingUserId = req.user?.userId;
   const isAdmin = req.user?.role === 'admin';
+  if (!requestingUserId) return res.status(401).json({ success: false, error: 'UNAUTHORIZED' });
+
+  // P0-10 Account Ownership Verification
+  const authCheck = await tradingAccountRepository.verifyAccountOwnership(accountId, requestingUserId, isAdmin);
+  if (!authCheck.authorized) {
+    return res.status(403).json({ success: false, error: authCheck.error || 'FORBIDDEN: You do not own this trading account.' });
+  }
+
   const reason = req.body?.reason || `Emergency Liquidation for Account ${accountId}`;
 
-  const result = orderService.liquidateAllPositions(reason, {
+  const result = await orderService.liquidateAllPositions(reason, {
     userId: requestingUserId,
     accountId,
     isAdmin,
@@ -259,7 +270,14 @@ tradingRouter.post('/journal/restore', authenticateUser, (req: AuthenticatedRequ
 tradingRouter.get('/accounts/:accountId/risk-policy', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
   const { accountId } = req.params;
   const userId = req.user?.userId;
+  const isAdmin = req.user?.role === 'admin';
   if (!userId) return res.status(401).json({ success: false, error: 'UNAUTHORIZED' });
+
+  // P0-10 Account Ownership Verification
+  const authCheck = await tradingAccountRepository.verifyAccountOwnership(accountId, userId, isAdmin);
+  if (!authCheck.authorized) {
+    return res.status(403).json({ success: false, error: authCheck.error || 'FORBIDDEN: You do not own this trading account.' });
+  }
 
   try {
     const riskSettings = await riskPolicyRepository.getRiskPolicy(userId, accountId);
@@ -275,12 +293,19 @@ tradingRouter.get('/accounts/:accountId/risk-policy', authenticateUser, async (r
 tradingRouter.put(
   '/accounts/:accountId/risk-policy',
   authenticateUser,
-  requireRole(['risk_manager', 'admin', 'trader']),
+  requireRole(['risk_manager', 'admin']),
   validateBody(RiskSettingsSchema),
   async (req: AuthenticatedRequest, res: Response) => {
     const { accountId } = req.params;
     const userId = req.user?.userId;
+    const isAdmin = req.user?.role === 'admin';
     if (!userId) return res.status(401).json({ success: false, error: 'UNAUTHORIZED' });
+
+    // P0-10 Account Ownership Verification
+    const authCheck = await tradingAccountRepository.verifyAccountOwnership(accountId, userId, isAdmin);
+    if (!authCheck.authorized) {
+      return res.status(403).json({ success: false, error: authCheck.error || 'FORBIDDEN: You do not own this trading account.' });
+    }
 
     try {
       const updated = await riskPolicyRepository.updateRiskPolicy(userId, req.body, accountId);
@@ -311,7 +336,7 @@ tradingRouter.get('/risk-settings', authenticateUser, async (req: AuthenticatedR
 tradingRouter.put(
   '/risk-settings',
   authenticateUser,
-  requireRole(['risk_manager', 'admin', 'trader']),
+  requireRole(['risk_manager', 'admin']),
   validateBody(RiskSettingsSchema),
   async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user?.userId;

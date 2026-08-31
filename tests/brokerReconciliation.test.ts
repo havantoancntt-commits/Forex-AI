@@ -141,7 +141,7 @@ describe('Institutional Broker Reconciliation Engine', () => {
     expect(brokerReconciliationEngine.isAccountLocked(accountId)).toBe(true);
 
     // Attempt to submit order on the locked account
-    const submitRes = orderService.submitOrder({
+    const submitRes = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,

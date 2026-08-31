@@ -615,6 +615,32 @@ export class InstitutionalBrokerManager {
     return [];
   }
 
+  public async executeOrder(orderReq: {
+    symbol: string;
+    type: 'BUY' | 'SELL';
+    lots: number;
+    price: number;
+    stopLoss?: number;
+    takeProfit?: number;
+    userId?: string;
+  }): Promise<{ success: boolean; brokerOrderId?: string; brokerExecutionId?: string; filledLots?: number; fillPrice?: number; error?: string }> {
+    const activeConns = Array.from(this.connections.values()).filter(
+      c => c.status === 'CONNECTED' && (!orderReq.userId || !c.userId || c.userId === orderReq.userId)
+    );
+    if (activeConns.length === 0) {
+      return { success: false, error: 'NO_ACTIVE_BROKER_CONNECTION' };
+    }
+    const conn = activeConns[0];
+    const adapter = this.adapters.get(conn.platform) || this.adapters.get('MT5');
+    if (!adapter) {
+      return { success: false, error: `NO_ADAPTER_FOUND_FOR_PLATFORM: ${conn.platform}` };
+    }
+    return adapter.submitOrder({
+      ...orderReq,
+      accountId: conn.accountNumber,
+    });
+  }
+
   public disconnectBroker(id: string, userId?: string): boolean {
     const existing = this.connections.get(id);
     if (!existing) return false;

@@ -12,8 +12,8 @@ describe('Risk Management & Live Execution Gate Tests', () => {
     tradingDb.resetToDefaults();
   });
 
-  it('should reject Live order if submitted by Demo session or unauthenticated user', () => {
-    const res = orderService.submitOrder({
+  it('should reject Live order if submitted by Demo session or unauthenticated user', async () => {
+    const res = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -27,8 +27,8 @@ describe('Risk Management & Live Execution Gate Tests', () => {
     expect(res.rejectionCode).toBe('DEMO_USER_PROHIBITED');
   });
 
-  it('should reject Live order if liveConfirmation is not true', () => {
-    const res = orderService.submitOrder({
+  it('should reject Live order if liveConfirmation is not true', async () => {
+    const res = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -44,14 +44,14 @@ describe('Risk Management & Live Execution Gate Tests', () => {
     expect(res.rejectionCode).toBe('LIVE_CONFIRMATION_REQUIRED');
   });
 
-  it('should reject Live order if no verified institutional broker is connected', () => {
+  it('should reject Live order if no verified institutional broker is connected', async () => {
     // Ensure all brokers disconnected
     const conns = brokerManager.getConnections();
     for (const c of conns) {
       brokerManager.disconnectBroker(c.id);
     }
 
-    const res = orderService.submitOrder({
+    const res = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -67,14 +67,14 @@ describe('Risk Management & Live Execution Gate Tests', () => {
     expect(res.rejectionCode).toBe('BROKER_NOT_CONNECTED');
   });
 
-  it('should execute paper/demo order with full risk validation and proper commissions', () => {
+  it('should execute paper/demo order with full risk validation and proper commissions', async () => {
     tradingDb.updateRiskSettings({
       hardStopLossRequired: true,
       enforceRiskRewardMinimum: 1.5,
       maxRiskPerTradePercent: 3.0,
     });
 
-    const res = orderService.submitOrder({
+    const res = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 1.0,

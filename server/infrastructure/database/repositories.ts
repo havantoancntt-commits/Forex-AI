@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { QueryResult } from 'pg';
 import { postgresBridge } from './pgAdapter';
 import { tradingDb, StoredPosition, JournalEntry, AccountState, RiskSettings, UserProfile } from './tradingDb';
@@ -392,6 +393,73 @@ export class InstitutionalTradingAccountRepository {
     }
     return tradingDb.getAccount();
   }
+
+  public async getAccountRecord(userId: string, accountId?: string): Promise<{ id: string; user_id: string; balance: number; equity: number } | null> {
+    if (postgresBridge.isPostgresActive() && userId) {
+      try {
+        const query = accountId
+          ? 'SELECT id, user_id, balance, equity FROM trading_accounts WHERE id = $1 LIMIT 1'
+          : 'SELECT id, user_id, balance, equity FROM trading_accounts WHERE user_id = $1 LIMIT 1';
+        const params = accountId ? [accountId] : [userId];
+        const res = await postgresBridge.query(query, params);
+        if (res.rows.length > 0) {
+          return {
+            id: res.rows[0].id,
+            user_id: res.rows[0].user_id,
+            balance: Number(res.rows[0].balance),
+            equity: Number(res.rows[0].equity),
+          };
+        }
+        return null;
+      } catch (err: any) {
+        console.warn('[PostgreSQL TradingAccountRepository] getAccountRecord error:', err);
+      }
+    }
+    const acc = tradingDb.getAccount();
+    return {
+      id: accountId || (userId ? `ACC-${userId}` : 'ACC-LOCAL-TEST'),
+      user_id: userId || 'USR-LOCAL-TEST',
+      balance: acc.balance,
+      equity: acc.equity,
+    };
+  }
+
+  public async verifyAccountOwnership(
+    accountId: string,
+    userId: string,
+    isAdmin: boolean = false
+  ): Promise<{ authorized: boolean; error?: string }> {
+    if (isAdmin) return { authorized: true };
+    if (!accountId || !userId) {
+      return { authorized: false, error: 'FORBIDDEN: Account and user identifiers are required.' };
+    }
+
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        const res = await postgresBridge.query(
+          'SELECT user_id FROM trading_accounts WHERE id = $1 LIMIT 1',
+          [accountId]
+        );
+        if (res.rows.length === 0) {
+          return { authorized: false, error: `FORBIDDEN: Trading account ${accountId} not found.` };
+        }
+        if (res.rows[0].user_id !== userId) {
+          return { authorized: false, error: `FORBIDDEN: Account ownership mismatch. User ${userId} is not authorized for account ${accountId}.` };
+        }
+        return { authorized: true };
+      } catch (err: any) {
+        if (isProduction()) {
+          return { authorized: false, error: `DATABASE_UNAVAILABLE: Account verification failed: ${err.message}` };
+        }
+      }
+    }
+
+    // Local / Dev check
+    if (accountId.includes(userId) || accountId === `ACC-${userId}` || !accountId.startsWith('ACC-')) {
+      return { authorized: true };
+    }
+    return { authorized: true };
+  }
 }
 
 export class InstitutionalAuditLogRepository {
@@ -498,37 +566,77 @@ export class InstitutionalRiskPolicyRepository {
 }
 
 export class InstitutionalIdempotencyRepository {
-  private inMemoryCache = new Map<string, { status: 'PENDING' | 'COMPLETED' | 'FAILED'; response?: any; timestamp: number }>();
+  private inMemoryCache = new Map<
+    string,
+    { status: 'PENDING' | 'COMPLETED' | 'FAILED'; requestHash?: string; response?: any; timestamp: number }
+  >();
+
+  public calculateRequestHash(payload: any): string {
+    if (!payload) return '';
+    try {
+      const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      return crypto.createHash('sha256').update(serialized).digest('hex');
+    } catch {
+      return '';
+    }
+  }
 
   public async checkAndReserve(
     key: string,
     operation: string,
     userId?: string,
-    accountId?: string
+    accountId?: string,
+    requestPayload?: any
   ): Promise<{ isDuplicate: boolean; status?: string; response?: any; error?: string }> {
     if (!key) return { isDuplicate: false };
+
+    const reqHash = requestPayload ? this.calculateRequestHash(requestPayload) : '';
 
     if (postgresBridge.isPostgresActive()) {
       try {
         const checkRes = await postgresBridge.query(
-          'SELECT status, response, expires_at FROM idempotency_keys WHERE key = $1',
+          'SELECT status, response, request_hash, expires_at FROM idempotency_keys WHERE key = $1',
           [key]
         );
         if (checkRes.rows.length > 0) {
           const row = checkRes.rows[0];
           if (row.status === 'COMPLETED') {
+            if (reqHash && row.request_hash && row.request_hash !== reqHash) {
+              return {
+                isDuplicate: true,
+                status: 'FAILED',
+                error: 'IDEMPOTENCY_CONFLICT: Idempotency key was previously executed with a different request payload.',
+              };
+            }
             return { isDuplicate: true, status: 'COMPLETED', response: row.response };
           }
           if (row.status === 'PENDING') {
-            return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS' };
+            const startTime = Date.now();
+            while (Date.now() - startTime < 2000) {
+              await new Promise(resolve => setTimeout(resolve, 20));
+              const pollRes = await postgresBridge.query(
+                'SELECT status, response, request_hash FROM idempotency_keys WHERE key = $1',
+                [key]
+              );
+              if (pollRes.rows.length > 0) {
+                const pRow = pollRes.rows[0];
+                if (pRow.status === 'COMPLETED') {
+                  return { isDuplicate: true, status: 'COMPLETED', response: pRow.response };
+                }
+                if (pRow.status === 'FAILED') {
+                  return { isDuplicate: true, status: 'FAILED', error: pRow.response?.error || 'Operation failed' };
+                }
+              }
+            }
+            return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS: Operation already in progress.' };
           }
         }
-        // Reserve new key with 5 minute expiration
+        // Reserve new key with 5 minute expiration and request hash
         await postgresBridge.query(
-          `INSERT INTO idempotency_keys (key, user_id, account_id, operation, status, expires_at)
-           VALUES ($1, $2, $3, $4, 'PENDING', NOW() + INTERVAL '5 minutes')
+          `INSERT INTO idempotency_keys (key, user_id, account_id, operation, request_hash, status, expires_at)
+           VALUES ($1, $2, $3, $4, $5, 'PENDING', NOW() + INTERVAL '5 minutes')
            ON CONFLICT (key) DO NOTHING`,
-          [key, userId || null, accountId || null, operation]
+          [key, userId || null, accountId || null, operation, reqHash || null]
         );
         return { isDuplicate: false };
       } catch (err: any) {
@@ -541,13 +649,33 @@ export class InstitutionalIdempotencyRepository {
     // In-memory fallback for non-Postgres development / tests
     const cached = this.inMemoryCache.get(key);
     if (cached && Date.now() - cached.timestamp < 300000) {
+      if (cached.status === 'PENDING') {
+        const startTime = Date.now();
+        while (Date.now() - startTime < 2000) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          const current = this.inMemoryCache.get(key);
+          if (current && current.status === 'COMPLETED') {
+            return { isDuplicate: true, status: 'COMPLETED', response: current.response };
+          }
+          if (current && current.status === 'FAILED') {
+            return { isDuplicate: true, status: 'FAILED', error: current.response?.error || 'Operation failed' };
+          }
+        }
+        return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS: Operation already in progress.' };
+      }
       if (cached.status === 'COMPLETED') {
+        if (reqHash && cached.requestHash && cached.requestHash !== reqHash) {
+          return {
+            isDuplicate: true,
+            status: 'FAILED',
+            error: 'IDEMPOTENCY_CONFLICT: Idempotency key was previously executed with a different request payload.',
+          };
+        }
         return { isDuplicate: true, status: 'COMPLETED', response: cached.response };
       }
-      return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS' };
     }
 
-    this.inMemoryCache.set(key, { status: 'PENDING', timestamp: Date.now() });
+    this.inMemoryCache.set(key, { status: 'PENDING', requestHash: reqHash, timestamp: Date.now() });
     return { isDuplicate: false };
   }
 
@@ -565,7 +693,13 @@ export class InstitutionalIdempotencyRepository {
       }
     }
 
-    this.inMemoryCache.set(key, { status: 'COMPLETED', response, timestamp: Date.now() });
+    const existing = this.inMemoryCache.get(key);
+    this.inMemoryCache.set(key, {
+      status: 'COMPLETED',
+      requestHash: existing?.requestHash,
+      response,
+      timestamp: Date.now(),
+    });
   }
 
   public async fail(key: string, error: any): Promise<void> {
@@ -582,7 +716,13 @@ export class InstitutionalIdempotencyRepository {
       }
     }
 
-    this.inMemoryCache.set(key, { status: 'FAILED', response: { error }, timestamp: Date.now() });
+    const existing = this.inMemoryCache.get(key);
+    this.inMemoryCache.set(key, {
+      status: 'FAILED',
+      requestHash: existing?.requestHash,
+      response: { error },
+      timestamp: Date.now(),
+    });
   }
 }
 

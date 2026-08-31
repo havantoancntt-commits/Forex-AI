@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import crypto from 'crypto';
 import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../infrastructure/database/tradingDb';
 import { postgresBridge } from '../../infrastructure/database/pgAdapter';
 import { idempotencyRepository } from '../../infrastructure/database/repositories';
@@ -9,26 +10,15 @@ import { brokerReconciliationEngine } from '../broker/reconciliationEngine';
 import { currencyConversionService } from '../market/currencyConversionService';
 import { DataMode } from '../market/types';
 import { ProductionTruthPolicy } from '../ProductionTruthPolicy';
+import { OrderState, OrderStateMachine } from './orderStateMachine';
 
 function isProduction(): boolean {
   return process.env.NODE_ENV === 'production';
 }
 
-export type OrderState =
-  | 'CREATED'
-  | 'VALIDATING'
-  | 'RISK_CHECK'
-  | 'SUBMITTING'
-  | 'SUBMITTED'
-  | 'ACKNOWLEDGED'
-  | 'PARTIALLY_FILLED'
-  | 'FILLED'
-  | 'REJECTED'
-  | 'CANCEL_PENDING'
-  | 'CANCELLED'
-  | 'CLOSING'
-  | 'CLOSED'
-  | 'FAILED';
+function generateUuid(): string {
+  return crypto.randomUUID();
+}
 
 export interface OrderRequest {
   idempotencyKey?: string;
@@ -55,6 +45,7 @@ export interface OrderRequest {
 export interface OrderExecutionResult {
   success: boolean;
   orderId?: string;
+  orderReference?: string;
   state?: OrderState;
   position?: StoredPosition;
   error?: string;
@@ -64,7 +55,6 @@ export interface OrderExecutionResult {
 
 export class InstitutionalOrderService extends EventEmitter {
   private commissionPerLot = 7.0; // $7 standard institutional roundturn commission
-  private processedIdempotencyKeys = new Map<string, { result: OrderExecutionResult; timestamp: number }>();
 
   constructor() {
     super();
@@ -72,35 +62,69 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   /**
-   * Submit and execute order with full State Machine transitions & strict live execution gates
+   * Submit and execute order with full State Machine transitions, persistent idempotency & PostgreSQL atomic transaction
    */
-  public submitOrder(req: OrderRequest): OrderExecutionResult {
-    // 0. Idempotency Gate
-    if (req.idempotencyKey) {
-      const cached = this.processedIdempotencyKeys.get(req.idempotencyKey);
-      if (cached && Date.now() - cached.timestamp < 300000) {
-        return cached.result;
-      }
-    }
-
-    const orderId = `ORD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    const symbol = req.symbol.toUpperCase();
+  public async submitOrder(req: OrderRequest): Promise<OrderExecutionResult> {
+    const orderId = generateUuid();
+    const orderReference = `ORD-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const symbol = req.symbol ? req.symbol.toUpperCase().trim() : '';
     const config = PAIR_CONFIGS[symbol];
-
-    if (!config) {
-      const res: OrderExecutionResult = {
-        success: false,
-        orderId,
-        state: 'REJECTED',
-        error: `Unsupported trading symbol: ${symbol}`,
-        rejectionCode: 'INVALID_SYMBOL',
-      };
-      this.cacheIdempotency(req.idempotencyKey, res);
-      return res;
-    }
 
     const accountMode = req.accountMode || 'paper';
     const isLive = accountMode === 'live';
+    const effectiveUserId = req.userId || 'USR-LOCAL-TEST';
+    const effectiveAccountId = req.accountId || (req.userId ? `ACC-${req.userId}` : 'ACC-LOCAL-TEST');
+
+    // 0. Persistent Idempotency Check & Reserve
+    if (req.idempotencyKey) {
+      const idempCheck = await idempotencyRepository.checkAndReserve(
+        req.idempotencyKey,
+        'SUBMIT_ORDER',
+        effectiveUserId,
+        effectiveAccountId,
+        req
+      );
+
+      if (idempCheck.isDuplicate) {
+        if (idempCheck.status === 'COMPLETED' && idempCheck.response) {
+          return idempCheck.response;
+        }
+        return {
+          success: false,
+          orderId,
+          orderReference,
+          state: 'REJECTED',
+          error: idempCheck.error || 'Idempotent request conflict or duplicate in progress.',
+          rejectionCode: idempCheck.error?.includes('CONFLICT') ? 'IDEMPOTENCY_CONFLICT' : 'CONCURRENT_REQUEST_IN_PROGRESS',
+        };
+      }
+    }
+
+    if (!symbol || !config) {
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        orderReference,
+        state: 'REJECTED',
+        error: `Unsupported trading symbol: ${symbol || 'UNDEFINED'}`,
+        rejectionCode: 'INVALID_SYMBOL',
+      };
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      return res;
+    }
+
+    if (typeof req.lots !== 'number' || isNaN(req.lots) || req.lots <= 0) {
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        orderReference,
+        state: 'REJECTED',
+        error: `Invalid lot size: ${req.lots}. Lots must be a positive number.`,
+        rejectionCode: 'INVALID_LOT_SIZE',
+      };
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      return res;
+    }
 
     // 1. LIVE EXECUTION GUARD CHECK
     if (isLive) {
@@ -109,11 +133,12 @@ export class InstitutionalOrderService extends EventEmitter {
         const res: OrderExecutionResult = {
           success: false,
           orderId,
+          orderReference,
           state: 'REJECTED',
           error: 'Live Execution Prohibited: Demo or unauthenticated sessions cannot execute live institutional orders.',
           rejectionCode: 'DEMO_USER_PROHIBITED',
         };
-        this.cacheIdempotency(req.idempotencyKey, res);
+        if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
 
@@ -123,11 +148,12 @@ export class InstitutionalOrderService extends EventEmitter {
         const res: OrderExecutionResult = {
           success: false,
           orderId,
+          orderReference,
           state: 'REJECTED',
           error: `Live Execution Prohibited: ${err.message}`,
           rejectionCode: 'INVALID_IDENTITY',
         };
-        this.cacheIdempotency(req.idempotencyKey, res);
+        if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
 
@@ -136,11 +162,12 @@ export class InstitutionalOrderService extends EventEmitter {
         const res: OrderExecutionResult = {
           success: false,
           orderId,
+          orderReference,
           state: 'REJECTED',
           error: 'Live Execution Requires Explicit Confirmation: Please confirm execution of real-capital live order.',
           rejectionCode: 'LIVE_CONFIRMATION_REQUIRED',
         };
-        this.cacheIdempotency(req.idempotencyKey, res);
+        if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
 
@@ -150,11 +177,12 @@ export class InstitutionalOrderService extends EventEmitter {
         const res: OrderExecutionResult = {
           success: false,
           orderId,
+          orderReference,
           state: 'REJECTED',
           error: 'Broker Not Connected: Live trading requires an active, verified institutional broker connection.',
           rejectionCode: 'BROKER_NOT_CONNECTED',
         };
-        this.cacheIdempotency(req.idempotencyKey, res);
+        if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
     }
@@ -164,11 +192,12 @@ export class InstitutionalOrderService extends EventEmitter {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'REJECTED',
         error: `SAFETY_LOCK_ENGAGED: Account ${req.accountId} is locked by Broker Reconciliation Engine due to detected state desynchronization. Order execution blocked for financial safety.`,
         rejectionCode: 'RECONCILIATION_LOCK_ENGAGED',
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
@@ -189,12 +218,13 @@ export class InstitutionalOrderService extends EventEmitter {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'REJECTED',
         error: riskCheck.rejectionReason || 'Order rejected by Risk Engine',
         rejectionCode: riskCheck.rejectionCode,
         riskAssessment: riskCheck,
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
@@ -206,11 +236,12 @@ export class InstitutionalOrderService extends EventEmitter {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'REJECTED',
         error: `Live market pricing feed is currently unavailable for ${symbol}.`,
         rejectionCode: 'PRICING_FEED_UNAVAILABLE',
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
@@ -218,11 +249,12 @@ export class InstitutionalOrderService extends EventEmitter {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'REJECTED',
         error: `Cannot execute live order: Market data feed is in ${quote.feedStatus} state.`,
         rejectionCode: 'MARKET_FEED_NOT_LIVE',
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
@@ -231,38 +263,93 @@ export class InstitutionalOrderService extends EventEmitter {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'REJECTED',
         error: 'Market data is stale. Order rejected to protect against slippage.',
         rejectionCode: 'MARKET_DATA_STALE',
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
-    // 4. Execution Price with Standard Slippage
+    // 4. Execution Price with Standard Institutional Slippage
     const baseEntry = req.type === 'BUY' ? quote.ask : quote.bid;
     const slippageUnits = 0.2 / config.pipMultiplier;
     const executionPrice = parseFloat(
       (req.type === 'BUY' ? baseEntry + slippageUnits : baseEntry - slippageUnits).toFixed(config.digits)
     );
 
-    const positionId = `POS-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    const positionId = generateUuid();
     const initialCommission = parseFloat((-this.commissionPerLot * req.lots).toFixed(2));
-    
+
     if (isProduction() && (!req.userId || req.userId.trim() === '')) {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'REJECTED',
         error: 'AUTHENTICATION_REQUIRED: Order execution requires an authenticated user identity in production.',
         rejectionCode: 'AUTHENTICATION_REQUIRED',
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
-    const effectiveUserId = req.userId || 'USR-LOCAL-TEST';
-    const effectiveAccountId = req.accountId || (req.userId ? `ACC-${req.userId}` : 'ACC-LOCAL-TEST');
+    // 5. Broker Execution (if Live)
+    let brokerOrderId: string | undefined = undefined;
+    if (isLive && req.userId) {
+      try {
+        const brokerExec = await brokerManager.executeOrder({
+          symbol,
+          type: req.type,
+          lots: req.lots,
+          price: executionPrice,
+          stopLoss: req.stopLoss,
+          takeProfit: req.takeProfit,
+        });
+
+        if (!brokerExec.success) {
+          // Check for broker timeout or unknown network state
+          if (brokerExec.error?.includes('TIMEOUT') || brokerExec.error?.includes('NETWORK') || brokerExec.error?.includes('UNKNOWN')) {
+            brokerReconciliationEngine.scheduleReconciliation(effectiveAccountId, orderId);
+            const res: OrderExecutionResult = {
+              success: false,
+              orderId,
+              orderReference,
+              state: 'PENDING_RECONCILIATION',
+              error: `BROKER_UNKNOWN_STATE: ${brokerExec.error}. Order placed in reconciliation queue; refusing blind retry.`,
+              rejectionCode: 'PENDING_RECONCILIATION',
+            };
+            if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+            return res;
+          }
+
+          const res: OrderExecutionResult = {
+            success: false,
+            orderId,
+            orderReference,
+            state: 'REJECTED',
+            error: `Broker execution rejected: ${brokerExec.error}`,
+            rejectionCode: 'BROKER_REJECTED',
+          };
+          if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+          return res;
+        }
+        brokerOrderId = brokerExec.brokerOrderId;
+      } catch (err: any) {
+        brokerReconciliationEngine.scheduleReconciliation(effectiveAccountId, orderId);
+        const res: OrderExecutionResult = {
+          success: false,
+          orderId,
+          orderReference,
+          state: 'PENDING_RECONCILIATION',
+          error: `BROKER_ERROR: ${err.message}. Order transition to PENDING_RECONCILIATION for state audit.`,
+          rejectionCode: 'PENDING_RECONCILIATION',
+        };
+        if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+        return res;
+      }
+    }
 
     const newPosition: StoredPosition = {
       id: positionId,
@@ -291,47 +378,87 @@ export class InstitutionalOrderService extends EventEmitter {
       strategyName: req.strategyName || 'Institutional Manual Execution',
     };
 
-    // 5. Update Database State (PostgreSQL authoritative execution if active)
+    // 6. PostgreSQL Authoritative Atomic Transaction
     if (isProduction() && !postgresBridge.isPostgresActive()) {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
+        orderReference,
         state: 'FAILED',
         error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
         rejectionCode: 'DATABASE_UNAVAILABLE',
       };
-      this.cacheIdempotency(req.idempotencyKey, res);
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
     if (postgresBridge.isPostgresActive() && req.userId) {
       try {
-        postgresBridge.withUserTransaction(req.userId, async (client) => {
-          // Lock account row
-          await client.query(
-            'SELECT id, balance FROM trading_accounts WHERE user_id = $1 FOR UPDATE',
+        await postgresBridge.withUserTransaction(req.userId, async (client) => {
+          // Lock account row for update
+          const accRes = await client.query(
+            'SELECT id, balance, equity, margin, free_margin FROM trading_accounts WHERE user_id = $1 FOR UPDATE',
             [req.userId]
           );
-          // Insert order record
+          const dbTradingAccountId = accRes.rows.length > 0 ? accRes.rows[0].id : effectiveAccountId;
+
+          // Insert order record with strict UUID, idempotency key, and status FILLED
           await client.query(
-            `INSERT INTO orders (id, user_id, symbol, side, order_type, lots, price, status, created_at)
-             VALUES ($1, $2, $3, $4, 'MARKET', $5, $6, 'FILLED', NOW())`,
-            [orderId, req.userId, symbol, req.type, req.lots, executionPrice]
-          );
-          // Insert position record
-          await client.query(
-            `INSERT INTO positions (
-              id, user_id, symbol, side, lots, entry_price, current_price,
-              stop_loss, take_profit, commission, swap, unrealized_pnl, status, open_time
+            `INSERT INTO orders (
+              id, idempotency_key, user_id, trading_account_id, symbol, side, order_type,
+              lots, requested_price, execution_price, filled_lots, status, broker_order_id, created_at, updated_at
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $6,
-              $7, $8, $9, 0, $9, 'OPEN', NOW()
+              $1, $2, $3, $4, $5, $6, 'MARKET',
+              $7, $8, $8, $7, 'FILLED', $9, NOW(), NOW()
             )`,
             [
-              positionId, req.userId, symbol, req.type, req.lots, executionPrice,
-              req.stopLoss || null, req.takeProfit || null, initialCommission
+              orderId,
+              req.idempotencyKey || `IDEMP-${orderId}`,
+              req.userId,
+              dbTradingAccountId,
+              symbol,
+              req.type,
+              req.lots,
+              executionPrice,
+              brokerOrderId || null,
             ]
           );
+
+          // Insert position record matching PostgreSQL schema
+          await client.query(
+            `INSERT INTO positions (
+              id, user_id, trading_account_id, order_id, symbol, side, lots,
+              open_price, current_price, stop_loss, take_profit, take_profit_2, take_profit_3,
+              trailing_stop_active, trailing_stop_pips, is_break_even, floating_pnl, pnl_pips,
+              commission, swap, status, strategy_name, signal_id, open_time, updated_at
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7,
+              $8, $8, $9, $10, $11, $12,
+              $13, $14, false, $15, 0.0,
+              $16, 0.0, 'OPEN', $17, $18, NOW(), NOW()
+            )`,
+            [
+              positionId,
+              req.userId,
+              dbTradingAccountId,
+              orderId,
+              symbol,
+              req.type,
+              req.lots,
+              executionPrice,
+              req.stopLoss || null,
+              req.takeProfit || null,
+              req.takeProfit2 || null,
+              req.takeProfit3 || null,
+              Boolean(req.trailingStopActive),
+              req.trailingStopPips || 15,
+              initialCommission,
+              initialCommission,
+              req.strategyName || 'Institutional Manual Execution',
+              req.signalId || null,
+            ]
+          );
+
           // Insert audit log
           await client.query(
             `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
@@ -344,17 +471,19 @@ export class InstitutionalOrderService extends EventEmitter {
           const res: OrderExecutionResult = {
             success: false,
             orderId,
+            orderReference,
             state: 'FAILED',
             error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
             rejectionCode: 'DATABASE_TRANSACTION_FAILED',
           };
-          this.cacheIdempotency(req.idempotencyKey, res);
+          if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
           return res;
         }
         console.warn('[PostgreSQL OrderService] Transaction error:', err);
       }
     }
 
+    // 7. Update Local Projection / In-Memory State AFTER DB Success
     const currentPositions = tradingDb.getOpenPositions();
     const updatedPositions = [newPosition, ...currentPositions];
     tradingDb.setOpenPositions(updatedPositions);
@@ -371,40 +500,34 @@ export class InstitutionalOrderService extends EventEmitter {
     const result: OrderExecutionResult = {
       success: true,
       orderId,
+      orderReference,
       state: 'FILLED',
       position: newPosition,
       riskAssessment: riskCheck,
     };
 
-    this.cacheIdempotency(req.idempotencyKey, result);
+    if (req.idempotencyKey) {
+      await idempotencyRepository.complete(req.idempotencyKey, result);
+    }
+
     return result;
   }
 
-  private cacheIdempotency(key?: string, result?: OrderExecutionResult) {
-    if (key && result) {
-      this.processedIdempotencyKeys.set(key, { result, timestamp: Date.now() });
-      if (this.processedIdempotencyKeys.size > 2000) {
-        const oldestKey = this.processedIdempotencyKeys.keys().next().value;
-        if (oldestKey) this.processedIdempotencyKeys.delete(oldestKey);
-      }
-    }
-  }
-
   /**
-   * Close or partially close an open position with strict ownership verification
+   * Close or partially close an open position with strict ownership verification and atomic DB settlement
    */
-  public closePosition(
+  public async closePosition(
     positionId: string,
     partialLots?: number,
     reason: string = 'Manual Liquidation',
     requestingUserId?: string,
     isAdmin: boolean = false
-  ): {
+  ): Promise<{
     success: boolean;
     error?: string;
     realizedPnl?: number;
     journalEntry?: JournalEntry;
-  } {
+  }> {
     const positions = tradingDb.getOpenPositions();
     const posIndex = positions.findIndex(p => p.id === positionId);
 
@@ -452,8 +575,12 @@ export class InstitutionalOrderService extends EventEmitter {
     const durationHours = Math.floor(durationMins / 60);
     const durationFormatted = durationHours > 0 ? `${durationHours}h ${durationMins % 60}m` : `${durationMins}m`;
 
+    const tradeId = generateUuid();
+    const activeUserId = requestingUserId || pos.userId || 'USR-LOCAL-TEST';
+    const activeAccountId = pos.accountId || `ACC-${activeUserId}`;
+
     const journalEntry: JournalEntry = {
-      id: `TRD-${Date.now().toString().slice(-6)}`,
+      id: tradeId,
       userId: pos.userId,
       accountId: pos.accountId,
       positionId: pos.id,
@@ -495,32 +622,61 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
-      const activeUserId = requestingUserId || pos.userId;
       try {
-        postgresBridge.withUserTransaction(activeUserId, async (client) => {
-          await client.query('SELECT id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+        await postgresBridge.withUserTransaction(activeUserId, async (client) => {
+          await client.query('SELECT id, user_id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+
+          // Insert into trades table matching schema.sql columns
           await client.query(
             `INSERT INTO trades (
-              id, user_id, symbol, side, lots, entry_price, exit_price,
-              realized_pnl, commission, swap, open_time, close_time
+              id, user_id, trading_account_id, position_id, symbol, side, lots,
+              entry_price, exit_price, stop_loss, take_profit, gross_pnl, commission,
+              swap, net_pnl, pnl_pips, pnl_percent, r_multiple, duration_ms, exit_reason,
+              strategy_name, market_regime, open_time, close_time
             ) VALUES (
-              gen_random_uuid(), $1, $2, $3, $4, $5, $6,
-              $7, $8, $9, to_timestamp($10 / 1000.0), NOW()
+              $1, $2, $3, $4, $5, $6, $7,
+              $8, $9, $10, $11, $12, $13,
+              $14, $15, $16, $17, $18, $19, $20,
+              $21, $22, TO_TIMESTAMP($23 / 1000.0), NOW()
             )`,
             [
-              activeUserId, pos.symbol, pos.type, closingLots, pos.openPrice, currentPrice,
-              netPnl, closingCommission, pos.swap, pos.openTime
+              tradeId,
+              activeUserId,
+              activeAccountId,
+              positionId,
+              pos.symbol,
+              pos.type,
+              closingLots,
+              pos.openPrice,
+              currentPrice,
+              pos.stopLoss || null,
+              pos.takeProfit || null,
+              grossPnl,
+              closingCommission,
+              pos.swap,
+              netPnl,
+              pipDelta,
+              journalEntry.pnlPercent,
+              journalEntry.rMultiple,
+              durationMs,
+              journalEntry.exitReason,
+              pos.strategyName || 'Institutional Manual Execution',
+              journalEntry.marketRegime,
+              pos.openTime,
             ]
           );
+
           if (isPartial) {
-            await client.query('UPDATE positions SET lots = lots - $1 WHERE id = $2', [closingLots, positionId]);
+            await client.query('UPDATE positions SET lots = lots - $1, updated_at = NOW() WHERE id = $2', [closingLots, positionId]);
           } else {
-            await client.query("UPDATE positions SET status = 'CLOSED' WHERE id = $1", [positionId]);
+            await client.query("UPDATE positions SET status = 'CLOSED', updated_at = NOW() WHERE id = $1", [positionId]);
           }
+
           await client.query(
-            'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1 WHERE user_id = $2',
+            'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1, updated_at = NOW() WHERE user_id = $2',
             [netPnl, activeUserId]
           );
+
           await client.query(
             `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
              VALUES (gen_random_uuid(), $1, 'POSITION_CLOSED', 'POSITION', $2, 'INFO', $3, NOW())`,
@@ -534,11 +690,11 @@ export class InstitutionalOrderService extends EventEmitter {
             error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
           };
         }
-        console.warn('[PostgreSQL OrderService] Transaction error:', err);
+        console.warn('[PostgreSQL OrderService] Close position transaction error:', err);
       }
     }
 
-    // Update account balance
+    // Update account balance in memory
     const acc = tradingDb.getAccount();
     const newBalance = parseFloat((acc.balance + netPnl).toFixed(2));
     tradingDb.updateAccount({
@@ -547,7 +703,7 @@ export class InstitutionalOrderService extends EventEmitter {
       dailyPnlPercent: parseFloat((((acc.dailyPnl + netPnl) / 100000) * 100).toFixed(2)),
     });
 
-    // Add to journal
+    // Add to journal in memory
     tradingDb.addJournalEntry(journalEntry);
 
     if (isPartial) {
@@ -577,10 +733,10 @@ export class InstitutionalOrderService extends EventEmitter {
   /**
    * Scoped liquidation across all positions or specific target with strict authorization
    */
-  public liquidateAllPositions(
+  public async liquidateAllPositions(
     reason: string = 'Emergency Liquidation',
     filter?: { userId?: string; accountId?: string; isAdmin?: boolean }
-  ): { closedCount: number; realizedPnl: number } {
+  ): Promise<{ closedCount: number; realizedPnl: number }> {
     const allPositions = [...tradingDb.getOpenPositions()];
     const targetPositions = allPositions.filter(p => {
       if (filter?.isAdmin && !filter?.userId && !filter?.accountId) {
@@ -599,7 +755,7 @@ export class InstitutionalOrderService extends EventEmitter {
     let totalPnl = 0;
 
     for (const p of targetPositions) {
-      const res = this.closePosition(p.id, undefined, reason, filter?.userId, filter?.isAdmin);
+      const res = await this.closePosition(p.id, undefined, reason, filter?.userId, filter?.isAdmin);
       if (res.success) {
         closedCount++;
         totalPnl += res.realizedPnl || 0;
@@ -615,7 +771,7 @@ export class InstitutionalOrderService extends EventEmitter {
     }, 1000);
   }
 
-  private evaluateActivePositions() {
+  private async evaluateActivePositions() {
     const positions = tradingDb.getOpenPositions();
     if (positions.length === 0) return;
 
@@ -647,7 +803,7 @@ export class InstitutionalOrderService extends EventEmitter {
       if (pos.stopLoss > 0) {
         const slHit = pos.type === 'BUY' ? currentPrice <= pos.stopLoss : currentPrice >= pos.stopLoss;
         if (slHit) {
-          this.closePosition(pos.id, undefined, 'Stop Loss (SL) Triggered');
+          await this.closePosition(pos.id, undefined, 'Stop Loss (SL) Triggered');
           hasChanges = true;
           continue;
         }
@@ -657,7 +813,7 @@ export class InstitutionalOrderService extends EventEmitter {
       if (pos.takeProfit > 0) {
         const tpHit = pos.type === 'BUY' ? currentPrice >= pos.takeProfit : currentPrice <= pos.takeProfit;
         if (tpHit) {
-          this.closePosition(pos.id, undefined, 'Take Profit (TP) Triggered');
+          await this.closePosition(pos.id, undefined, 'Take Profit (TP) Triggered');
           hasChanges = true;
           continue;
         }
@@ -700,4 +856,3 @@ export class InstitutionalOrderService extends EventEmitter {
 }
 
 export const orderService = new InstitutionalOrderService();
-

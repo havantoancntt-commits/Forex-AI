@@ -68,14 +68,14 @@ describe('ProductionTruthPolicy & Fail-Closed Forensic Tests', () => {
     }).toThrow(/BROKER_FILL_TICKET_MISSING/);
   });
 
-  it('Broker Reconciliation: fails closed and blocks orders when account is locked by reconciliation engine', () => {
+  it('Broker Reconciliation: fails closed and blocks orders when account is locked by reconciliation engine', async () => {
     const testAccountId = 'ACC-LOCKED-001';
     
     // Simulate detected balance mismatch -> lock account
     brokerReconciliationEngine.lockAccount(testAccountId, 'Balance desynchronization detected during drift audit');
     expect(brokerReconciliationEngine.isAccountLocked(testAccountId)).toBe(true);
 
-    const orderRes = orderService.submitOrder({
+    const orderRes = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -94,8 +94,8 @@ describe('ProductionTruthPolicy & Fail-Closed Forensic Tests', () => {
     expect(brokerReconciliationEngine.isAccountLocked(testAccountId)).toBe(false);
   });
 
-  it('Tenant Isolation: user cannot close position owned by another user', () => {
-    const userAOrder = orderService.submitOrder({
+  it('Tenant Isolation: user cannot close position owned by another user', async () => {
+    const userAOrder = await orderService.submitOrder({
       symbol: 'EURUSD',
       type: 'BUY',
       lots: 0.1,
@@ -110,7 +110,7 @@ describe('ProductionTruthPolicy & Fail-Closed Forensic Tests', () => {
     const positionId = userAOrder.position!.id;
 
     // Tenant B attempts to close Tenant A's position
-    const closeAttempt = orderService.closePosition(
+    const closeAttempt = await orderService.closePosition(
       positionId,
       undefined,
       'Unauthorized Cross-Tenant Close',
@@ -122,7 +122,7 @@ describe('ProductionTruthPolicy & Fail-Closed Forensic Tests', () => {
     expect(closeAttempt.error).toContain('FORBIDDEN: Position ownership verification failed');
 
     // Tenant A successfully closes own position
-    const legitimateClose = orderService.closePosition(
+    const legitimateClose = await orderService.closePosition(
       positionId,
       undefined,
       'Authorized Close',

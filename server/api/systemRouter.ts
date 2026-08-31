@@ -83,14 +83,14 @@ systemRouter.post(
   '/kill-switch/activate',
   authenticateUser,
   requireRole(['admin', 'risk_manager']),
-  (req: AuthenticatedRequest, res: Response) => {
+  async (req: AuthenticatedRequest, res: Response) => {
     const { scope = 'GLOBAL', targetId = 'ALL', reason = 'Manual Emergency Action', liquidateOpenPositions = false } = req.body;
 
     riskEngine.activateKillSwitch(scope, targetId, reason);
 
     let liquidatedResult;
     if (liquidateOpenPositions) {
-      liquidatedResult = orderService.liquidateAllPositions(`Emergency Kill Switch [${scope} - ${targetId}]: ${reason}`, {
+      liquidatedResult = await orderService.liquidateAllPositions(`Emergency Kill Switch [${scope} - ${targetId}]: ${reason}`, {
         isAdmin: true,
       });
     }
