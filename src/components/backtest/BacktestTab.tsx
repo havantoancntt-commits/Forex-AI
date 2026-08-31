@@ -369,7 +369,11 @@ export const BacktestTab: React.FC = () => {
                 </div>
                 <div className="bg-[#16171A] p-2 rounded border border-white/5 flex justify-between items-center text-[10px]">
                   <span className="text-white/40">Parameter Stability Score:</span>
-                  <span className="text-[#00FF88] font-bold">{Math.round((result.walkForwardAnalysis.parameterStability || 0.8) * 100)}%</span>
+                  <span className="text-[#00FF88] font-bold">
+                    {result.walkForwardAnalysis.parameterStability !== undefined
+                      ? `${Math.round(result.walkForwardAnalysis.parameterStability * 100)}%`
+                      : 'N/A'}
+                  </span>
                 </div>
               </div>
             )}

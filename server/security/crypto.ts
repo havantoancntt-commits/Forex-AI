@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { tradingDb } from '../infrastructure/database/tradingDb';
 
 let devRuntimeJwtSecret: string | null = null;
 let devRuntimeEncryptionKey: string | null = null;
@@ -44,19 +45,36 @@ export interface UserTokenPayload {
   iat: number;
 }
 
-// In-memory token revocation blacklist (synced with persistent security store)
-const revokedTokenIds = new Set<string>();
+// In-memory fast cache for revoked tokens
+const memoryRevokedJtis = new Set<string>();
 
-export function revokeToken(jti: string): void {
-  if (jti) {
-    revokedTokenIds.add(jti);
+export function revokeToken(jti: string, userId?: string, expiresAt?: number, reason?: string): void {
+  if (!jti) return;
+  memoryRevokedJtis.add(jti);
+  try {
+    tradingDb.addRevokedToken(jti, userId, expiresAt, reason);
+  } catch (err) {
+    console.error('[Crypto] Error persisting revoked token:', err);
   }
 }
 
 export function isTokenRevoked(jti?: string): boolean {
   if (!jti) return false;
-  return revokedTokenIds.has(jti);
+  if (memoryRevokedJtis.has(jti)) return true;
+  try {
+    const inDb = tradingDb.isTokenRevoked(jti);
+    if (inDb) {
+      memoryRevokedJtis.add(jti);
+      return true;
+    }
+  } catch {
+    // Fallback to in-memory check
+  }
+  return false;
 }
+
+const ALLOWED_ROLES = new Set(['trader', 'analyst', 'risk_manager', 'admin', 'demo_trader']);
+const ALLOWED_TIERS = new Set(['FREE', 'VIP_TIER_1', 'VIP_TIER_2', 'INSTITUTIONAL']);
 
 /**
  * Generates a signed JWT HMAC SHA-256 token with strict claims (iss, aud, jti, exp, iat)
@@ -108,7 +126,7 @@ export function generateDemoToken(sessionId?: string): string {
 }
 
 /**
- * Verifies and decodes a signed token with strict algorithm enforcement and revocation check
+ * Verifies and decodes a signed token with strict algorithm, claims, structure enforcement and revocation check
  */
 export function verifyAuthToken(token: string): UserTokenPayload | null {
   try {
@@ -117,6 +135,7 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
     if (parts.length !== 3) return null;
 
     const [headerB64, payloadB64, signature] = parts;
+    if (!headerB64 || !payloadB64 || !signature) return null;
 
     // Strict Header & Algorithm Verification (prevent alg: none or algorithm confusion)
     const headerJson = Buffer.from(headerB64, 'base64url').toString('utf-8');
@@ -141,16 +160,38 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
     const payloadJson = Buffer.from(payloadB64, 'base64url').toString('utf-8');
     const payload: UserTokenPayload = JSON.parse(payloadJson);
 
-    // Expiration & Not Before validation
+    // 1. Validate required fields
+    if (!payload.userId || typeof payload.userId !== 'string' || payload.userId.trim() === '') {
+      return null;
+    }
+    if (!payload.email || typeof payload.email !== 'string' || !payload.email.includes('@')) {
+      return null;
+    }
+    if (!payload.role || !ALLOWED_ROLES.has(payload.role)) {
+      return null;
+    }
+    if (!payload.vipTier || !ALLOWED_TIERS.has(payload.vipTier)) {
+      return null;
+    }
+
+    // 2. Issuer & Audience claims
+    if (payload.iss && payload.iss !== 'forex-ai-auth') {
+      return null;
+    }
+    if (payload.aud && payload.aud !== 'forex-ai-api') {
+      return null;
+    }
+
+    // 3. Expiration & Not Before validation
     const now = Math.floor(Date.now() / 1000);
-    if (payload.exp && payload.exp < now) {
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp < now) {
       return null; // Expired
     }
-    if (payload.iat && payload.iat > now + 60) {
+    if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat > now + 60) {
       return null; // Issued in future (clock skew tolerance 60s)
     }
 
-    // Token Revocation Check
+    // 4. Token Revocation Check
     if (payload.jti && isTokenRevoked(payload.jti)) {
       return null;
     }

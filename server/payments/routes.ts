@@ -365,15 +365,17 @@ paymentRouter.post('/blockchain', async (req: Request, res: Response) => {
       }
       const secret = process.env.BLOCKCHAIN_WEBHOOK_SECRET || WEBHOOK_SECRET;
       const computedHex = crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
-      const cleanSig = rawSignature.replace('sha256=', '');
+      const cleanSig = rawSignature.replace(/^sha256=/, '').trim();
 
-      const sigBuf = Buffer.from(cleanSig);
-      const compBuf = Buffer.from(computedHex);
+      try {
+        const sigBuf = Buffer.from(cleanSig, 'hex');
+        const compBuf = Buffer.from(computedHex, 'hex');
 
-      if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
-        if (cleanSig !== computedHex) {
+        if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
           return res.status(403).json({ error: 'Invalid HMAC webhook signature' });
         }
+      } catch {
+        return res.status(403).json({ error: 'Invalid HMAC webhook signature format' });
       }
     }
 

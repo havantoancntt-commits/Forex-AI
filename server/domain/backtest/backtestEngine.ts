@@ -622,51 +622,93 @@ export class InstitutionalBacktestEngine {
 
     const avgEff = windows.length > 0
       ? parseFloat((windows.reduce((acc, w) => acc + w.efficiencyRatio, 0) / windows.length).toFixed(2))
-      : 0.85;
+      : 0;
 
     return {
       windows,
       averageEfficiencyRatio: avgEff,
-      isRobust: avgEff >= 0.55,
-      parameterStability: parseFloat((Math.min(1.0, Math.max(0.6, avgEff * 0.95))).toFixed(2)),
+      isRobust: windows.length > 0 && avgEff >= 0.55,
+      parameterStability: windows.length > 0 ? parseFloat((Math.min(1.0, Math.max(0.0, avgEff * 0.95))).toFixed(2)) : 0,
     };
   }
 
   /**
-   * Helper to simulate a small slice of candles
+   * Helper to simulate a small slice of candles with chronological bar evaluation (no lookahead)
    */
   private simulateSlice(slice: Candle[], config: BacktestConfig, pairConfig: any, initialBal: number): BacktestTrade[] {
+    if (!slice || slice.length < 30) return [];
     const closes = slice.map(c => c.close);
     const ema20 = technicalIndicatorEngine.calculateEMA(closes, 20);
     const ema50 = technicalIndicatorEngine.calculateEMA(closes, 50);
     const rsi14 = technicalIndicatorEngine.calculateRSI(closes, 14);
 
     const trades: BacktestTrade[] = [];
-    const pipMultiplier = pairConfig.pipMultiplier;
+    const pipMultiplier = pairConfig.pipMultiplier || 10000;
     const pipValueUSD = 10.0;
+    let inPos: { entryPrice: number; stopLoss: number; takeProfit: number; lots: number; entryTime: number; entryIdx: number } | null = null;
+    let curBal = initialBal;
 
-    for (let i = 20; i < slice.length - 2; i += 3) {
+    for (let i = 20; i < slice.length; i++) {
       const c = slice[i];
-      if (ema20[i] > ema50[i] && rsi14[i] > 50) {
-        const netPnl = (slice[i + 2].close - c.close) * pipMultiplier * pipValueUSD * 0.5 - 7.0;
-        trades.push({
-          tradeNumber: trades.length + 1,
-          type: 'BUY',
-          entryPrice: c.close,
-          exitPrice: slice[i + 2].close,
-          stopLoss: c.close - 0.0020,
-          takeProfit: c.close + 0.0040,
-          lots: 0.5,
-          entryTime: c.timestamp,
-          exitTime: slice[i + 2].timestamp,
-          pnl: netPnl,
-          pnlPips: (slice[i + 2].close - c.close) * pipMultiplier,
-          pnlPercent: (netPnl / initialBal) * 100,
-          rMultiple: 1.5,
-          balanceAfter: initialBal + netPnl,
-          exitReason: 'WFA Slice Exit',
-          sampleType: 'IN_SAMPLE',
-        });
+      if (inPos) {
+        let isClosed = false;
+        let exitPrice = c.close;
+        let exitReason = 'Slice Horizon Expired';
+
+        // Intrabar SL check
+        if (c.low <= inPos.stopLoss) {
+          isClosed = true;
+          exitPrice = inPos.stopLoss;
+          exitReason = 'Stop Loss (SL)';
+        } else if (c.high >= inPos.takeProfit) {
+          isClosed = true;
+          exitPrice = inPos.takeProfit;
+          exitReason = 'Take Profit (TP)';
+        } else if (i - inPos.entryIdx >= 20) {
+          isClosed = true;
+          exitPrice = c.close;
+          exitReason = 'Time Exit';
+        }
+
+        if (isClosed) {
+          const deltaPrice = exitPrice - inPos.entryPrice;
+          const grossPnl = deltaPrice * pipMultiplier * pipValueUSD * inPos.lots;
+          const netPnl = parseFloat((grossPnl - 7.0 * inPos.lots).toFixed(2));
+          curBal += netPnl;
+
+          trades.push({
+            tradeNumber: trades.length + 1,
+            type: 'BUY',
+            entryPrice: inPos.entryPrice,
+            exitPrice,
+            stopLoss: inPos.stopLoss,
+            takeProfit: inPos.takeProfit,
+            lots: inPos.lots,
+            entryTime: inPos.entryTime,
+            exitTime: c.timestamp,
+            pnl: netPnl,
+            pnlPips: parseFloat((deltaPrice * pipMultiplier).toFixed(1)),
+            pnlPercent: parseFloat(((netPnl / initialBal) * 100).toFixed(2)),
+            rMultiple: inPos.stopLoss < inPos.entryPrice ? parseFloat((deltaPrice / (inPos.entryPrice - inPos.stopLoss)).toFixed(2)) : 0,
+            balanceAfter: curBal,
+            exitReason,
+            sampleType: 'IN_SAMPLE',
+          });
+          inPos = null;
+        }
+      } else if (i < slice.length - 1) {
+        if (ema20[i] > ema50[i] && rsi14[i] > 50 && rsi14[i] < 70) {
+          const slDist = 0.0020;
+          const tpDist = 0.0040;
+          inPos = {
+            entryPrice: c.close,
+            stopLoss: c.close - slDist,
+            takeProfit: c.close + tpDist,
+            lots: 0.5,
+            entryTime: c.timestamp,
+            entryIdx: i,
+          };
+        }
       }
     }
     return trades;

@@ -112,6 +112,14 @@ export interface UserProfile {
   }>;
 }
 
+export interface RevokedToken {
+  jti: string;
+  userId?: string;
+  revokedAt: number;
+  expiresAt: number;
+  reason?: string;
+}
+
 export interface TradingDbSchema {
   version: string;
   lastUpdated: string;
@@ -122,6 +130,7 @@ export interface TradingDbSchema {
   journalLogs: JournalEntry[];
   deletedJournalBuffer: JournalEntry[];
   auditLogs: Array<{ id: string; time: string; message: string; type: string }>;
+  revokedTokens?: RevokedToken[];
 }
 
 const DB_DIR = path.join(process.cwd(), 'data');
@@ -346,6 +355,7 @@ class TradingDatabase {
       journalLogs: isProd ? [] : [...INITIAL_JOURNAL_SEED],
       deletedJournalBuffer: [],
       auditLogs: [],
+      revokedTokens: [],
     };
     this.init();
   }
@@ -659,6 +669,42 @@ class TradingDatabase {
       this.state.auditLogs = this.state.auditLogs.slice(0, 100);
     }
     this.schedulePersist();
+  }
+
+  // ---- Token Revocation Management (Persistent Blacklist) ----
+  public addRevokedToken(jti: string, userId?: string, expiresAt?: number, reason?: string): void {
+    if (!jti) return;
+    if (!this.state.revokedTokens) this.state.revokedTokens = [];
+    
+    // Filter existing duplicate
+    this.state.revokedTokens = this.state.revokedTokens.filter(t => t.jti !== jti);
+    
+    const now = Date.now();
+    const exp = expiresAt || now + 86400000 * 7;
+    
+    this.state.revokedTokens.push({
+      jti,
+      userId,
+      revokedAt: now,
+      expiresAt: exp,
+      reason: reason || 'Token revoked',
+    });
+
+    // Cleanup expired tokens
+    this.cleanupRevokedTokens();
+    this.schedulePersist();
+  }
+
+  public isTokenRevoked(jti?: string): boolean {
+    if (!jti || !this.state.revokedTokens) return false;
+    const now = Date.now();
+    return this.state.revokedTokens.some(t => t.jti === jti && t.expiresAt > now);
+  }
+
+  public cleanupRevokedTokens(): void {
+    if (!this.state.revokedTokens) return;
+    const now = Date.now();
+    this.state.revokedTokens = this.state.revokedTokens.filter(t => t.expiresAt > now);
   }
 }
 

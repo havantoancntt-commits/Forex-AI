@@ -7,7 +7,8 @@ import dotenv from 'dotenv';
 import { paymentRouter } from './server/payments/routes';
 import { copyTradingRouter } from './server/copytrading/routes';
 import { securityHeadersMiddleware } from './server/security/headers';
-import { generalRateLimiter } from './server/security/rateLimiter';
+import { generalRateLimiter, backtestRateLimiter } from './server/security/rateLimiter';
+import { BacktestRequestSchema, validateBody } from './server/security/validation';
 import { v1Router } from './server/api/v1Router';
 import { marketRouter } from './server/api/marketRouter';
 import { tradingRouter } from './server/api/tradingRouter';
@@ -44,7 +45,10 @@ async function startServer() {
   // 3. Request-ID & Security Headers Middleware
   app.disable('x-powered-by');
   app.use((req: Request, res: Response, next: NextFunction) => {
-    const reqId = (req.headers['x-request-id'] as string) || crypto.randomUUID();
+    const rawReqId = req.headers['x-request-id'];
+    const reqId = (typeof rawReqId === 'string' && /^[a-zA-Z0-9_\-]{8,64}$/.test(rawReqId))
+      ? rawReqId
+      : crypto.randomUUID();
     (req as any).id = reqId;
     res.setHeader('X-Request-Id', reqId);
     next();
@@ -115,88 +119,98 @@ async function startServer() {
   app.use('/api/copytrading', copyTradingRouter);
 
   // Backtest direct compatibility
-  app.post('/api/backtest/run', (req: Request, res: Response) => {
-    const {
-      symbol = 'EURUSD',
-      timeframe = 'H1',
-      strategyName = 'AI SMC Liquidity Scalper',
-      startingCapital = 100000,
-      riskPerTrade = 1.0,
-      spreadPips = 1.2,
-      slippagePips = 0.3,
-    } = req.body || {};
+  app.post(
+    '/api/backtest/run',
+    backtestRateLimiter.middleware(15, 60000),
+    validateBody(BacktestRequestSchema),
+    (req: Request, res: Response) => {
+      const {
+        symbol = 'EURUSD',
+        timeframe = 'H1',
+        strategyId = 'smc_liquidity',
+        strategyName,
+        initialBalance = 100000,
+        riskPerTrade = 1.0,
+        spreadPips = 1.2,
+        commissionPerLot = 7.0,
+        slippagePips = 0.3,
+        enableMonteCarlo = true,
+        enableWalkForward = true,
+      } = req.body || {};
 
-    const result = backtestEngine.runBacktest({
-      strategyId: strategyName,
-      symbol,
-      timeframe: timeframe as any,
-      initialBalance: Number(startingCapital) || 100000,
-      riskPerTrade: Number(riskPerTrade) || 1.0,
-      spreadPips: Number(spreadPips) || 1.2,
-      commissionPerLot: 7.0,
-      slippagePips: Number(slippagePips) || 0.3,
-      enableMonteCarlo: true,
-    });
+      const result = backtestEngine.runBacktest({
+        strategyId: strategyName || strategyId,
+        symbol,
+        timeframe: timeframe as any,
+        initialBalance: Number(initialBalance) || 100000,
+        riskPerTrade: Number(riskPerTrade) || 1.0,
+        spreadPips: Number(spreadPips) || 1.2,
+        commissionPerLot: Number(commissionPerLot) || 7.0,
+        slippagePips: Number(slippagePips) || 0.3,
+        enableMonteCarlo: Boolean(enableMonteCarlo),
+        enableWalkForward: Boolean(enableWalkForward),
+      });
 
-    // Calculate consecutive wins & losses dynamically
-    let consecutiveWins = 0;
-    let maxConsecWins = 0;
-    let consecutiveLosses = 0;
-    let maxConsecLosses = 0;
-    for (const t of result.trades) {
-      if (t.pnl > 0) {
-        consecWins();
-        consecutiveLosses = 0;
-        if (consecutiveWins > maxConsecWins) maxConsecWins = consecutiveWins;
-      } else {
-        consecutiveLosses++;
-        consecutiveWins = 0;
-        if (consecutiveLosses > maxConsecLosses) maxConsecLosses = consecutiveLosses;
+      // Calculate consecutive wins & losses dynamically
+      let consecutiveWins = 0;
+      let maxConsecWins = 0;
+      let consecutiveLosses = 0;
+      let maxConsecLosses = 0;
+      for (const t of result.trades) {
+        if (t.pnl > 0) {
+          consecutiveWins++;
+          consecutiveLosses = 0;
+          if (consecutiveWins > maxConsecWins) maxConsecWins = consecutiveWins;
+        } else {
+          consecutiveLosses++;
+          consecutiveWins = 0;
+          if (consecutiveLosses > maxConsecLosses) maxConsecLosses = consecutiveLosses;
+        }
       }
+
+      const avgWinUSD = result.winningTrades > 0
+        ? Math.round(result.trades.filter(t => t.pnl > 0).reduce((acc, t) => acc + t.pnl, 0) / result.winningTrades)
+        : 0;
+      const avgLossUSD = result.losingTrades > 0
+        ? Math.round(Math.abs(result.trades.filter(t => t.pnl < 0).reduce((acc, t) => acc + t.pnl, 0)) / result.losingTrades)
+        : 0;
+      const actualRR = avgLossUSD > 0 ? parseFloat((avgWinUSD / avgLossUSD).toFixed(2)) : (avgWinUSD > 0 ? null : 0);
+
+      const walkForwardEfficiency = result.walkForwardAnalysis
+        ? Math.round(result.walkForwardAnalysis.averageEfficiencyRatio * 100)
+        : (result.totalTrades > 0 ? 0 : null);
+
+      res.json({
+        config: { symbol, timeframe, strategyName: strategyName || strategyId, startingCapital: initialBalance, riskPerTrade, spreadPips, slippagePips },
+        totalTrades: result.totalTrades,
+        winningTrades: result.winningTrades,
+        losingTrades: result.losingTrades,
+        winRate: result.winRate,
+        profitFactor: result.profitFactor,
+        expectancyR: result.expectedPayoff,
+        netProfit: Math.round(result.netProfit),
+        roiPercent: result.netProfitPercent,
+        maxDrawdownPercent: result.maxDrawdownPercent,
+        maxDrawdownAmount: Math.round(result.maxDrawdownUSD),
+        sharpeRatio: result.sharpeRatio,
+        sortinoRatio: result.sortinoRatio,
+        averageWin: avgWinUSD,
+        averageLoss: avgLossUSD,
+        riskRewardAchieved: actualRR,
+        consecutiveWinsMax: maxConsecWins,
+        consecutiveLossesMax: maxConsecLosses,
+        equityCurve: result.equityCurve.map(e => ({
+          date: new Date(e.time).toISOString().split('T')[0],
+          balance: Math.round(e.balance),
+          drawdown: e.drawdownPercent,
+        })),
+        monteCarlo: result.monteCarlo,
+        walkForwardAnalysis: result.walkForwardAnalysis,
+        walkForwardEfficiency,
+        timestamp: Date.now(),
+      });
     }
-
-    function consecWins() {
-      consecutiveWins++;
-    }
-
-    const avgWinUSD = result.winningTrades > 0
-      ? Math.round(result.trades.filter(t => t.pnl > 0).reduce((acc, t) => acc + t.pnl, 0) / result.winningTrades)
-      : 0;
-    const avgLossUSD = result.losingTrades > 0
-      ? Math.round(Math.abs(result.trades.filter(t => t.pnl < 0).reduce((acc, t) => acc + t.pnl, 0)) / result.losingTrades)
-      : 0;
-    const actualRR = avgLossUSD > 0 ? parseFloat((avgWinUSD / avgLossUSD).toFixed(2)) : 2.0;
-
-    res.json({
-      config: { symbol, timeframe, strategyName, startingCapital, riskPerTrade, spreadPips, slippagePips },
-      totalTrades: result.totalTrades,
-      winningTrades: result.winningTrades,
-      losingTrades: result.losingTrades,
-      winRate: result.winRate,
-      profitFactor: result.profitFactor,
-      expectancyR: result.expectedPayoff,
-      netProfit: Math.round(result.netProfit),
-      roiPercent: result.netProfitPercent,
-      maxDrawdownPercent: result.maxDrawdownPercent,
-      maxDrawdownAmount: Math.round(result.maxDrawdownUSD),
-      sharpeRatio: result.sharpeRatio,
-      sortinoRatio: result.sortinoRatio,
-      averageWin: avgWinUSD,
-      averageLoss: avgLossUSD,
-      riskRewardAchieved: actualRR,
-      consecutiveWinsMax: maxConsecWins,
-      consecutiveLossesMax: maxConsecLosses,
-      equityCurve: result.equityCurve.map(e => ({
-        date: new Date(e.time).toISOString().split('T')[0],
-        balance: Math.round(e.balance),
-        drawdown: e.drawdownPercent,
-      })),
-      monteCarlo: result.monteCarlo,
-      walkForwardAnalysis: result.walkForwardAnalysis,
-      walkForwardEfficiency: result.walkForwardAnalysis ? Math.round(result.walkForwardAnalysis.averageEfficiencyRatio * 100) : 85,
-      timestamp: Date.now(),
-    });
-  });
+  );
 
   // 7. Global error handling middleware (No stack trace leaks)
   app.use((err: any, req: Request, res: Response, next: NextFunction) => {

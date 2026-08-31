@@ -85,3 +85,6 @@ export const generalRateLimiter = new MemoryRateLimiter(60000, 300); // 300 req 
 export const tradingOrderRateLimiter = new MemoryRateLimiter(60000, 60); // 60 order actions / min
 export const authRateLimiter = new MemoryRateLimiter(60000, 20); // 20 auth attempts / min
 export const paymentRateLimiter = new MemoryRateLimiter(60000, 30); // 30 payment checks / min
+export const backtestRateLimiter = new MemoryRateLimiter(60000, 15); // 15 backtest computations / min
+export const aiAdvisorRateLimiter = new MemoryRateLimiter(60000, 25); // 25 AI queries / min
+

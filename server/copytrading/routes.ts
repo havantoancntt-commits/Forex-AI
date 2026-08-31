@@ -226,7 +226,7 @@ copyTradingRouter.get('/user/dashboard', optionalAuth, (req, res) => {
     const totalFeesPaid = subscriptions.reduce((sum, s) => sum + s.performanceFeesPaidUSD, 0);
 
     const winningTrades = closedHistory.filter(t => t.pnlUSD > 0).length;
-    const winRate = closedHistory.length > 0 ? Number(((winningTrades / closedHistory.length) * 100).toFixed(1)) : 82.5;
+    const winRate = closedHistory.length > 0 ? Number(((winningTrades / closedHistory.length) * 100).toFixed(1)) : 0;
 
     res.json({
       success: true,

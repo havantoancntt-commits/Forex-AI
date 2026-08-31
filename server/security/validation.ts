@@ -51,20 +51,38 @@ export const RiskSettingsSchema = z.object({
 
 // Backtest Config Schema
 export const BacktestRequestSchema = z.object({
-  strategyId: z.string().min(1),
-  symbol: z.string().min(3).max(10).toUpperCase(),
+  strategyId: z.string().min(1).default('smc_liquidity'),
+  strategyName: z.string().optional(),
+  symbol: z.string().min(3).max(10).toUpperCase().default('EURUSD'),
   timeframe: z.enum(['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']).default('H1'),
-  initialBalance: z.number().min(100).max(10000000).default(100000),
+  initialBalance: z.number().finite().positive().min(100).max(10000000).optional(),
+  startingCapital: z.number().finite().positive().min(100).max(10000000).optional(),
   dateRange: z.object({
     from: z.string(),
     to: z.string(),
   }).optional(),
-  riskPerTrade: z.number().min(0.1).max(10).default(1.0),
-  spreadPips: z.number().min(0).max(20).default(1.2),
-  commissionPerLot: z.number().min(0).max(20).default(7.0),
-  slippagePips: z.number().min(0).max(10).default(0.3),
+  riskPerTrade: z.number().finite().positive().min(0.01).max(10).default(1.0),
+  riskPercent: z.number().finite().positive().min(0.01).max(10).optional(),
+  spreadPips: z.number().finite().min(0).max(50).default(1.2),
+  commissionPerLot: z.number().finite().min(0).max(100).default(7.0),
+  slippagePips: z.number().finite().min(0).max(50).default(0.3),
   enableMonteCarlo: z.boolean().default(true),
-});
+  enableWalkForward: z.boolean().default(true),
+}).transform((data) => ({
+  strategyId: data.strategyId || data.strategyName || 'smc_liquidity',
+  strategyName: data.strategyName || data.strategyId || 'smc_liquidity',
+  symbol: data.symbol,
+  timeframe: data.timeframe,
+  initialBalance: data.initialBalance || data.startingCapital || 100000,
+  startingCapital: data.initialBalance || data.startingCapital || 100000,
+  riskPerTrade: data.riskPerTrade || data.riskPercent || 1.0,
+  spreadPips: data.spreadPips,
+  commissionPerLot: data.commissionPerLot,
+  slippagePips: data.slippagePips,
+  enableMonteCarlo: data.enableMonteCarlo,
+  enableWalkForward: data.enableWalkForward,
+  dateRange: data.dateRange,
+}));
 
 // Auth / Login Schema
 export const LoginSchema = z.object({
@@ -83,9 +101,13 @@ export function validateBody<T>(schema: z.ZodSchema<T>) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const result = schema.safeParse(req.body);
     if (!result.success) {
+      const requestId = (req as any).id;
       res.status(400).json({
-        error: 'Validation failed',
+        error: 'Validation failed: Invalid request parameters',
+        code: 'VALIDATION_FAILED',
         details: result.error.format(),
+        requestId,
+        timestamp: Date.now(),
         status: 400,
       });
       return;

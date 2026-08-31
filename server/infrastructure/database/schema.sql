@@ -350,6 +350,17 @@ CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(user_id, st
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_equity_snapshots_account ON equity_snapshots(trading_account_id, snapshot_time DESC);
 
+-- 10b. REVOKED TOKENS (PERSISTENT JWT BLACKLIST)
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti VARCHAR(128) PRIMARY KEY,
+    user_id VARCHAR(128),
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    reason VARCHAR(255)
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_user ON revoked_tokens(user_id);
+
 -- 11. ROW LEVEL SECURITY (RLS) POLICIES
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trading_accounts ENABLE ROW LEVEL SECURITY;
