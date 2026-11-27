@@ -141,15 +141,21 @@ async function startServer() {
         enableWalkForward = true,
       } = req.body || {};
 
+      const parsedInitBal = Number(initialBalance);
+      const parsedRisk = Number(riskPerTrade);
+      const parsedSpread = Number(spreadPips);
+      const parsedComm = Number(commissionPerLot);
+      const parsedSlip = Number(slippagePips);
+
       const result = backtestEngine.runBacktest({
         strategyId: strategyName || strategyId,
         symbol,
         timeframe: timeframe as any,
-        initialBalance: Number(initialBalance) || 100000,
-        riskPerTrade: Number(riskPerTrade) || 1.0,
-        spreadPips: Number(spreadPips) || 1.2,
-        commissionPerLot: Number(commissionPerLot) || 7.0,
-        slippagePips: Number(slippagePips) || 0.3,
+        initialBalance: Number.isFinite(parsedInitBal) && parsedInitBal > 0 ? parsedInitBal : 100000,
+        riskPerTrade: Number.isFinite(parsedRisk) && parsedRisk > 0 ? parsedRisk : 1.0,
+        spreadPips: Number.isFinite(parsedSpread) && parsedSpread >= 0 ? parsedSpread : 1.2,
+        commissionPerLot: Number.isFinite(parsedComm) && parsedComm >= 0 ? parsedComm : 7.0,
+        slippagePips: Number.isFinite(parsedSlip) && parsedSlip >= 0 ? parsedSlip : 0.3,
         enableMonteCarlo: Boolean(enableMonteCarlo),
         enableWalkForward: Boolean(enableWalkForward),
       });

@@ -36,6 +36,26 @@ export const PositionsTab: React.FC = () => {
   const [modTp, setModTp] = useState<number>(0);
   const [showCloseAllConfirm, setShowCloseAllConfirm] = useState<boolean>(false);
   const [partialModalPos, setPartialModalPos] = useState<Position | null>(null);
+  const [closingIds, setClosingIds] = useState<Record<string, boolean>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const handleQuickClose = async (posId: string, ratio = 1.0) => {
+    if (closingIds[posId]) return;
+    setActionError(null);
+    setClosingIds(prev => ({ ...prev, [posId]: true }));
+    try {
+      const ok = await closePosition(posId, ratio);
+      if (!ok) {
+        setActionError('Không thể đóng lệnh lúc này. Vui lòng thử lại hoặc kiểm tra Nhật ký thực thi.');
+      }
+    } finally {
+      setClosingIds(prev => {
+        const next = { ...prev };
+        delete next[posId];
+        return next;
+      });
+    }
+  };
 
   const totalFloatingPnl = positions.reduce((acc, p) => acc + p.pnl, 0);
 
@@ -166,6 +186,14 @@ export const PositionsTab: React.FC = () => {
       {/* 2. Open Positions Cards */}
       {activeSubTab === 'OPEN' && (
         <div className="space-y-3">
+          {actionError && (
+            <div className="px-4 py-2.5 rounded-xl bg-[#FF3B3B]/10 border border-[#FF3B3B]/30 text-[#FF3B3B] text-xs font-mono flex items-center justify-between gap-2">
+              <span>{actionError}</span>
+              <button onClick={() => setActionError(null)} className="text-white/60 hover:text-white px-1">
+                ✕
+              </button>
+            </div>
+          )}
           {positions.length === 0 ? (
             <div className="bg-[#0E1013] border border-white/10 rounded-2xl p-10 text-center text-white/40 font-mono text-xs space-y-3 shadow-xl">
               <Briefcase className="w-10 h-10 text-white/20 mx-auto animate-pulse" />
@@ -321,12 +349,15 @@ export const PositionsTab: React.FC = () => {
 
                       {/* Button 4: Direct Fast Liquidation */}
                       <button
-                        onClick={() => closePosition(pos.id, 1.0)}
-                        className="h-10 px-3 rounded-xl bg-gradient-to-r from-[#FF3B3B] to-[#D32F2F] hover:from-[#FF4D4D] hover:to-[#E53935] text-white text-xs font-mono font-bold uppercase tracking-wider transition-all shadow-[0_0_10px_rgba(255,59,59,0.3)] active:scale-95 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        onClick={() => handleQuickClose(pos.id, 1.0)}
+                        disabled={Boolean(closingIds[pos.id])}
+                        className={`h-10 px-3 rounded-xl bg-gradient-to-r from-[#FF3B3B] to-[#D32F2F] hover:from-[#FF4D4D] hover:to-[#E53935] text-white text-xs font-mono font-bold uppercase tracking-wider transition-all shadow-[0_0_10px_rgba(255,59,59,0.3)] active:scale-95 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                          closingIds[pos.id] ? 'opacity-60 cursor-not-allowed' : ''
+                        }`}
                         title="Đóng vị thế ngay lập tức theo giá thị trường"
                       >
-                        <XCircle className="w-4 h-4 shrink-0" />
-                        <span>{t.positions.fastClose}</span>
+                        <XCircle className={`w-4 h-4 shrink-0 ${closingIds[pos.id] ? 'animate-spin' : ''}`} />
+                        <span>{closingIds[pos.id] ? 'Đang đóng...' : t.positions.fastClose}</span>
                       </button>
                     </div>
                   </div>

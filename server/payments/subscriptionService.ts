@@ -44,7 +44,7 @@ export class SubscriptionService {
         id: order.userId || `usr_${now}`,
         email: order.userEmail || 'trader@forexai.terminal',
         name: 'VIP Quant Trader',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80',
+        avatar: '',
         plan: order.planId,
         isVip: true,
         vipStartDate: new Date().toISOString(),

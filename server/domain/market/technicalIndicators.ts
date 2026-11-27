@@ -49,6 +49,12 @@ export interface PivotPointsResult {
   s3: number;
 }
 
+export interface ADXResult {
+  adx: number;
+  plusDI: number;
+  minusDI: number;
+}
+
 export class TechnicalIndicatorEngine {
   /**
    * Simple Moving Average (SMA)
@@ -317,6 +323,82 @@ export class TechnicalIndicatorEngine {
       s2: parseFloat(s2.toFixed(5)),
       s3: parseFloat(s3.toFixed(5)),
     };
+  }
+
+  /**
+   * Average Directional Index (ADX + +DI / -DI) via Wilder Smoothing
+   */
+  public calculateADX(candles: Candle[], period: number = 14): ADXResult[] {
+    if (candles.length < period * 2 + 1 || period <= 0) return [];
+
+    const trs: number[] = [];
+    const plusDMs: number[] = [];
+    const minusDMs: number[] = [];
+
+    for (let i = 1; i < candles.length; i++) {
+      const curr = candles[i];
+      const prev = candles[i - 1];
+      const upMove = curr.high - prev.high;
+      const downMove = prev.low - curr.low;
+
+      const plusDM = upMove > downMove && upMove > 0 ? upMove : 0;
+      const minusDM = downMove > upMove && downMove > 0 ? downMove : 0;
+
+      const tr = Math.max(
+        curr.high - curr.low,
+        Math.abs(curr.high - prev.close),
+        Math.abs(curr.low - prev.close)
+      );
+
+      trs.push(tr);
+      plusDMs.push(plusDM);
+      minusDMs.push(minusDM);
+    }
+
+    let smoothedTR = trs.slice(0, period).reduce((a, b) => a + b, 0);
+    let smoothedPlusDM = plusDMs.slice(0, period).reduce((a, b) => a + b, 0);
+    let smoothedMinusDM = minusDMs.slice(0, period).reduce((a, b) => a + b, 0);
+
+    const dxList: { dx: number; plusDI: number; minusDI: number }[] = [];
+    const firstPlusDI = smoothedTR > 0 ? (smoothedPlusDM / smoothedTR) * 100 : 0;
+    const firstMinusDI = smoothedTR > 0 ? (smoothedMinusDM / smoothedTR) * 100 : 0;
+    const firstSum = firstPlusDI + firstMinusDI;
+    const firstDX = firstSum > 0 ? (Math.abs(firstPlusDI - firstMinusDI) / firstSum) * 100 : 0;
+    dxList.push({ dx: firstDX, plusDI: firstPlusDI, minusDI: firstMinusDI });
+
+    for (let i = period; i < trs.length; i++) {
+      smoothedTR = smoothedTR - smoothedTR / period + trs[i];
+      smoothedPlusDM = smoothedPlusDM - smoothedPlusDM / period + plusDMs[i];
+      smoothedMinusDM = smoothedMinusDM - smoothedMinusDM / period + minusDMs[i];
+
+      const plusDI = smoothedTR > 0 ? (smoothedPlusDM / smoothedTR) * 100 : 0;
+      const minusDI = smoothedTR > 0 ? (smoothedMinusDM / smoothedTR) * 100 : 0;
+      const diSum = plusDI + minusDI;
+      const dx = diSum > 0 ? (Math.abs(plusDI - minusDI) / diSum) * 100 : 0;
+      dxList.push({ dx, plusDI, minusDI });
+    }
+
+    if (dxList.length < period) return [];
+
+    let adx = dxList.slice(0, period).reduce((a, b) => a + b.dx, 0) / period;
+    const results: ADXResult[] = [
+      {
+        adx: parseFloat(adx.toFixed(2)),
+        plusDI: parseFloat(dxList[period - 1].plusDI.toFixed(2)),
+        minusDI: parseFloat(dxList[period - 1].minusDI.toFixed(2)),
+      },
+    ];
+
+    for (let i = period; i < dxList.length; i++) {
+      adx = ((adx * (period - 1)) + dxList[i].dx) / period;
+      results.push({
+        adx: parseFloat(adx.toFixed(2)),
+        plusDI: parseFloat(dxList[i].plusDI.toFixed(2)),
+        minusDI: parseFloat(dxList[i].minusDI.toFixed(2)),
+      });
+    }
+
+    return results;
   }
 }
 

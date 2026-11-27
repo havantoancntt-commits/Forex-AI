@@ -53,6 +53,20 @@ export const DashboardTab: React.FC = () => {
     language,
     t,
   } = useTrading();
+  const [closingIds, setClosingIds] = React.useState<Record<string, boolean>>({});
+  const handleQuickClose = async (posId: string) => {
+    if (closingIds[posId]) return;
+    setClosingIds(prev => ({ ...prev, [posId]: true }));
+    try {
+      await closePosition(posId, 1.0);
+    } finally {
+      setClosingIds(prev => {
+        const next = { ...prev };
+        delete next[posId];
+        return next;
+      });
+    }
+  };
 
   const { isVip, setIsPaymentModalOpen } = useAuthAndPayment();
   const nowMs = useSyncedSecondNow();
@@ -467,10 +481,13 @@ export const DashboardTab: React.FC = () => {
                     </div>
                   </div>
                   <button
-                    onClick={() => closePosition(pos.id, 1.0)}
-                    className="py-1 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#E4E3E0] text-[10px] font-mono border border-white/10 transition-colors cursor-pointer"
+                    onClick={() => handleQuickClose(pos.id)}
+                    disabled={Boolean(closingIds[pos.id])}
+                    className={`py-1 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#E4E3E0] text-[10px] font-mono border border-white/10 transition-colors cursor-pointer ${
+                      closingIds[pos.id] ? 'opacity-50 cursor-not-allowed' : ''
+                    }`}
                   >
-                    {t.positions.close}
+                    {closingIds[pos.id] ? '...' : t.positions.close}
                   </button>
                 </div>
               </div>

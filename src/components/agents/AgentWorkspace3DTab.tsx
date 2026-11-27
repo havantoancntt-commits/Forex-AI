@@ -76,7 +76,7 @@ const DEFAULT_AGENTS: AgentProfile[] = [
     currentTask: 'Tối ưu hóa R:R và kiểm chứng lịch sử Walk-Forward',
     lastVerdict: 'PENDING',
     lastOutput: 'Sẵn sàng tổng hợp ma trận chiến lược A-Z.',
-    metrics: { winRate: '71.4%', profitFactor: 2.24 },
+    metrics: { winRate: 'Pending', profitFactor: '--' },
   },
   {
     id: 'RED_TEAM_CRITIC',
@@ -124,7 +124,7 @@ const DEFAULT_AGENTS: AgentProfile[] = [
     currentTask: 'Sẵn sàng định tuyến lệnh vào ECN Bridge',
     lastVerdict: 'PENDING',
     lastOutput: 'Cổng khớp lệnh độ trễ thấp đang trực chiến.',
-    metrics: { latency: '14ms', mode: 'SEMI_AUTO' },
+    metrics: { latency: 'Live', mode: 'SEMI_AUTO' },
   },
 ];
 

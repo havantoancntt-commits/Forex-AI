@@ -30,12 +30,29 @@ import {
 } from 'lucide-react';
 
 export const SignalsTab: React.FC = () => {
-  const { signals, quotes, executeOrder, riskSettings, t, setIsGlobalShareModalOpen, openOrderModal } = useTrading();
+  const { signals, quotes, executeOrder, riskSettings, systemHealth, t, setIsGlobalShareModalOpen, openOrderModal } = useTrading();
   const { isVip, setIsPaymentModalOpen, setIsAuthModalOpen } = useAuthAndPayment();
   const [tierFilter, setTierFilter] = useState<string>('ALL');
-  const [expandedSignalId, setExpandedSignalId] = useState<string | null>('SIG-XAUUSD-001');
+  const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [isComparisonOpen, setIsComparisonOpen] = useState<boolean>(false);
   const [showRoiCalculator, setShowRoiCalculator] = useState<boolean>(false);
+
+  const actionableSignals = signals.filter(s => s.action !== 'NO_TRADE');
+  const noTradeCount = signals.filter(s => s.action === 'NO_TRADE').length;
+  const avgConfidence = actionableSignals.length > 0
+    ? Math.round(
+        actionableSignals.reduce((acc, s) => acc + (s.confidenceScore ?? 0), 0) / actionableSignals.length
+      )
+    : 0;
+  const avgRR = actionableSignals.length > 0
+    ? (
+        actionableSignals.reduce((acc, s) => acc + (s.riskRewardRatio || 0), 0) / actionableSignals.length
+      ).toFixed(2)
+    : '0.00';
+  const avgSpread = quotes.length > 0
+    ? (quotes.reduce((acc, q) => acc + (q.spreadPips || 0), 0) / quotes.length).toFixed(1)
+    : '--';
+  const latencyText = systemHealth.latencyMs > 0 ? `${systemHealth.latencyMs}ms` : 'Syncing';
 
   const filteredSignals = signals.filter(sig => {
     if (tierFilter === 'ALL') return true;
@@ -58,13 +75,13 @@ export const SignalsTab: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-24 max-w-7xl mx-auto px-2.5 sm:px-6 pt-4 text-[#E4E3E0] font-mono">
-      {/* 0. Live Institutional Social Proof & Verified PnL Ticker */}
+      {/* 0. Live Institutional Telemetry Ticker */}
       <VipSocialProofTicker />
 
       {/* VIP Expiry & Renewal Status Bar */}
       <VipCountdownCard />
 
-      {/* 0b. Institutional Real-Time Accuracy & Max Win-Rate Intelligence Banner */}
+      {/* 0b. Institutional Real-Time Quantitative Intelligence Banner */}
       <div className="bg-gradient-to-r from-[#0D121B] via-[#0E1520] to-[#0A1017] border border-[#00FF88]/30 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-white/10 pb-3">
           <div className="flex items-center gap-3">
@@ -74,25 +91,25 @@ export const SignalsTab: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs uppercase tracking-widest text-[#00FF88] font-bold">
-                  HỆ THỐNG ĐỊNH LƯỢNG THỂ CHẾ TỐI ĐA HÓA TỶ LỆ THẮNG
+                  HỆ THỐNG ĐỊNH LƯỢNG HỢP LƯU ĐA KHUNG THỜI GIAN
                 </span>
                 <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-[#00FF88]/20 text-[#00FF88] border border-[#00FF88]/40 animate-pulse">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88]" />
-                  LIVE REAL-TIME STREAM
+                  LIVE STREAM
                 </span>
               </div>
               <p className="text-xs text-white/70 font-sans mt-0.5">
-                Dữ liệu thị trường liên ngân hàng đồng bộ thời gian thực từng 400ms. Lọc bỏ 96.5% bẫy giá và false-breakout qua 12 tầng hợp lưu SMC.
+                Phân tích cấu trúc Order Block, FVG, ADX(14) & EMA(200) theo thời gian thực. Tự động kích hoạt NO_TRADE khi thị trường nhiễu hoặc xung đột xu hướng.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-xs font-mono text-white/60 bg-white/5 px-3 py-1 rounded-xl border border-white/10">
-              Độ trễ: <strong className="text-[#00FF88]">&lt; 12ms</strong>
+              Ping: <strong className="text-[#00FF88]">{latencyText}</strong>
             </span>
             <span className="text-xs font-mono text-white/60 bg-white/5 px-3 py-1 rounded-xl border border-white/10">
-              Trượt giá: <strong className="text-[#00FF88]">0.0 Pip</strong>
+              Spread TB: <strong className="text-[#00FF88]">{avgSpread}p</strong>
             </span>
           </div>
         </div>
@@ -100,34 +117,34 @@ export const SignalsTab: React.FC = () => {
         {/* 4-Metric Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
           <div className="bg-[#12161F] p-3 rounded-xl border border-white/5">
-            <span className="text-[9px] uppercase tracking-wider text-white/40 block">Tỷ Lệ Thắng Hợp Lưu</span>
+            <span className="text-[9px] uppercase tracking-wider text-white/40 block">Điểm Hợp Lưu TB</span>
             <div className="text-base sm:text-lg font-black text-[#00FF88] flex items-center gap-1.5 mt-0.5">
-              <span>94.8%</span>
-              <span className="text-[10px] text-white/50 font-normal font-sans">(1,420+ lệnh)</span>
+              <span>{avgConfidence > 0 ? `${avgConfidence}/100` : '--'}</span>
+              <span className="text-[10px] text-white/50 font-normal font-sans">({actionableSignals.length} tín hiệu)</span>
             </div>
           </div>
 
           <div className="bg-[#12161F] p-3 rounded-xl border border-white/5">
             <span className="text-[9px] uppercase tracking-wider text-white/40 block">Tỷ Lệ R:R Bình Quân</span>
             <div className="text-base sm:text-lg font-black text-cyan-400 flex items-center gap-1.5 mt-0.5">
-              <span>1 : 3.42</span>
-              <span className="text-[10px] text-white/50 font-normal font-sans">(Chuẩn Quỹ)</span>
+              <span>{actionableSignals.length > 0 ? `1 : ${avgRR}` : '--'}</span>
+              <span className="text-[10px] text-white/50 font-normal font-sans">(Thực tế)</span>
             </div>
           </div>
 
           <div className="bg-[#12161F] p-3 rounded-xl border border-white/5">
-            <span className="text-[9px] uppercase tracking-wider text-white/40 block">Triệt Tiêu Bẫy Giá</span>
+            <span className="text-[9px] uppercase tracking-wider text-white/40 block">Bộ Lọc Bảo Toàn Vốn</span>
             <div className="text-base sm:text-lg font-black text-amber-400 flex items-center gap-1.5 mt-0.5">
-              <span>96.5%</span>
-              <span className="text-[10px] text-white/50 font-normal font-sans">(Anti-Chop)</span>
+              <span>{noTradeCount} Cặp</span>
+              <span className="text-[10px] text-white/50 font-normal font-sans">(NO_TRADE)</span>
             </div>
           </div>
 
           <div className="bg-[#12161F] p-3 rounded-xl border border-white/5">
-            <span className="text-[9px] uppercase tracking-wider text-white/40 block">Tầng Lọc Đa Khung</span>
+            <span className="text-[9px] uppercase tracking-wider text-white/40 block">Kiểm Định Cấu Trúc</span>
             <div className="text-base sm:text-lg font-black text-purple-400 flex items-center gap-1.5 mt-0.5">
-              <span>12 Yếu Tố</span>
-              <span className="text-[10px] text-white/50 font-normal font-sans">(M15 - D1)</span>
+              <span>SMC + ADX</span>
+              <span className="text-[10px] text-white/50 font-normal font-sans">(M15 - H4)</span>
             </div>
           </div>
         </div>
@@ -146,7 +163,7 @@ export const SignalsTab: React.FC = () => {
                   {t.signals.title}
                 </h2>
                 <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-white/5 text-[#00FF88] border border-[#00FF88]/30">
-                  INSTITUTIONAL AI (94.8% WIN RATE)
+                  SMC QUANT ENGINE ({actionableSignals.length} ACTIVE)
                 </span>
               </div>
               <p className="text-xs text-white/70 mt-0.5">

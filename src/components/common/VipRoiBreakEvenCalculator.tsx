@@ -27,20 +27,19 @@ export const VipRoiBreakEvenCalculator: React.FC<VipRoiBreakEvenCalculatorProps>
   const [accountCapital, setAccountCapital] = useState<number>(2000);
   const [riskTier, setRiskTier] = useState<'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE'>('MODERATE');
 
-  // Quantitative ROI Parameters (Verified Historical Performance)
+  // Hypothetical Quantitative Scenario Parameters (Illustrative Only)
   const monthlyReturnPercent =
-    riskTier === 'CONSERVATIVE' ? 14.8 : riskTier === 'MODERATE' ? 24.6 : 38.2;
-  const winRate = 88.6;
-  const avgRR = 3.2;
+    riskTier === 'CONSERVATIVE' ? 8.0 : riskTier === 'MODERATE' ? 14.0 : 22.0;
+  const riskPercentPerTrade = riskTier === 'CONSERVATIVE' ? 0.5 : riskTier === 'MODERATE' ? 1.0 : 1.5;
+  const scenarioAvgRR = 2.2;
   const vipCost = 100;
 
   const estimatedMonthlyGrossProfit = (accountCapital * monthlyReturnPercent) / 100;
   const netMonthlyProfit = Math.max(0, estimatedMonthlyGrossProfit - vipCost);
   const roiMultiplier = (estimatedMonthlyGrossProfit / vipCost).toFixed(1);
 
-  // Break-even calculation: average profit per winning trade with 0.3-0.5 lots is ~$80 - $180
-  const avgProfitPerWin = Math.max(45, (accountCapital * 0.02 * avgRR));
-  const winsToBreakEven = Math.max(1, (vipCost / avgProfitPerWin)).toFixed(1);
+  const avgProfitPerWin = Math.max(10, accountCapital * (riskPercentPerTrade / 100) * scenarioAvgRR);
+  const winsToBreakEven = Math.max(1, vipCost / avgProfitPerWin).toFixed(1);
 
   const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setAccountCapital(Number(e.target.value));
@@ -75,11 +74,11 @@ export const VipRoiBreakEvenCalculator: React.FC<VipRoiBreakEvenCalculatorProps>
                 BẢNG TÍNH LỢI NHUẬN & ĐIỂM HÒA VỐN VIP
               </h3>
               <span className="text-[9px] bg-white/10 text-white/80 px-1.5 py-0.5 rounded font-bold">
-                88.6% WIN RATE
+                MÔ PHỎNG KỊCH BẢN
               </span>
             </div>
             <p className="text-xs text-white/60 font-sans mt-0.5">
-              Mô phỏng toán học thực tế: Gói VIP $100 USDT mang lại bao nhiêu lợi nhuận ròng mỗi tháng?
+              Ước tính toán học minh họa dựa trên kỷ luật Risk/Reward (kết quả thực tế phụ thuộc thị trường).
             </p>
           </div>
         </div>
@@ -140,9 +139,9 @@ export const VipRoiBreakEvenCalculator: React.FC<VipRoiBreakEvenCalculatorProps>
           </span>
           <div className="grid grid-cols-3 gap-1.5">
             {[
-              { id: 'CONSERVATIVE', label: 'Bảo Thủ (1%)', est: '+14.8%' },
-              { id: 'MODERATE', label: 'Chuẩn (2%)', est: '+24.6%' },
-              { id: 'AGGRESSIVE', label: 'Tăng Tốc (3%)', est: '+38.2%' },
+              { id: 'CONSERVATIVE', label: 'Bảo Thủ (0.5%)', est: '+8.0%' },
+              { id: 'MODERATE', label: 'Chuẩn (1.0%)', est: '+14.0%' },
+              { id: 'AGGRESSIVE', label: 'Nâng Cao (1.5%)', est: '+22.0%' },
             ].map((t) => (
               <button
                 key={t.id}
@@ -201,20 +200,20 @@ export const VipRoiBreakEvenCalculator: React.FC<VipRoiBreakEvenCalculatorProps>
             {winsToBreakEven} Lệnh Thắng
           </span>
           <span className="text-[9px] text-white/50 block mt-0.5 font-sans">
-            Hồi vốn ngay trong 1-2 ngày đầu
+            Ước tính ở mức {riskPercentPerTrade}% rủi ro/lệnh
           </span>
         </div>
 
         {/* Metric 4: Risk / Reward Assurance */}
         <div className="bg-[#141822] p-3 rounded-xl border border-white/5">
           <span className="text-[9px] uppercase tracking-wider text-white/50 block font-bold">
-            Tỷ Lệ Thắng / R:R
+            Kịch Bản R:R Chuẩn
           </span>
           <span className="text-lg sm:text-xl font-black text-cyan-400 block mt-1">
-            88.6% <span className="text-[10px] text-white/50">| 1:3.2</span>
+            1:{scenarioAvgRR} <span className="text-[10px] text-white/50">| Auto BE</span>
           </span>
           <span className="text-[9px] text-cyan-400/80 block mt-0.5">
-            FTMO Risk Shield bảo vệ vốn
+            Risk Guardian bảo vệ Drawdown
           </span>
         </div>
       </div>

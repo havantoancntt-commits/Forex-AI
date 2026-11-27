@@ -55,6 +55,7 @@ export interface OrderExecutionResult {
 
 export class InstitutionalOrderService extends EventEmitter {
   private commissionPerLot = 7.0; // $7 standard institutional roundturn commission
+  private closingPositionIds = new Set<string>();
 
   constructor() {
     super();
@@ -75,6 +76,12 @@ export class InstitutionalOrderService extends EventEmitter {
     const effectiveUserId = req.userId || 'USR-LOCAL-TEST';
     const effectiveAccountId = req.accountId || (req.userId ? `ACC-${req.userId}` : 'ACC-LOCAL-TEST');
 
+    let orderState: OrderState = 'CREATED';
+    const transitionState = (next: OrderState, reason?: string) => {
+      OrderStateMachine.validateTransition(orderState, next, effectiveUserId, reason);
+      orderState = next;
+    };
+
     // 0. Persistent Idempotency Check & Reserve
     if (req.idempotencyKey) {
       const idempCheck = await idempotencyRepository.checkAndReserve(
@@ -89,6 +96,16 @@ export class InstitutionalOrderService extends EventEmitter {
         if (idempCheck.status === 'COMPLETED' && idempCheck.response) {
           return idempCheck.response;
         }
+        if (idempCheck.status === 'PENDING_RECONCILIATION') {
+          return {
+            success: false,
+            orderId,
+            orderReference,
+            state: 'PENDING_RECONCILIATION',
+            error: idempCheck.error || 'RECONCILIATION_IN_PROGRESS: Order execution outcome unknown and awaiting broker reconciliation.',
+            rejectionCode: 'PENDING_RECONCILIATION',
+          };
+        }
         return {
           success: false,
           orderId,
@@ -100,12 +117,15 @@ export class InstitutionalOrderService extends EventEmitter {
       }
     }
 
+    transitionState('VALIDATING', 'Validating symbol, lots & live authorization');
+
     if (!symbol || !config) {
+      transitionState('REJECTED', `Unsupported trading symbol: ${symbol || 'UNDEFINED'}`);
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
-        state: 'REJECTED',
+        state: orderState,
         error: `Unsupported trading symbol: ${symbol || 'UNDEFINED'}`,
         rejectionCode: 'INVALID_SYMBOL',
       };
@@ -114,11 +134,12 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     if (typeof req.lots !== 'number' || isNaN(req.lots) || req.lots <= 0) {
+      transitionState('REJECTED', `Invalid lot size: ${req.lots}`);
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
-        state: 'REJECTED',
+        state: orderState,
         error: `Invalid lot size: ${req.lots}. Lots must be a positive number.`,
         rejectionCode: 'INVALID_LOT_SIZE',
       };
@@ -202,6 +223,7 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     // 2. Pre-Trade Server-Side Risk Engine Assessment
+    transitionState('RISK_CHECK', 'Evaluating Risk Guardian limits');
     const riskCheck = riskEngine.evaluateOrder({
       symbol,
       type: req.type,
@@ -215,11 +237,12 @@ export class InstitutionalOrderService extends EventEmitter {
     });
 
     if (!riskCheck.approved) {
+      transitionState('REJECTED', riskCheck.rejectionReason || 'Rejected by Risk Engine');
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
-        state: 'REJECTED',
+        state: orderState,
         error: riskCheck.rejectionReason || 'Order rejected by Risk Engine',
         rejectionCode: riskCheck.rejectionCode,
         riskAssessment: riskCheck,
@@ -295,7 +318,22 @@ export class InstitutionalOrderService extends EventEmitter {
       return res;
     }
 
-    // 5. Broker Execution (if Live)
+    // 5. Durable Execution Attempt & Broker Execution (if Live)
+    transitionState('SUBMITTING', 'Dispatching durable execution attempt');
+    const attemptKey = req.idempotencyKey || orderReference;
+    let attemptId: string | null = null;
+    if (isLive || postgresBridge.isPostgresActive()) {
+      attemptId = await executionAttemptRepository.createAttempt({
+        orderId,
+        idempotencyKey: attemptKey,
+        userId: req.userId,
+        accountId: effectiveAccountId,
+        symbol,
+        side: req.type,
+        lots: req.lots,
+      });
+    }
+
     let brokerOrderId: string | undefined = undefined;
     if (isLive && req.userId) {
       try {
@@ -306,11 +344,27 @@ export class InstitutionalOrderService extends EventEmitter {
           price: executionPrice,
           stopLoss: req.stopLoss,
           takeProfit: req.takeProfit,
+          userId: req.userId,
         });
 
         if (!brokerExec.success) {
-          // Check for broker timeout or unknown network state
-          if (brokerExec.error?.includes('TIMEOUT') || brokerExec.error?.includes('NETWORK') || brokerExec.error?.includes('UNKNOWN')) {
+          const isUnknownOutcome =
+            brokerExec.error?.includes('TIMEOUT') ||
+            brokerExec.error?.includes('NETWORK') ||
+            brokerExec.error?.includes('UNKNOWN') ||
+            brokerExec.error?.includes('UNAVAILABLE');
+
+          if (isUnknownOutcome) {
+            transitionState('SUBMITTED', 'Sent to broker; outcome uncertain');
+            transitionState('UNKNOWN', brokerExec.error);
+            transitionState('PENDING_RECONCILIATION', 'Queued for reconciliation');
+            if (attemptId) {
+              await executionAttemptRepository.updateAttempt(attemptId, {
+                status: 'PENDING_RECONCILIATION',
+                brokerOrderId: brokerExec.brokerOrderId,
+                errorMessage: brokerExec.error,
+              });
+            }
             brokerReconciliationEngine.scheduleReconciliation(effectiveAccountId, orderId);
             const res: OrderExecutionResult = {
               success: false,
@@ -320,10 +374,17 @@ export class InstitutionalOrderService extends EventEmitter {
               error: `BROKER_UNKNOWN_STATE: ${brokerExec.error}. Order placed in reconciliation queue; refusing blind retry.`,
               rejectionCode: 'PENDING_RECONCILIATION',
             };
-            if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+            if (req.idempotencyKey) await idempotencyRepository.markPendingReconciliation(req.idempotencyKey, res);
             return res;
           }
 
+          transitionState('REJECTED', brokerExec.error);
+          if (attemptId) {
+            await executionAttemptRepository.updateAttempt(attemptId, {
+              status: 'REJECTED',
+              errorMessage: brokerExec.error,
+            });
+          }
           const res: OrderExecutionResult = {
             success: false,
             orderId,
@@ -336,7 +397,23 @@ export class InstitutionalOrderService extends EventEmitter {
           return res;
         }
         brokerOrderId = brokerExec.brokerOrderId;
+        transitionState('SUBMITTED', 'Broker accepted order');
+        if (attemptId) {
+          await executionAttemptRepository.updateAttempt(attemptId, {
+            status: 'FILLED',
+            brokerOrderId,
+          });
+        }
       } catch (err: any) {
+        transitionState('SUBMITTED', 'Broker call interrupted');
+        transitionState('UNKNOWN', err.message);
+        transitionState('PENDING_RECONCILIATION', 'Exception during broker execution');
+        if (attemptId) {
+          await executionAttemptRepository.updateAttempt(attemptId, {
+            status: 'PENDING_RECONCILIATION',
+            errorMessage: err.message,
+          });
+        }
         brokerReconciliationEngine.scheduleReconciliation(effectiveAccountId, orderId);
         const res: OrderExecutionResult = {
           success: false,
@@ -346,10 +423,19 @@ export class InstitutionalOrderService extends EventEmitter {
           error: `BROKER_ERROR: ${err.message}. Order transition to PENDING_RECONCILIATION for state audit.`,
           rejectionCode: 'PENDING_RECONCILIATION',
         };
-        if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+        if (req.idempotencyKey) await idempotencyRepository.markPendingReconciliation(req.idempotencyKey, res);
         return res;
       }
+    } else {
+      transitionState('SUBMITTED', 'Paper/Demo execution submitted');
+      if (attemptId) {
+        await executionAttemptRepository.updateAttempt(attemptId, {
+          status: 'FILLED',
+          brokerOrderId: orderReference,
+        });
+      }
     }
+    transitionState('ACKNOWLEDGED', 'Execution acknowledged');
 
     const newPosition: StoredPosition = {
       id: positionId,
@@ -380,15 +466,23 @@ export class InstitutionalOrderService extends EventEmitter {
 
     // 6. PostgreSQL Authoritative Atomic Transaction
     if (isProduction() && !postgresBridge.isPostgresActive()) {
+      const nextState: OrderState = isLive && brokerOrderId ? 'PENDING_RECONCILIATION' : 'FAILED';
+      transitionState(nextState, 'Authoritative database unavailable');
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
-        state: 'FAILED',
+        state: nextState,
         error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
-        rejectionCode: 'DATABASE_UNAVAILABLE',
+        rejectionCode: nextState === 'PENDING_RECONCILIATION' ? 'PENDING_RECONCILIATION' : 'DATABASE_UNAVAILABLE',
       };
-      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      if (req.idempotencyKey) {
+        if (nextState === 'PENDING_RECONCILIATION') {
+          await idempotencyRepository.markPendingReconciliation(req.idempotencyKey, res);
+        } else {
+          await idempotencyRepository.fail(req.idempotencyKey, res.error);
+        }
+      }
       return res;
     }
 
@@ -468,6 +562,21 @@ export class InstitutionalOrderService extends EventEmitter {
         });
       } catch (err: any) {
         if (isProduction()) {
+          if (isLive && brokerOrderId) {
+            transitionState('PENDING_RECONCILIATION', `DB write failed after broker fill: ${err.message}`);
+            brokerReconciliationEngine.scheduleReconciliation(effectiveAccountId, orderId);
+            const res: OrderExecutionResult = {
+              success: false,
+              orderId,
+              orderReference,
+              state: 'PENDING_RECONCILIATION',
+              error: `DATABASE_DESYNC_RECONCILING: ${err.message}`,
+              rejectionCode: 'PENDING_RECONCILIATION',
+            };
+            if (req.idempotencyKey) await idempotencyRepository.markPendingReconciliation(req.idempotencyKey, res);
+            return res;
+          }
+          transitionState('FAILED', `DB transaction failed: ${err.message}`);
           const res: OrderExecutionResult = {
             success: false,
             orderId,
@@ -482,6 +591,8 @@ export class InstitutionalOrderService extends EventEmitter {
         console.warn('[PostgreSQL OrderService] Transaction error:', err);
       }
     }
+
+    transitionState('FILLED', 'Position persisted & opened');
 
     // 7. Update Local Projection / In-Memory State AFTER DB Success
     const currentPositions = tradingDb.getOpenPositions();
@@ -501,7 +612,7 @@ export class InstitutionalOrderService extends EventEmitter {
       success: true,
       orderId,
       orderReference,
-      state: 'FILLED',
+      state: orderState,
       position: newPosition,
       riskAssessment: riskCheck,
     };
@@ -528,206 +639,219 @@ export class InstitutionalOrderService extends EventEmitter {
     realizedPnl?: number;
     journalEntry?: JournalEntry;
   }> {
-    const positions = tradingDb.getOpenPositions();
-    const posIndex = positions.findIndex(p => p.id === positionId);
-
-    if (posIndex === -1) {
-      return { success: false, error: `Position ${positionId} not found` };
+    if (this.closingPositionIds.has(positionId)) {
+      return { success: false, error: `Position ${positionId} close already in progress` };
     }
+    this.closingPositionIds.add(positionId);
+    try {
+      const positions = tradingDb.getOpenPositions();
+      const posIndex = positions.findIndex(p => p.id === positionId);
 
-    const pos = positions[posIndex];
-
-    // P0 Financial Security: Strict position ownership verification
-    if (requestingUserId && pos.userId && pos.userId !== requestingUserId && !isAdmin) {
-      return {
-        success: false,
-        error: 'FORBIDDEN: Position ownership verification failed. You cannot close a position belonging to another tenant or account.',
-      };
-    }
-
-    const dataMode: DataMode = pos.accountMode === 'live' ? 'LIVE' : 'DEMO';
-    const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
-    const config = PAIR_CONFIGS[pos.symbol];
-
-    const currentPrice = quote
-      ? pos.type === 'BUY'
-        ? quote.bid
-        : quote.ask
-      : pos.currentPrice;
-
-    const closingLots = partialLots && partialLots > 0 && partialLots < pos.lots ? partialLots : pos.lots;
-    const isPartial = closingLots < pos.lots;
-
-    // Calculate Realized PnL with accurate pip value
-    const pipDelta =
-      pos.type === 'BUY'
-        ? (currentPrice - pos.openPrice) * (config?.pipMultiplier || 10000)
-        : (pos.openPrice - currentPrice) * (config?.pipMultiplier || 10000);
-
-    const conv = currencyConversionService.getPipValue(pos.symbol, closingLots, 'USD', dataMode);
-    const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(pos.symbol, closingLots, dataMode);
-    const grossPnl = parseFloat((pipDelta * (pipVal / closingLots) * closingLots).toFixed(2));
-    const closingCommission = parseFloat((-this.commissionPerLot * closingLots).toFixed(2));
-    const netPnl = parseFloat((grossPnl + closingCommission + pos.swap).toFixed(2));
-
-    const durationMs = Date.now() - pos.openTime;
-    const durationMins = Math.floor(durationMs / 60000);
-    const durationHours = Math.floor(durationMins / 60);
-    const durationFormatted = durationHours > 0 ? `${durationHours}h ${durationMins % 60}m` : `${durationMins}m`;
-
-    const tradeId = generateUuid();
-    const activeUserId = requestingUserId || pos.userId || 'USR-LOCAL-TEST';
-    const activeAccountId = pos.accountId || `ACC-${activeUserId}`;
-
-    const journalEntry: JournalEntry = {
-      id: tradeId,
-      userId: pos.userId,
-      accountId: pos.accountId,
-      positionId: pos.id,
-      symbol: pos.symbol,
-      type: pos.type,
-      entryPrice: pos.openPrice,
-      exitPrice: currentPrice,
-      stopLoss: pos.stopLoss,
-      takeProfit: pos.takeProfit,
-      openTime: pos.openTime,
-      closeTime: Date.now(),
-      durationMs,
-      durationFormatted,
-      lots: closingLots,
-      commission: closingCommission,
-      swap: pos.swap,
-      grossPnl,
-      pnl: netPnl,
-      pnlPips: parseFloat(pipDelta.toFixed(1)),
-      pnlPercent: parseFloat(((netPnl / (tradingDb.getAccount().balance || 100000)) * 100).toFixed(2)),
-      rMultiple: pos.stopLoss
-        ? parseFloat((pipDelta / Math.max(1, Math.abs(pos.openPrice - pos.stopLoss) * (config?.pipMultiplier || 10000))).toFixed(2))
-        : 1.0,
-      exitReason: isPartial ? `Partial Close (${closingLots} lots) - ${reason}` : reason,
-      strategyName: pos.strategyName || 'Institutional Manual Execution',
-      marketRegime: quote?.regime || 'Range / Consolidation',
-      aiTradeScore: null,
-      aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
-      aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
-      mistakeTags: [],
-    };
-
-    // Update PostgreSQL if active
-    if (isProduction() && !postgresBridge.isPostgresActive()) {
-      return {
-        success: false,
-        error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
-      };
-    }
-
-    if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
-      try {
-        await postgresBridge.withUserTransaction(activeUserId, async (client) => {
-          await client.query('SELECT id, user_id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
-
-          // Insert into trades table matching schema.sql columns
-          await client.query(
-            `INSERT INTO trades (
-              id, user_id, trading_account_id, position_id, symbol, side, lots,
-              entry_price, exit_price, stop_loss, take_profit, gross_pnl, commission,
-              swap, net_pnl, pnl_pips, pnl_percent, r_multiple, duration_ms, exit_reason,
-              strategy_name, market_regime, open_time, close_time
-            ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7,
-              $8, $9, $10, $11, $12, $13,
-              $14, $15, $16, $17, $18, $19, $20,
-              $21, $22, TO_TIMESTAMP($23 / 1000.0), NOW()
-            )`,
-            [
-              tradeId,
-              activeUserId,
-              activeAccountId,
-              positionId,
-              pos.symbol,
-              pos.type,
-              closingLots,
-              pos.openPrice,
-              currentPrice,
-              pos.stopLoss || null,
-              pos.takeProfit || null,
-              grossPnl,
-              closingCommission,
-              pos.swap,
-              netPnl,
-              pipDelta,
-              journalEntry.pnlPercent,
-              journalEntry.rMultiple,
-              durationMs,
-              journalEntry.exitReason,
-              pos.strategyName || 'Institutional Manual Execution',
-              journalEntry.marketRegime,
-              pos.openTime,
-            ]
-          );
-
-          if (isPartial) {
-            await client.query('UPDATE positions SET lots = lots - $1, updated_at = NOW() WHERE id = $2', [closingLots, positionId]);
-          } else {
-            await client.query("UPDATE positions SET status = 'CLOSED', updated_at = NOW() WHERE id = $1", [positionId]);
-          }
-
-          await client.query(
-            'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1, updated_at = NOW() WHERE user_id = $2',
-            [netPnl, activeUserId]
-          );
-
-          await client.query(
-            `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
-             VALUES (gen_random_uuid(), $1, 'POSITION_CLOSED', 'POSITION', $2, 'INFO', $3, NOW())`,
-            [activeUserId, positionId, JSON.stringify({ symbol: pos.symbol, realizedPnl: netPnl, reason })]
-          );
-        });
-      } catch (err: any) {
-        if (isProduction()) {
-          return {
-            success: false,
-            error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
-          };
-        }
-        console.warn('[PostgreSQL OrderService] Close position transaction error:', err);
+      if (posIndex === -1) {
+        return { success: false, error: `Position ${positionId} not found` };
       }
+
+      const pos = positions[posIndex];
+
+      // P0 Financial Security: Strict position ownership verification
+      const isLegacySystemOwned =
+        !pos.userId ||
+        pos.userId === 'USR-DEFAULT-TRADER' ||
+        pos.userId === 'USR-LOCAL-TEST' ||
+        pos.userId === 'default_user';
+      if (requestingUserId && !isLegacySystemOwned && pos.userId !== requestingUserId && !isAdmin) {
+        return {
+          success: false,
+          error: 'FORBIDDEN: Position ownership verification failed. You cannot close a position belonging to another tenant or account.',
+        };
+      }
+
+      const dataMode: DataMode = pos.accountMode === 'live' ? 'LIVE' : 'DEMO';
+      const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
+      const config = PAIR_CONFIGS[pos.symbol];
+
+      const currentPrice = quote
+        ? pos.type === 'BUY'
+          ? quote.bid
+          : quote.ask
+        : pos.currentPrice;
+
+      const closingLots = partialLots && partialLots > 0 && partialLots < pos.lots ? partialLots : pos.lots;
+      const isPartial = closingLots < pos.lots;
+
+      // Calculate Realized PnL with accurate pip value
+      const pipDelta =
+        pos.type === 'BUY'
+          ? (currentPrice - pos.openPrice) * (config?.pipMultiplier || 10000)
+          : (pos.openPrice - currentPrice) * (config?.pipMultiplier || 10000);
+
+      const conv = currencyConversionService.getPipValue(pos.symbol, closingLots, 'USD', dataMode);
+      const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(pos.symbol, closingLots, dataMode);
+      const grossPnl = parseFloat((pipDelta * (pipVal / closingLots) * closingLots).toFixed(2));
+      const closingCommission = parseFloat((-this.commissionPerLot * closingLots).toFixed(2));
+      const netPnl = parseFloat((grossPnl + closingCommission + pos.swap).toFixed(2));
+
+      const durationMs = Date.now() - pos.openTime;
+      const durationMins = Math.floor(durationMs / 60000);
+      const durationHours = Math.floor(durationMins / 60);
+      const durationFormatted = durationHours > 0 ? `${durationHours}h ${durationMins % 60}m` : `${durationMins}m`;
+
+      const tradeId = generateUuid();
+      const activeUserId = requestingUserId || pos.userId || 'USR-LOCAL-TEST';
+      const activeAccountId = pos.accountId || `ACC-${activeUserId}`;
+      const preCloseBalance = tradingDb.getAccount().balance || 100000;
+
+      const journalEntry: JournalEntry = {
+        id: tradeId,
+        userId: pos.userId,
+        accountId: pos.accountId,
+        positionId: pos.id,
+        symbol: pos.symbol,
+        type: pos.type,
+        entryPrice: pos.openPrice,
+        exitPrice: currentPrice,
+        stopLoss: pos.stopLoss,
+        takeProfit: pos.takeProfit,
+        openTime: pos.openTime,
+        closeTime: Date.now(),
+        durationMs,
+        durationFormatted,
+        lots: closingLots,
+        commission: closingCommission,
+        swap: pos.swap,
+        grossPnl,
+        pnl: netPnl,
+        pnlPips: parseFloat(pipDelta.toFixed(1)),
+        pnlPercent: parseFloat(((netPnl / Math.max(1, preCloseBalance)) * 100).toFixed(2)),
+        rMultiple: pos.stopLoss
+          ? parseFloat((pipDelta / Math.max(1, Math.abs(pos.openPrice - pos.stopLoss) * (config?.pipMultiplier || 10000))).toFixed(2))
+          : 1.0,
+        exitReason: isPartial ? `Partial Close (${closingLots} lots) - ${reason}` : reason,
+        strategyName: pos.strategyName || 'Institutional Manual Execution',
+        marketRegime: quote?.regime || 'Range / Consolidation',
+        aiTradeScore: null,
+        aiReasoning: 'AI_ANALYSIS_UNAVAILABLE',
+        aiPostMortem: 'AI_ANALYSIS_UNAVAILABLE',
+        mistakeTags: [],
+      };
+
+      // Update PostgreSQL if active
+      if (isProduction() && !postgresBridge.isPostgresActive()) {
+        return {
+          success: false,
+          error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
+        };
+      }
+
+      if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
+        try {
+          await postgresBridge.withUserTransaction(activeUserId, async (client) => {
+            await client.query('SELECT id, user_id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+
+            await client.query(
+              `INSERT INTO trades (
+                id, user_id, trading_account_id, position_id, symbol, side, lots,
+                entry_price, exit_price, stop_loss, take_profit, gross_pnl, commission,
+                swap, net_pnl, pnl_pips, pnl_percent, r_multiple, duration_ms, exit_reason,
+                strategy_name, market_regime, open_time, close_time
+              ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12, $13,
+                $14, $15, $16, $17, $18, $19, $20,
+                $21, $22, TO_TIMESTAMP($23 / 1000.0), NOW()
+              )`,
+              [
+                tradeId,
+                activeUserId,
+                activeAccountId,
+                positionId,
+                pos.symbol,
+                pos.type,
+                closingLots,
+                pos.openPrice,
+                currentPrice,
+                pos.stopLoss || null,
+                pos.takeProfit || null,
+                grossPnl,
+                closingCommission,
+                pos.swap,
+                netPnl,
+                pipDelta,
+                journalEntry.pnlPercent,
+                journalEntry.rMultiple,
+                durationMs,
+                journalEntry.exitReason,
+                pos.strategyName || 'Institutional Manual Execution',
+                journalEntry.marketRegime,
+                pos.openTime,
+              ]
+            );
+
+            if (isPartial) {
+              await client.query('UPDATE positions SET lots = lots - $1, updated_at = NOW() WHERE id = $2', [closingLots, positionId]);
+            } else {
+              await client.query("UPDATE positions SET status = 'CLOSED', updated_at = NOW() WHERE id = $1", [positionId]);
+            }
+
+            await client.query(
+              'UPDATE trading_accounts SET balance = balance + $1, daily_pnl = daily_pnl + $1, updated_at = NOW() WHERE user_id = $2',
+              [netPnl, activeUserId]
+            );
+
+            await client.query(
+              `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
+               VALUES (gen_random_uuid(), $1, 'POSITION_CLOSED', 'POSITION', $2, 'INFO', $3, NOW())`,
+              [activeUserId, positionId, JSON.stringify({ symbol: pos.symbol, realizedPnl: netPnl, reason })]
+            );
+          });
+        } catch (err: any) {
+          if (isProduction()) {
+            return {
+              success: false,
+              error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
+            };
+          }
+          console.warn('[PostgreSQL OrderService] Close position transaction error:', err);
+        }
+      }
+
+      // Update account balance in memory projection using true pre-close balance divisor
+      const acc = tradingDb.getAccount();
+      const newBalance = parseFloat((acc.balance + netPnl).toFixed(2));
+      const newDailyPnl = parseFloat((acc.dailyPnl + netPnl).toFixed(2));
+      tradingDb.updateAccount({
+        balance: newBalance,
+        dailyPnl: newDailyPnl,
+        dailyPnlPercent: parseFloat(((newDailyPnl / Math.max(1, acc.balance)) * 100).toFixed(2)),
+      });
+
+      tradingDb.addJournalEntry(journalEntry);
+
+      if (isPartial) {
+        pos.lots = parseFloat((pos.lots - closingLots).toFixed(2));
+        tradingDb.setOpenPositions(positions);
+      } else {
+        positions.splice(posIndex, 1);
+        tradingDb.setOpenPositions(positions);
+      }
+
+      this.recalculateAccountState();
+
+      tradingDb.addAuditLog(
+        `Đóng vị thế ${pos.symbol} ${closingLots} Lot @ ${currentPrice}. PnL: ${netPnl >= 0 ? '+' : ''}$${netPnl} (${reason}).`,
+        netPnl >= 0 ? 'success' : 'warning'
+      );
+
+      this.emit('position_closed', { position: pos, journalEntry });
+
+      return {
+        success: true,
+        realizedPnl: netPnl,
+        journalEntry,
+      };
+    } finally {
+      this.closingPositionIds.delete(positionId);
     }
-
-    // Update account balance in memory
-    const acc = tradingDb.getAccount();
-    const newBalance = parseFloat((acc.balance + netPnl).toFixed(2));
-    tradingDb.updateAccount({
-      balance: newBalance,
-      dailyPnl: parseFloat((acc.dailyPnl + netPnl).toFixed(2)),
-      dailyPnlPercent: parseFloat((((acc.dailyPnl + netPnl) / 100000) * 100).toFixed(2)),
-    });
-
-    // Add to journal in memory
-    tradingDb.addJournalEntry(journalEntry);
-
-    if (isPartial) {
-      pos.lots = parseFloat((pos.lots - closingLots).toFixed(2));
-      tradingDb.setOpenPositions(positions);
-    } else {
-      positions.splice(posIndex, 1);
-      tradingDb.setOpenPositions(positions);
-    }
-
-    this.recalculateAccountState();
-
-    tradingDb.addAuditLog(
-      `Đóng vị thế ${pos.symbol} ${closingLots} Lot @ ${currentPrice}. PnL: ${netPnl >= 0 ? '+' : ''}$${netPnl} (${reason}).`,
-      netPnl >= 0 ? 'success' : 'warning'
-    );
-
-    this.emit('position_closed', { position: pos, journalEntry });
-
-    return {
-      success: true,
-      realizedPnl: netPnl,
-      journalEntry,
-    };
   }
 
   /**
@@ -761,7 +885,12 @@ export class InstitutionalOrderService extends EventEmitter {
     const pos = positions[posIndex];
 
     // Strict ownership verification
-    if (requestingUserId && pos.userId && pos.userId !== requestingUserId && !isAdmin) {
+    const isLegacySystemOwned =
+      !pos.userId ||
+      pos.userId === 'USR-DEFAULT-TRADER' ||
+      pos.userId === 'USR-LOCAL-TEST' ||
+      pos.userId === 'default_user';
+    if (requestingUserId && !isLegacySystemOwned && pos.userId !== requestingUserId && !isAdmin) {
       return {
         success: false,
         error: 'FORBIDDEN: Position ownership verification failed.',
@@ -879,10 +1008,13 @@ export class InstitutionalOrderService extends EventEmitter {
     const positions = tradingDb.getOpenPositions();
     if (positions.length === 0) return;
 
+    const accBalance = tradingDb.getAccount().balance || 100000;
     let hasChanges = false;
 
     for (let i = positions.length - 1; i >= 0; i--) {
       const pos = positions[i];
+      if (this.closingPositionIds.has(pos.id)) continue;
+
       const dataMode: DataMode = pos.accountMode === 'live' ? 'LIVE' : 'DEMO';
       const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
       const config = PAIR_CONFIGS[pos.symbol];
@@ -901,13 +1033,13 @@ export class InstitutionalOrderService extends EventEmitter {
       const grossPnl = parseFloat((pipDelta * (pipVal / pos.lots) * pos.lots).toFixed(2));
       pos.pnl = parseFloat((grossPnl + pos.commission + pos.swap).toFixed(2));
       pos.pnlPips = parseFloat(pipDelta.toFixed(1));
-      pos.pnlPercentage = parseFloat(((pos.pnl / 100000) * 100).toFixed(2));
+      pos.pnlPercentage = parseFloat(((pos.pnl / Math.max(1, accBalance)) * 100).toFixed(2));
 
-      // Check Stop Loss
+      // Check Stop Loss first
       if (pos.stopLoss > 0) {
         const slHit = pos.type === 'BUY' ? currentPrice <= pos.stopLoss : currentPrice >= pos.stopLoss;
         if (slHit) {
-          await this.closePosition(pos.id, undefined, 'Stop Loss (SL) Triggered');
+          await this.closePosition(pos.id, undefined, pos.isBreakEven ? 'Break-Even Stop (BE) Triggered' : 'Stop Loss (SL) Triggered');
           hasChanges = true;
           continue;
         }
@@ -920,6 +1052,34 @@ export class InstitutionalOrderService extends EventEmitter {
           await this.closePosition(pos.id, undefined, 'Take Profit (TP) Triggered');
           hasChanges = true;
           continue;
+        }
+      }
+
+      // Auto Break-Even Protection at +1.0R
+      if (!pos.isBreakEven && pos.stopLoss > 0) {
+        const initialSlPips = Math.abs(pos.openPrice - pos.stopLoss) * config.pipMultiplier;
+        if (initialSlPips > 0 && pipDelta >= initialSlPips) {
+          const bePrice = parseFloat(pos.openPrice.toFixed(config.digits));
+          const improved = pos.type === 'BUY' ? bePrice > pos.stopLoss : bePrice < pos.stopLoss;
+          if (improved) {
+            await this.modifyPosition(pos.id, { stopLoss: bePrice, isBreakEven: true }, pos.userId, true);
+          }
+        }
+      }
+
+      // Dynamic Trailing Stop Engine
+      if (pos.trailingStopActive && (pos.trailingStopPips || 0) > 0) {
+        const trailDist = (pos.trailingStopPips || 15) / config.pipMultiplier;
+        if (pos.type === 'BUY') {
+          const candidateSL = parseFloat((currentPrice - trailDist).toFixed(config.digits));
+          if (candidateSL > pos.openPrice && candidateSL > pos.stopLoss) {
+            await this.modifyPosition(pos.id, { stopLoss: candidateSL }, pos.userId, true);
+          }
+        } else {
+          const candidateSL = parseFloat((currentPrice + trailDist).toFixed(config.digits));
+          if (candidateSL < pos.openPrice && (pos.stopLoss <= 0 || candidateSL < pos.stopLoss)) {
+            await this.modifyPosition(pos.id, { stopLoss: candidateSL }, pos.userId, true);
+          }
         }
       }
 

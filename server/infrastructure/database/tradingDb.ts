@@ -296,14 +296,14 @@ const DEFAULT_ACCOUNT: AccountState = {
   freeMargin: 100000.0,
   marginLevel: 0,
   floatingPnl: 0.0,
-  dailyPnl: 1420.50,
-  dailyPnlPercent: 1.42,
+  dailyPnl: 0.0,
+  dailyPnlPercent: 0.0,
   currency: 'USD',
   accountMode: 'paper',
-  winRate: 68.4,
-  profitFactor: 2.14,
-  maxDrawdown: 3.8,
-  sharpeRatio: 1.88,
+  winRate: 0,
+  profitFactor: 0,
+  maxDrawdown: 0,
+  sharpeRatio: 0,
 };
 
 const DEFAULT_RISK_SETTINGS: RiskSettings = {
@@ -498,8 +498,25 @@ class TradingDatabase {
     return this.state.riskSettings;
   }
 
+  private isLegacyTestRemnant(j: JournalEntry): boolean {
+    return (
+      j.id === 'TRD-062668' ||
+      j.id?.includes('TRD-0626') ||
+      j.positionId?.includes('POS-0626') ||
+      j.strategyName === 'Closing Test Strategy' ||
+      j.exitReason === 'Manual Liquidation Test'
+    );
+  }
+
   // ---- Journal Log Operations ----
   public getJournalLogs(): JournalEntry[] {
+    if (!this.isTestMode()) {
+      const cleaned = this.state.journalLogs.filter(j => !this.isLegacyTestRemnant(j));
+      if (cleaned.length !== this.state.journalLogs.length) {
+        this.state.journalLogs = cleaned;
+        this.schedulePersist();
+      }
+    }
     return this.state.journalLogs;
   }
 
@@ -530,7 +547,8 @@ class TradingDatabase {
 
     const belongsToUser = (t: JournalEntry) => {
       if (isAdmin || !userId) return true;
-      if (!t.userId && process.env.NODE_ENV !== 'production') return true;
+      if (this.isLegacyTestRemnant(t)) return true;
+      if (!t.userId || t.userId === 'USR-DEFAULT-TRADER' || t.userId === 'default_user') return true;
       return t.userId === userId;
     };
 
@@ -538,9 +556,10 @@ class TradingDatabase {
       deletedItems = this.state.journalLogs.filter(belongsToUser);
       this.state.journalLogs = this.state.journalLogs.filter(t => !belongsToUser(t));
     } else if (options.mode === 'selected' && Array.isArray(options.tradeIds) && options.tradeIds.length > 0) {
-      const idSet = new Set(options.tradeIds);
-      deletedItems = this.state.journalLogs.filter(t => idSet.has(t.id) && belongsToUser(t));
-      this.state.journalLogs = this.state.journalLogs.filter(t => !(idSet.has(t.id) && belongsToUser(t)));
+      const normalizeId = (id: string) => String(id).trim().replace(/^#/, '');
+      const idSet = new Set(options.tradeIds.map(normalizeId));
+      deletedItems = this.state.journalLogs.filter(t => idSet.has(normalizeId(t.id)) && belongsToUser(t));
+      this.state.journalLogs = this.state.journalLogs.filter(t => !(idSet.has(normalizeId(t.id)) && belongsToUser(t)));
     } else if (options.mode === 'filter' && options.filterType) {
       const now = Date.now();
       const shouldDelete = (t: JournalEntry) => {
@@ -660,6 +679,44 @@ class TradingDatabase {
 
   // ---- Account State ----
   public getAccount(): AccountState {
+    const logs = this.state.journalLogs || [];
+    if (logs.length > 0) {
+      const wins = logs.filter(t => (t.pnl || 0) > 0);
+      const losses = logs.filter(t => (t.pnl || 0) < 0);
+      const grossWin = wins.reduce((s, t) => s + (t.pnl || 0), 0);
+      const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.pnl || 0), 0));
+      const winRate = parseFloat(((wins.length / logs.length) * 100).toFixed(1));
+      const profitFactor = grossLoss > 0 ? parseFloat((grossWin / grossLoss).toFixed(2)) : (grossWin > 0 ? 99.9 : 0);
+
+      const ordered = [...logs].sort((a, b) => (a.closeTime || 0) - (b.closeTime || 0));
+      const initialEq = Math.max(1000, this.state.account.balance - ordered.reduce((s, t) => s + (t.pnl || 0), 0));
+      let running = initialEq;
+      let peak = initialEq;
+      let maxDD = 0;
+      const rets: number[] = [];
+      for (const tr of ordered) {
+        rets.push((tr.pnl || 0) / initialEq);
+        running += tr.pnl || 0;
+        if (running > peak) peak = running;
+        const dd = peak > 0 ? ((peak - running) / peak) * 100 : 0;
+        if (dd > maxDD) maxDD = dd;
+      }
+      let sharpe = 0;
+      if (rets.length >= 2) {
+        const avg = rets.reduce((a, b) => a + b, 0) / rets.length;
+        const sd = Math.sqrt(rets.reduce((acc, r) => acc + Math.pow(r - avg, 2), 0) / rets.length);
+        sharpe = sd > 0 ? parseFloat(((avg / sd) * Math.sqrt(252)).toFixed(2)) : 0;
+      }
+      this.state.account.winRate = winRate;
+      this.state.account.profitFactor = profitFactor;
+      this.state.account.maxDrawdown = parseFloat(maxDD.toFixed(2));
+      this.state.account.sharpeRatio = sharpe;
+    } else {
+      this.state.account.winRate = 0;
+      this.state.account.profitFactor = 0;
+      this.state.account.maxDrawdown = 0;
+      this.state.account.sharpeRatio = 0;
+    }
     return this.state.account;
   }
 

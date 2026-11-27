@@ -171,15 +171,15 @@ const defaultAccount: AccountSummary = {
   freeMargin: 100000.0,
   marginLevel: 0,
   floatingPnl: 0.0,
-  dailyPnl: 1420.50,
-  dailyPnlPercent: 1.42,
+  dailyPnl: 0.0,
+  dailyPnlPercent: 0.0,
   currency: 'USD',
   accountMode: 'paper',
   openPositionsCount: 0,
-  winRate: 68.4,
-  profitFactor: 2.14,
-  maxDrawdown: 3.8,
-  sharpeRatio: 1.88,
+  winRate: 0,
+  profitFactor: 0,
+  maxDrawdown: 0,
+  sharpeRatio: 0,
 };
 
 const defaultHealth: SystemHealth = {
@@ -189,9 +189,22 @@ const defaultHealth: SystemHealth = {
   riskEngineStatus: 'ACTIVE',
   autoTradingState: 'manual',
   accountMode: 'paper',
-  latencyMs: 24,
+  latencyMs: 0,
   lastHeartbeat: Date.now(),
 };
+
+function isLegacyTestRemnant(entry: any): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const id = String(entry.id || '');
+  const strategy = String(entry.strategyName || '');
+  return (
+    id === 'TRD-062668' ||
+    id.startsWith('TRD-0626') ||
+    id.startsWith('POS-0626') ||
+    strategy === 'Closing Test Strategy' ||
+    strategy === 'Manual Liquidation Test'
+  );
+}
 
 const TradingContext = createContext<TradingContextType | undefined>(undefined);
 
@@ -382,7 +395,42 @@ function mapServerQuotesToFrontend(
   return { quotes: result, changed };
 }
 
-async function ensureTradingAuthHeaders(accountMode: AccountMode): Promise<Record<string, string>> {
+function extractStoredDemoSessionId(token?: string | null): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const rawUser = localStorage.getItem('forexai_demo_user');
+    if (rawUser) {
+      const parsed = JSON.parse(rawUser);
+      if (typeof parsed?.id === 'string' && parsed.id.startsWith('usr_demo_')) {
+        return parsed.id;
+      }
+    }
+  } catch {}
+
+  if (token && token.split('.').length === 3) {
+    try {
+      const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(b64));
+      if (typeof payload?.userId === 'string' && payload.userId.startsWith('usr_demo_')) {
+        return payload.userId;
+      }
+    } catch {}
+  }
+  return undefined;
+}
+
+function isDemoJwtToken(token?: string | null): boolean {
+  if (!token || token.split('.').length !== 3) return false;
+  try {
+    const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64));
+    return payload?.role === 'demo_trader' || payload?.isDemo === true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureTradingAuthHeaders(accountMode: AccountMode, preferredSessionId?: string): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
@@ -391,11 +439,12 @@ async function ensureTradingAuthHeaders(accountMode: AccountMode): Promise<Recor
 
   let token = localStorage.getItem('forexai_auth_token');
   if (!token && accountMode !== 'live') {
+    const sessionId = preferredSessionId || extractStoredDemoSessionId(null);
     try {
       const resp = await fetch('/api/auth/demo-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(sessionId ? { sessionId } : {}),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -421,6 +470,7 @@ async function authorizedTradingFetch(
   init: RequestInit,
   accountMode: AccountMode
 ): Promise<Response> {
+  const existingToken = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
   const headers = await ensureTradingAuthHeaders(accountMode);
   let res = await fetch(url, {
     ...init,
@@ -430,9 +480,11 @@ async function authorizedTradingFetch(
     },
   });
 
-  if (res.status === 401 && accountMode !== 'live' && typeof window !== 'undefined') {
+  const canRecoverDemoSession = accountMode !== 'live' && (isDemoJwtToken(existingToken) || !existingToken || !localStorage.getItem('forexai_user'));
+  if (res.status === 401 && canRecoverDemoSession && typeof window !== 'undefined') {
+    const preservedSessionId = extractStoredDemoSessionId(existingToken);
     localStorage.removeItem('forexai_auth_token');
-    const refreshedHeaders = await ensureTradingAuthHeaders(accountMode);
+    const refreshedHeaders = await ensureTradingAuthHeaders(accountMode, preservedSessionId);
     res = await fetch(url, {
       ...init,
       headers: {
@@ -621,7 +673,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (typeof window !== 'undefined') {
       try {
         const saved = localStorage.getItem(STORAGE_KEYS.POSITIONS);
-        if (saved) return JSON.parse(saved);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return Array.isArray(parsed) ? parsed.filter((p: any) => !isLegacyTestRemnant(p)) : [];
+        }
       } catch {}
     }
     return [];
@@ -652,7 +707,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (typeof window !== 'undefined') {
       try {
         const saved = localStorage.getItem(STORAGE_KEYS.JOURNAL);
-        if (saved) return JSON.parse(saved);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return Array.isArray(parsed) ? parsed.filter((j: any) => !isLegacyTestRemnant(j)) : [];
+        }
       } catch {}
     }
     return [];
@@ -838,10 +896,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 6. Positions Diffing
     if (unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
-      const posSignature = unifiedRes.positions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
+      const cleanPositions = unifiedRes.positions.filter((p: any) => !isLegacyTestRemnant(p));
+      const posSignature = cleanPositions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
       if (posSignature !== prevPositionsSigRef.current) {
         prevPositionsSigRef.current = posSignature;
-        setPositions(unifiedRes.positions);
+        setPositions(cleanPositions);
       }
     }
 
@@ -856,12 +915,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 8. Trade Journal History Diffing
     if (unifiedRes.journalLogs && Array.isArray(unifiedRes.journalLogs)) {
-      const jrnSignature = unifiedRes.journalLogs.length === 0
+      const cleanJournal = unifiedRes.journalLogs.filter((j: any) => !isLegacyTestRemnant(j));
+      const jrnSignature = cleanJournal.length === 0
         ? '__EMPTY__'
-        : unifiedRes.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+        : cleanJournal.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
       if (jrnSignature !== prevJournalSigRef.current) {
         prevJournalSigRef.current = jrnSignature;
-        setJournalLogs(unifiedRes.journalLogs);
+        setJournalLogs(cleanJournal);
       }
     }
 
@@ -1210,18 +1270,20 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return res.success;
   };
 
-  // Close Position (Authoritative Server Settlement)
+  // Close Position (Authoritative Server Settlement with 401 token auto-recovery)
   const closePosition = async (positionId: string, partialRatio = 1.0): Promise<boolean> => {
     try {
-      const headers = await ensureTradingAuthHeaders(accountMode);
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch('/api/trading/close-position', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ positionId, partialRatio }),
-        signal: controller.signal,
-      });
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const res = await authorizedTradingFetch(
+        '/api/trading/close-position',
+        {
+          method: 'POST',
+          body: JSON.stringify({ positionId, partialRatio }),
+          signal: controller.signal,
+        },
+        accountMode
+      );
       clearTimeout(timeoutId);
 
       const data = await res.json().catch(() => null);
@@ -1240,27 +1302,29 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Close All Positions
+  // Close All Positions (with 401 token auto-recovery)
   const closeAllPositions = async (): Promise<boolean> => {
     try {
-      const headers = await ensureTradingAuthHeaders(accountMode);
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch('/api/trading/close-all', {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-      });
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const res = await authorizedTradingFetch(
+        '/api/trading/close-all',
+        {
+          method: 'POST',
+          signal: controller.signal,
+        },
+        accountMode
+      );
       clearTimeout(timeoutId);
 
-      if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success !== false) {
         addAuditLog('Tất cả vị thế đã được đóng thị trường thành công.', 'info');
         playNotificationSound('alert');
         await refreshMarketData();
         return true;
       }
 
-      const data = await res.json().catch(() => null);
       addAuditLog(`Close All Rejected: ${data?.error || `HTTP ${res.status}`}`, 'danger');
       return false;
     } catch (err: any) {
@@ -1269,30 +1333,32 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Modify Position
+  // Modify Position (with 401 token auto-recovery)
   const modifyPosition = async (
     positionId: string,
     params: { stopLoss?: number; takeProfit?: number; isBreakEven?: boolean; trailingStopActive?: boolean }
   ): Promise<boolean> => {
     try {
-      const headers = await ensureTradingAuthHeaders(accountMode);
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch('/api/trading/modify-position', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ positionId, ...params }),
-        signal: controller.signal,
-      });
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const res = await authorizedTradingFetch(
+        '/api/trading/modify-position',
+        {
+          method: 'POST',
+          body: JSON.stringify({ positionId, ...params }),
+          signal: controller.signal,
+        },
+        accountMode
+      );
       clearTimeout(timeoutId);
 
-      if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success !== false) {
         addAuditLog(`Position ${positionId} updated (SL/TP / Break-even adjusted)`, 'info');
         await refreshMarketData();
         return true;
       }
 
-      const data = await res.json().catch(() => null);
       addAuditLog(`Modify Position Rejected: ${data?.error || `HTTP ${res.status}`}`, 'danger');
       return false;
     } catch (err: any) {
@@ -1304,15 +1370,17 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Emergency Stop / Kill Switch
   const triggerEmergencyStop = async (closeAll = true): Promise<boolean> => {
     try {
-      const headers = await ensureTradingAuthHeaders(accountMode);
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      await fetch('/api/trading/kill-switch', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ closeAllPositions: closeAll, reason: 'EMERGENCY KILL SWITCH ACTIVATED' }),
-        signal: controller.signal,
-      });
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      await authorizedTradingFetch(
+        '/api/trading/kill-switch',
+        {
+          method: 'POST',
+          body: JSON.stringify({ closeAllPositions: closeAll, reason: 'EMERGENCY KILL SWITCH ACTIVATED' }),
+          signal: controller.signal,
+        },
+        accountMode
+      );
       clearTimeout(timeoutId);
 
       setRiskSettings(prev => {

@@ -989,7 +989,7 @@ export const SMCLiquidityRadarTab: React.FC = () => {
                 • <strong>TP1 (BSL Target):</strong> 2658.00 (+138 pips / R:R 1:1.86)<br />
                 • <strong>TP2 (HTF Target):</strong> 2672.50 (+283 pips / R:R 1:3.82)<br />
                 • <strong>Lý do:</strong> Quét sạch Sell-Side Liquidity tại đáy Á + CHoCH M15.<br />
-                • <strong>Tốc độ phát:</strong> 18ms ECN Server.
+                • <strong>Cổng phát:</strong> Live ECN Institutional Bridge.
               </div>
             </div>
           </div>

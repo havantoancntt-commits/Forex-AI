@@ -240,7 +240,7 @@ export const BacktestTab: React.FC = () => {
                 {t.backtest.equityCurve} ({result.totalTrades} Executed Trades)
               </h2>
               <span className="text-[10px] font-mono text-[#00FF88]">
-                WFE: {result.walkForwardEfficiency}%
+                WFE: {result.walkForwardEfficiency !== null && result.walkForwardEfficiency !== undefined ? `${result.walkForwardEfficiency}%` : 'N/A'}
               </span>
             </div>
 

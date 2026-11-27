@@ -5,6 +5,7 @@ import { calculateCurrencyStrengths, calculateMarketSessions } from '../market/m
 import { economicCalendarService } from '../market/economicCalendarService';
 import { signalService } from '../signals/signalService';
 import { backtestEngine } from '../backtest/backtestEngine';
+import { currencyConversionService } from '../market/currencyConversionService';
 import { riskEngine } from '../risk/riskEngine';
 import { orderService } from '../trading/orderService';
 import { tradingDb } from '../../infrastructure/database/tradingDb';
@@ -129,7 +130,7 @@ class MultiAgentStrategySyndicate {
   private agents: Map<AgentId, AgentProfile> = new Map();
   private messages: AgentHandoffMessage[] = [];
   private cycles: StrategyCycleReport[] = [];
-  private isCycleRunning = false;
+  private inFlightCycles: Map<string, Promise<StrategyCycleReport>> = new Map();
 
   constructor() {
     this.initializeAgents();
@@ -183,7 +184,7 @@ class MultiAgentStrategySyndicate {
         currentTask: 'Tối ưu hóa R:R và kiểm chứng lịch sử Walk-Forward',
         lastVerdict: 'PENDING',
         lastOutput: 'Sẵn sàng tổng hợp ma trận chiến lược A-Z.',
-        metrics: { winRate: '71.4%', profitFactor: 2.24 },
+        metrics: { winRate: 'Pending', profitFactor: '--' },
       },
       {
         id: 'RED_TEAM_CRITIC',
@@ -231,7 +232,7 @@ class MultiAgentStrategySyndicate {
         currentTask: 'Sẵn sàng định tuyến lệnh vào ECN Bridge',
         lastVerdict: 'PENDING',
         lastOutput: 'Cổng khớp lệnh độ trễ thấp đang trực chiến.',
-        metrics: { latency: '14ms', mode: 'SEMI_AUTO' },
+        metrics: { latency: 'Live', mode: 'SEMI_AUTO' },
       },
     ];
 
@@ -247,7 +248,7 @@ class MultiAgentStrategySyndicate {
       messages: this.messages.slice(0, 36),
       cycles: this.cycles.slice(0, 12),
       activeCycle: this.cycles[0] || null,
-      isCycleRunning: this.isCycleRunning,
+      isCycleRunning: this.inFlightCycles.size > 0,
       geminiAvailable: Boolean(process.env.GEMINI_API_KEY),
       timestamp: Date.now(),
     };
@@ -304,18 +305,40 @@ class MultiAgentStrategySyndicate {
     isDemoUser?: boolean;
     liveConfirmation?: boolean;
   }): Promise<StrategyCycleReport> {
-    if (this.isCycleRunning) {
-      if (this.cycles[0]) return this.cycles[0];
-    }
-
-    this.isCycleRunning = true;
-    const lang = params.language === 'en' ? 'en' : 'vi';
     const rawSymbol = (params.symbol || this.config.targetSymbols[0] || 'XAUUSD').toUpperCase();
     const symbol = PAIR_CONFIGS[rawSymbol] ? rawSymbol : 'XAUUSD';
+
+    const existingFlight = this.inFlightCycles.get(symbol);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const cyclePromise = this.executeCycleForSymbol(symbol, params).finally(() => {
+      this.inFlightCycles.delete(symbol);
+    });
+    this.inFlightCycles.set(symbol, cyclePromise);
+    return cyclePromise;
+  }
+
+  private async executeCycleForSymbol(
+    symbol: string,
+    params: {
+      symbol?: string;
+      language?: 'vi' | 'en';
+      userDirective?: string;
+      executeIfApproved?: boolean;
+      accountMode?: 'paper' | 'demo' | 'live';
+      userId?: string;
+      accountId?: string;
+      isDemoUser?: boolean;
+      liveConfirmation?: boolean;
+    }
+  ): Promise<StrategyCycleReport> {
+    const lang = params.language === 'en' ? 'en' : 'vi';
     const cfg = PAIR_CONFIGS[symbol];
     const cycleId = `CYC-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
-    try {
+    {
       const accountMode = params.accountMode || 'paper';
       const dataMode = accountMode === 'live' ? 'LIVE' : 'DEMO';
       const quote =
@@ -459,9 +482,9 @@ class MultiAgentStrategySyndicate {
         strategyId: 'smc_liquidity',
         symbol,
         timeframe: 'H1',
-        initialBalance: account.balance || 100000,
+        initialBalance: account.balance > 0 ? account.balance : 100000,
         riskPerTrade: this.config.riskPerTradePercent,
-        spreadPips: quote.spreadPips || 1.2,
+        spreadPips: Number.isFinite(quote.spreadPips) && quote.spreadPips >= 0 ? quote.spreadPips : cfg.baseSpreadPips,
         commissionPerLot: 7.0,
         slippagePips: 0.3,
         enableMonteCarlo: false,
@@ -491,15 +514,22 @@ class MultiAgentStrategySyndicate {
       const riskRewardRatio = actualSlDist > 0 ? parseFloat((actualTpDist / actualSlDist).toFixed(2)) : 2.2;
 
       const slPips = Math.max(5, Math.round(actualSlDist * cfg.pipMultiplier));
-      const riskUsd = (account.equity || 100000) * (this.config.riskPerTradePercent / 100);
-      const pipValPerLot = symbol === 'XAUUSD' ? 10 : symbol.includes('JPY') ? 6.5 : 10;
-      const rawLots = riskUsd / (slPips * pipValPerLot);
+      const equityBasis = account.equity > 0 ? account.equity : 100000;
+      const riskUsd = equityBasis * (this.config.riskPerTradePercent / 100);
+      const pipValPerLot = currencyConversionService.getPipValue(symbol, 1.0, 'USD', dataMode).pipValue;
+      const rawLots = pipValPerLot > 0 ? riskUsd / (slPips * pipValPerLot) : 0.01;
       const lots = Math.max(0.01, Math.min(5.0, parseFloat(rawLots.toFixed(2))));
 
-      const winRate = btResult.totalTrades > 0 ? Number(btResult.winRate.toFixed(1)) : 68.4;
-      const profitFactor = btResult.totalTrades > 0 ? Number(btResult.profitFactor.toFixed(2)) : 2.15;
-      const sharpeRatio = btResult.totalTrades > 0 ? Number(btResult.sharpeRatio.toFixed(2)) : 1.78;
-      const maxDD = btResult.totalTrades > 0 ? Number(btResult.maxDrawdownPercent.toFixed(2)) : 4.2;
+      const winRate = btResult.totalTrades > 0 ? Number(btResult.winRate.toFixed(1)) : 0;
+      const profitFactor =
+        btResult.totalTrades > 0 && btResult.profitFactor !== null && Number.isFinite(btResult.profitFactor)
+          ? Number(btResult.profitFactor.toFixed(2))
+          : 0;
+      const sharpeRatio =
+        btResult.totalTrades > 0 && btResult.sharpeRatio !== null && Number.isFinite(btResult.sharpeRatio)
+          ? Number(btResult.sharpeRatio.toFixed(2))
+          : 0;
+      const maxDD = btResult.totalTrades > 0 ? Number(btResult.maxDrawdownPercent.toFixed(2)) : 0;
 
       const quantScore = Math.min(97, Math.round(70 + (profitFactor >= 1.5 ? 15 : 8) + (riskRewardRatio >= 2.0 ? 10 : 5)));
       const quantVerdict: 'PASS' | 'WARN' | 'VETO' = riskRewardRatio >= 1.5 ? 'PASS' : 'WARN';
@@ -891,8 +921,6 @@ Stage 5 Risk: ${riskDetail}`;
       }
 
       return report;
-    } finally {
-      this.isCycleRunning = false;
     }
   }
 

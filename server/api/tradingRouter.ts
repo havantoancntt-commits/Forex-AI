@@ -24,15 +24,32 @@ tradingRouter.post('/backtest', (req: Request, res: Response) => {
     slippagePips = 0.3,
   } = req.body || {};
 
+  const parsedBalance = Number(initialCapital);
+  const parsedRisk = Number(riskPercent);
+  const parsedSpread = Number(spreadPips);
+  const parsedSlippage = Number(slippagePips);
+
+  if (
+    !Number.isFinite(parsedBalance) || parsedBalance < 100 ||
+    !Number.isFinite(parsedRisk) || parsedRisk <= 0 || parsedRisk > 25 ||
+    !Number.isFinite(parsedSpread) || parsedSpread < 0 ||
+    !Number.isFinite(parsedSlippage) || parsedSlippage < 0
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'INVALID_BACKTEST_PARAMS: Financial parameters must be valid non-negative numbers (capital >= 100, 0 < risk <= 25).',
+    });
+  }
+
   const result = backtestEngine.runBacktest({
     strategyId,
     symbol,
     timeframe: timeframe as any,
-    initialBalance: Number(initialCapital) || 100000,
-    riskPerTrade: Number(riskPercent) || 1.0,
-    spreadPips: Number(spreadPips) || 1.2,
+    initialBalance: parsedBalance,
+    riskPerTrade: parsedRisk,
+    spreadPips: parsedSpread,
     commissionPerLot: 7.0,
-    slippagePips: Number(slippagePips) || 0.3,
+    slippagePips: parsedSlippage,
     enableMonteCarlo: true,
     enableWalkForward: true,
   });
@@ -44,16 +61,16 @@ tradingRouter.post('/backtest', (req: Request, res: Response) => {
     ? Math.round(Math.abs(result.trades.filter(t => t.pnl < 0).reduce((acc, t) => acc + t.pnl, 0)) / result.losingTrades)
     : 0);
 
-  // Format response for UI compatibility
+  // Format response for UI compatibility without fabricating missing ratios
   const uiResult = {
     ...result,
     totalReturnPercent: result.netProfitPercent,
     totalReturnNet: Math.round(result.netProfit),
-    recoveryFactor: result.recoveryFactor || 0,
+    recoveryFactor: result.recoveryFactor ?? null,
     avgWin: avgWinUSD,
     avgLoss: avgLossUSD,
     expectancyR: result.expectedPayoff,
-    walkForwardEfficiency: result.walkForwardAnalysis ? Math.round(result.walkForwardAnalysis.averageEfficiencyRatio * 100) : 0,
+    walkForwardEfficiency: result.walkForwardAnalysis ? Math.round(result.walkForwardAnalysis.averageEfficiencyRatio * 100) : null,
     equityCurve: result.equityCurve.map(e => ({
       tradeNumber: e.tradeNumber,
       date: new Date(e.time).toISOString().split('T')[0],

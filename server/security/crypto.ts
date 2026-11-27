@@ -1,8 +1,50 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { tradingDb } from '../infrastructure/database/tradingDb';
 
 let devRuntimeJwtSecret: string | null = null;
 let devRuntimeEncryptionKey: string | null = null;
+const DEV_SECRETS_PATH = path.join(os.tmpdir(), 'forex-ai-dev-runtime-secrets.json');
+
+function loadOrCreateDevSecret(field: 'jwtSecret' | 'encryptionKey'): string {
+  if (!process.env.VITEST) {
+    try {
+      if (fs.existsSync(DEV_SECRETS_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DEV_SECRETS_PATH, 'utf-8'));
+        if (typeof parsed?.[field] === 'string' && parsed[field].length >= 32) {
+          return parsed[field];
+        }
+      }
+    } catch {
+      // Ignore corrupt file and regenerate below
+    }
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  if (!process.env.VITEST) {
+    try {
+      const dir = path.dirname(DEV_SECRETS_PATH);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      let existing: Record<string, string> = {};
+      if (fs.existsSync(DEV_SECRETS_PATH)) {
+        try {
+          existing = JSON.parse(fs.readFileSync(DEV_SECRETS_PATH, 'utf-8')) || {};
+        } catch {
+          existing = {};
+        }
+      }
+      existing[field] = generated;
+      fs.writeFileSync(DEV_SECRETS_PATH, JSON.stringify(existing, null, 2), { mode: 0o600 });
+    } catch {
+      // Fall back to in-memory secret if disk write is unavailable
+    }
+  }
+  return generated;
+}
 
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET || process.env.SESSION_SECRET;
@@ -11,7 +53,7 @@ export function getJwtSecret(): string {
       throw new Error('FATAL SECURITY ERROR: JWT_SECRET environment variable is strictly required in production.');
     }
     if (!devRuntimeJwtSecret) {
-      devRuntimeJwtSecret = crypto.randomBytes(32).toString('hex');
+      devRuntimeJwtSecret = loadOrCreateDevSecret('jwtSecret');
     }
     return devRuntimeJwtSecret;
   }
@@ -25,7 +67,7 @@ export function getEncryptionKey(): string {
       throw new Error('FATAL SECURITY ERROR: ENCRYPTION_KEY environment variable is strictly required in production.');
     }
     if (!devRuntimeEncryptionKey) {
-      devRuntimeEncryptionKey = crypto.randomBytes(32).toString('hex');
+      devRuntimeEncryptionKey = loadOrCreateDevSecret('encryptionKey');
     }
     return devRuntimeEncryptionKey;
   }

@@ -158,13 +158,32 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    // 2. Weekend Forex check
+    // 2. Weekend Forex & Stale Live Quote checks
     const config = PAIR_CONFIGS[order.symbol];
     if (config?.isForex && quote.feedStatus === 'WEEKEND_CLOSED') {
       return {
         approved: false,
-        rejectionReason: `Forex market is currently closed for the weekend (reopens Sunday 22:00 UTC). Order rejected.`,
+        rejectionReason: `Forex market is currently closed for the weekend (reopens Sunday 21:00 UTC). Order rejected.`,
         rejectionCode: 'RISK_MARKET_CLOSED',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    if (dataMode === 'LIVE' && Date.now() - quote.timestamp > 10000) {
+      return {
+        approved: false,
+        rejectionReason: `Live quote for ${order.symbol} is stale (>10s old). Order blocked to prevent stale fill.`,
+        rejectionCode: 'RISK_SPREAD_TOO_HIGH',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 2b. Equity & Balance Fail-Closed Guard (prevents NaN / Infinity division)
+    if (!Number.isFinite(account.equity) || account.equity <= 0 || !Number.isFinite(account.balance) || account.balance <= 0) {
+      return {
+        approved: false,
+        rejectionReason: `Invalid or depleted account equity ($${account.equity}). Capital protection lock engaged.`,
+        rejectionCode: 'RISK_MAX_DRAWDOWN_EXCEEDED',
         riskMetrics: this.emptyMetrics(),
       };
     }
@@ -176,6 +195,48 @@ export class InstitutionalRiskEngine {
         rejectionReason: `Max open positions limit (${settings.maxOpenPositions}) reached. Close an active trade first.`,
         rejectionCode: 'RISK_MAX_POSITIONS_REACHED',
         riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    // 3b. Currency Exposure & Correlation Guard
+    const baseCcy = order.symbol.slice(0, 3);
+    const quoteCcy = order.symbol.slice(3, 6);
+    const currencyExposureUSD: Record<string, number> = {};
+    let sameDirectionCorrelatedCount = 0;
+
+    for (const pos of openPositions) {
+      const notional = pos.lots * 100000;
+      const pBase = pos.symbol.slice(0, 3);
+      const pQuote = pos.symbol.slice(3, 6);
+      const dirSign = pos.type === 'BUY' ? 1 : -1;
+      currencyExposureUSD[pBase] = (currencyExposureUSD[pBase] || 0) + notional * dirSign;
+      currencyExposureUSD[pQuote] = (currencyExposureUSD[pQuote] || 0) - notional * dirSign;
+
+      const orderSign = order.type === 'BUY' ? 1 : -1;
+      if (
+        (pBase === baseCcy && dirSign === orderSign) ||
+        (pQuote === quoteCcy && dirSign === orderSign) ||
+        (pBase === quoteCcy && dirSign === -orderSign) ||
+        (pQuote === baseCcy && dirSign === -orderSign)
+      ) {
+        sameDirectionCorrelatedCount++;
+      }
+    }
+
+    const orderDirSign = order.type === 'BUY' ? 1 : -1;
+    currencyExposureUSD[baseCcy] = (currencyExposureUSD[baseCcy] || 0) + order.lots * 100000 * orderDirSign;
+    currencyExposureUSD[quoteCcy] = (currencyExposureUSD[quoteCcy] || 0) - order.lots * 100000 * orderDirSign;
+
+    const maxCorrelatedBucket = Math.max(3, Math.ceil(settings.maxOpenPositions * 0.6));
+    if (sameDirectionCorrelatedCount >= maxCorrelatedBucket) {
+      return {
+        approved: false,
+        rejectionReason: `Correlation Concentration Limit: ${sameDirectionCorrelatedCount} open positions already share net directional exposure on ${baseCcy}/${quoteCcy}.`,
+        rejectionCode: 'RISK_CORRELATION_LIMIT',
+        riskMetrics: {
+          ...this.emptyMetrics(),
+          currencyExposureUSD,
+        },
       };
     }
 
@@ -282,6 +343,7 @@ export class InstitutionalRiskEngine {
             riskRewardRatio: rrRatio,
             currentDrawdownPercent: account.currentDrawdownPercent || account.maxDrawdown || 0,
             currentDailyLossPercent: account.dailyPnlPercent || 0,
+            currencyExposureUSD,
           },
         };
       }
@@ -302,6 +364,7 @@ export class InstitutionalRiskEngine {
           riskRewardRatio: rrRatio,
           currentDrawdownPercent: account.currentDrawdownPercent || account.maxDrawdown || 0,
           currentDailyLossPercent: account.dailyPnlPercent || 0,
+          currencyExposureUSD,
         },
       };
     }
@@ -338,6 +401,7 @@ export class InstitutionalRiskEngine {
         riskRewardRatio: rrRatio,
         currentDrawdownPercent: currentDrawdown,
         currentDailyLossPercent,
+        currencyExposureUSD,
       },
     };
   }

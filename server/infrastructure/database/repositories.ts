@@ -126,19 +126,23 @@ export class InstitutionalPositionRepository {
     if (postgresBridge.isPostgresActive()) {
       try {
         const queryText = userId
-          ? `SELECT id, symbol, side as "type", lots, open_price as "openPrice", current_price as "currentPrice",
-                    stop_loss as "stopLoss", take_profit as "takeProfit", trailing_stop_active as "trailingStopActive",
-                    trailing_stop_pips as "trailingStopPips", is_break_even as "isBreakEven",
-                    EXTRACT(EPOCH FROM open_time)*1000 as "openTime", floating_pnl as "pnl",
-                    pnl_pips as "pnlPips", commission, swap, strategy_name as "strategyName"
+          ? `SELECT id, user_id as "userId", trading_account_id as "accountId", symbol, side as "type", lots,
+                    open_price as "openPrice", current_price as "currentPrice", stop_loss as "stopLoss",
+                    take_profit as "takeProfit", take_profit_2 as "takeProfit2", take_profit_3 as "takeProfit3",
+                    trailing_stop_active as "trailingStopActive", trailing_stop_pips as "trailingStopPips",
+                    is_break_even as "isBreakEven", EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
+                    floating_pnl as "pnl", pnl_pips as "pnlPips", commission, swap,
+                    strategy_name as "strategyName", signal_id as "signalId"
              FROM positions
              WHERE user_id = $1 AND status = 'OPEN'
              ORDER BY open_time DESC`
-          : `SELECT id, symbol, side as "type", lots, open_price as "openPrice", current_price as "currentPrice",
-                    stop_loss as "stopLoss", take_profit as "takeProfit", trailing_stop_active as "trailingStopActive",
-                    trailing_stop_pips as "trailingStopPips", is_break_even as "isBreakEven",
-                    EXTRACT(EPOCH FROM open_time)*1000 as "openTime", floating_pnl as "pnl",
-                    pnl_pips as "pnlPips", commission, swap, strategy_name as "strategyName"
+          : `SELECT id, user_id as "userId", trading_account_id as "accountId", symbol, side as "type", lots,
+                    open_price as "openPrice", current_price as "currentPrice", stop_loss as "stopLoss",
+                    take_profit as "takeProfit", take_profit_2 as "takeProfit2", take_profit_3 as "takeProfit3",
+                    trailing_stop_active as "trailingStopActive", trailing_stop_pips as "trailingStopPips",
+                    is_break_even as "isBreakEven", EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
+                    floating_pnl as "pnl", pnl_pips as "pnlPips", commission, swap,
+                    strategy_name as "strategyName", signal_id as "signalId"
              FROM positions
              WHERE status = 'OPEN'
              ORDER BY open_time DESC`;
@@ -232,25 +236,23 @@ export class InstitutionalTradeJournalRepository {
     if (postgresBridge.isPostgresActive()) {
       try {
         const queryText = userId
-          ? `SELECT id, symbol, side as "type", entry_price as "entryPrice", exit_price as "exitPrice",
-                    stop_loss as "stopLoss", take_profit as "takeProfit",
-                    EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
-                    EXTRACT(EPOCH FROM close_time)*1000 as "closeTime",
-                    duration_ms as "durationMs", lots, commission, swap,
-                    gross_pnl as "grossPnl", net_pnl as "pnl", pnl_pips as "pnlPips",
-                    pnl_percent as "pnlPercent", r_multiple as "rMultiple",
+          ? `SELECT id, user_id as "userId", trading_account_id as "accountId", symbol, side as "type",
+                    entry_price as "entryPrice", exit_price as "exitPrice", stop_loss as "stopLoss",
+                    take_profit as "takeProfit", EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
+                    EXTRACT(EPOCH FROM close_time)*1000 as "closeTime", duration_ms as "durationMs",
+                    lots, commission, swap, gross_pnl as "grossPnl", net_pnl as "pnl",
+                    pnl_pips as "pnlPips", pnl_percent as "pnlPercent", r_multiple as "rMultiple",
                     exit_reason as "exitReason", strategy_name as "strategyName",
                     market_regime as "marketRegime", ai_score as "aiTradeScore"
              FROM trades
              WHERE user_id = $1
              ORDER BY close_time DESC`
-          : `SELECT id, symbol, side as "type", entry_price as "entryPrice", exit_price as "exitPrice",
-                    stop_loss as "stopLoss", take_profit as "takeProfit",
-                    EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
-                    EXTRACT(EPOCH FROM close_time)*1000 as "closeTime",
-                    duration_ms as "durationMs", lots, commission, swap,
-                    gross_pnl as "grossPnl", net_pnl as "pnl", pnl_pips as "pnlPips",
-                    pnl_percent as "pnlPercent", r_multiple as "rMultiple",
+          : `SELECT id, user_id as "userId", trading_account_id as "accountId", symbol, side as "type",
+                    entry_price as "entryPrice", exit_price as "exitPrice", stop_loss as "stopLoss",
+                    take_profit as "takeProfit", EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
+                    EXTRACT(EPOCH FROM close_time)*1000 as "closeTime", duration_ms as "durationMs",
+                    lots, commission, swap, gross_pnl as "grossPnl", net_pnl as "pnl",
+                    pnl_pips as "pnlPips", pnl_percent as "pnlPercent", r_multiple as "rMultiple",
                     exit_reason as "exitReason", strategy_name as "strategyName",
                     market_regime as "marketRegime", ai_score as "aiTradeScore"
              FROM trades
@@ -362,9 +364,9 @@ export class InstitutionalTradeJournalRepository {
         }
       } else if (options.mode === 'selected' && Array.isArray(options.tradeIds) && options.tradeIds.length > 0) {
         if (isAdmin || !userId) {
-          await postgresBridge.query('DELETE FROM trades WHERE id = ANY($1::text[])', [options.tradeIds]);
+          await postgresBridge.query('DELETE FROM trades WHERE id::text = ANY($1::text[])', [options.tradeIds]);
         } else {
-          await postgresBridge.query('DELETE FROM trades WHERE id = ANY($1::text[]) AND user_id = $2', [options.tradeIds, userId]);
+          await postgresBridge.query('DELETE FROM trades WHERE id::text = ANY($1::text[]) AND user_id::text = $2', [options.tradeIds, userId]);
         }
       }
     } catch (err: any) {
@@ -393,21 +395,62 @@ export class InstitutionalTradingAccountRepository {
           const balance = Number(r.balance);
           const equity = Number(r.equity);
           const dailyPnl = Number(r.dailyPnl || 0);
+
+          // Compute genuine performance metrics from persisted PostgreSQL trades
+          let winRate = 0;
+          let profitFactor = 0;
+          let maxDrawdown = Number(r.maxDrawdownPercent || 0);
+          let sharpeRatio = 0;
+
+          const tradesRes: QueryResult = await postgresBridge.query(
+            `SELECT net_pnl FROM trades WHERE user_id = $1 ORDER BY close_time ASC`,
+            [userId]
+          );
+          if (tradesRes.rows.length > 0) {
+            const pnls = tradesRes.rows.map(tr => Number(tr.net_pnl || 0));
+            const wins = pnls.filter(p => p > 0);
+            const losses = pnls.filter(p => p < 0);
+            const grossWin = wins.reduce((a, b) => a + b, 0);
+            const grossLoss = Math.abs(losses.reduce((a, b) => a + b, 0));
+            winRate = parseFloat(((wins.length / pnls.length) * 100).toFixed(1));
+            profitFactor = grossLoss > 0 ? parseFloat((grossWin / grossLoss).toFixed(2)) : (grossWin > 0 ? 99.9 : 0);
+
+            // Real peak-to-trough drawdown across closed equity curve
+            const initialEquity = Math.max(1000, balance - pnls.reduce((a, b) => a + b, 0));
+            let running = initialEquity;
+            let peak = initialEquity;
+            let computedMaxDD = 0;
+            const returns: number[] = [];
+            for (const p of pnls) {
+              returns.push(p / initialEquity);
+              running += p;
+              if (running > peak) peak = running;
+              const dd = peak > 0 ? ((peak - running) / peak) * 100 : 0;
+              if (dd > computedMaxDD) computedMaxDD = dd;
+            }
+            maxDrawdown = parseFloat(Math.max(maxDrawdown, computedMaxDD).toFixed(2));
+            if (returns.length >= 2) {
+              const avg = returns.reduce((a, b) => a + b, 0) / returns.length;
+              const sd = Math.sqrt(returns.reduce((acc, v) => acc + Math.pow(v - avg, 2), 0) / returns.length);
+              sharpeRatio = sd > 0 ? parseFloat(((avg / sd) * Math.sqrt(252)).toFixed(2)) : 0;
+            }
+          }
+
           return {
             balance,
             equity,
             margin: Number(r.margin || 0),
-            freeMargin: Number(r.freeMargin || (equity - Number(r.margin || 0))),
+            freeMargin: Number(r.freeMargin ?? (equity - Number(r.margin || 0))),
             marginLevel: Number(r.marginLevelPercent || 0),
             floatingPnl: Number(equity - balance),
             dailyPnl,
-            dailyPnlPercent: Number(balance > 0 ? (dailyPnl / balance) * 100 : 0),
+            dailyPnlPercent: Number(balance > 0 ? parseFloat(((dailyPnl / balance) * 100).toFixed(2)) : 0),
             currency: 'USD',
             accountMode: 'live',
-            winRate: 68.5,
-            profitFactor: 2.14,
-            maxDrawdown: 4.2,
-            sharpeRatio: 2.45,
+            winRate,
+            profitFactor,
+            maxDrawdown,
+            sharpeRatio,
           };
         }
       } catch (err: any) {
@@ -628,14 +671,14 @@ export class InstitutionalIdempotencyRepository {
         );
         if (checkRes.rows.length > 0) {
           const row = checkRes.rows[0];
+          if (reqHash && row.request_hash && row.request_hash !== reqHash) {
+            return {
+              isDuplicate: true,
+              status: 'FAILED',
+              error: 'IDEMPOTENCY_CONFLICT: Idempotency key was previously used with a different request payload.',
+            };
+          }
           if (row.status === 'COMPLETED' || row.status === 'SUCCEEDED') {
-            if (reqHash && row.request_hash && row.request_hash !== reqHash) {
-              return {
-                isDuplicate: true,
-                status: 'FAILED',
-                error: 'IDEMPOTENCY_CONFLICT: Idempotency key was previously executed with a different request payload.',
-              };
-            }
             return { isDuplicate: true, status: 'COMPLETED', response: row.response };
           }
           if (row.status === 'PENDING_RECONCILIATION' || row.status === 'UNKNOWN') {
@@ -675,13 +718,47 @@ export class InstitutionalIdempotencyRepository {
             return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS: Operation already in progress.' };
           }
         }
-        // Reserve new key with 5 minute expiration and request hash
-        await postgresBridge.query(
+        // Reserve new key atomically with 5 minute expiration and request hash
+        const insertRes: QueryResult = await postgresBridge.query(
           `INSERT INTO idempotency_keys (key, user_id, account_id, operation, request_hash, status, expires_at)
            VALUES ($1, $2, $3, $4, $5, 'PENDING', NOW() + INTERVAL '5 minutes')
-           ON CONFLICT (key) DO NOTHING`,
+           ON CONFLICT (key) DO NOTHING
+           RETURNING key`,
           [key, userId || null, accountId || null, operation, reqHash || null]
         );
+        if (insertRes.rows.length === 0) {
+          // Another instance won the race right before insert; re-check authoritative row
+          const conflictRes = await postgresBridge.query(
+            'SELECT status, response, request_hash FROM idempotency_keys WHERE key = $1',
+            [key]
+          );
+          const cRow = conflictRes.rows[0];
+          if (cRow) {
+            if (reqHash && cRow.request_hash && cRow.request_hash !== reqHash) {
+              return {
+                isDuplicate: true,
+                status: 'FAILED',
+                error: 'IDEMPOTENCY_CONFLICT: Idempotency key was already reserved with a different request payload.',
+              };
+            }
+            if (cRow.status === 'COMPLETED' || cRow.status === 'SUCCEEDED') {
+              return { isDuplicate: true, status: 'COMPLETED', response: cRow.response };
+            }
+            if (cRow.status === 'PENDING_RECONCILIATION' || cRow.status === 'UNKNOWN') {
+              return {
+                isDuplicate: true,
+                status: 'PENDING_RECONCILIATION',
+                response: cRow.response,
+                error: 'RECONCILIATION_IN_PROGRESS: Execution attempt is awaiting reconciliation with broker.',
+              };
+            }
+            return {
+              isDuplicate: true,
+              status: 'PENDING',
+              error: 'CONCURRENT_REQUEST_IN_PROGRESS: Operation already in progress on another instance.',
+            };
+          }
+        }
         return { isDuplicate: false };
       } catch (err: any) {
         if (isProduction()) {
@@ -693,6 +770,13 @@ export class InstitutionalIdempotencyRepository {
     // In-memory fallback for non-Postgres development / tests
     const cached = this.inMemoryCache.get(key);
     if (cached && Date.now() - cached.timestamp < 300000) {
+      if (reqHash && cached.requestHash && cached.requestHash !== reqHash) {
+        return {
+          isDuplicate: true,
+          status: 'FAILED',
+          error: 'IDEMPOTENCY_CONFLICT: Idempotency key was previously used with a different request payload.',
+        };
+      }
       if (cached.status === 'PENDING') {
         const startTime = Date.now();
         while (Date.now() - startTime < 2000) {
@@ -716,13 +800,6 @@ export class InstitutionalIdempotencyRepository {
         return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS: Operation already in progress.' };
       }
       if (cached.status === 'COMPLETED' as any) {
-        if (reqHash && cached.requestHash && cached.requestHash !== reqHash) {
-          return {
-            isDuplicate: true,
-            status: 'FAILED',
-            error: 'IDEMPOTENCY_CONFLICT: Idempotency key was previously executed with a different request payload.',
-          };
-        }
         return { isDuplicate: true, status: 'COMPLETED', response: cached.response };
       }
       if (cached.status === 'PENDING_RECONCILIATION' as any) {
@@ -818,7 +895,7 @@ export class InstitutionalExecutionAttemptRepository {
     symbol: string;
     side: 'BUY' | 'SELL';
     lots: number;
-    status: string;
+    status?: string;
   }): Promise<string | null> {
     if (postgresBridge.isPostgresActive()) {
       try {
@@ -835,7 +912,7 @@ export class InstitutionalExecutionAttemptRepository {
             attempt.symbol,
             attempt.side,
             attempt.lots,
-            attempt.status,
+            attempt.status || 'SUBMITTING',
           ]
         );
         return res.rows[0]?.id || null;
@@ -846,14 +923,22 @@ export class InstitutionalExecutionAttemptRepository {
     return null;
   }
 
-  public async updateAttempt(attemptId: string, status: string, brokerOrderId?: string, errorMessage?: string): Promise<void> {
+  public async updateAttempt(
+    attemptId: string,
+    statusOrPatch: string | { status: string; brokerOrderId?: string; errorMessage?: string },
+    brokerOrderId?: string,
+    errorMessage?: string
+  ): Promise<void> {
+    const resolvedStatus = typeof statusOrPatch === 'string' ? statusOrPatch : statusOrPatch.status;
+    const resolvedBrokerId = typeof statusOrPatch === 'string' ? brokerOrderId : statusOrPatch.brokerOrderId;
+    const resolvedError = typeof statusOrPatch === 'string' ? errorMessage : statusOrPatch.errorMessage;
     if (postgresBridge.isPostgresActive() && attemptId) {
       try {
         await postgresBridge.query(
           `UPDATE execution_attempts
            SET status = $1, broker_order_id = $2, error_message = $3, updated_at = NOW()
            WHERE id = $4`,
-          [status, brokerOrderId || null, errorMessage || null, attemptId]
+          [resolvedStatus, resolvedBrokerId || null, resolvedError || null, attemptId]
         );
       } catch (err: any) {
         console.warn('[ExecutionAttemptRepository] Failed to update execution attempt:', err);

@@ -183,7 +183,7 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
         id: `usr_${now.toString().slice(-6)}`,
         email: 'trader.quant@forexai.terminal',
         name: 'VIP Quant Trader',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80',
+        avatar: '',
         plan: 'VIP_1_MONTH',
         isVip: true,
         vipStartDate: new Date(now - 3600000 * 24 * 2).toISOString(),
@@ -343,33 +343,21 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
           order: updated,
         };
       }
+      return {
+        success: false,
+        status: 'VERIFYING',
+        message: 'Máy chủ xác thực blockchain trả về lỗi. Vui lòng thử lại hoặc chờ đối soát.',
+        order: activeOrder || undefined,
+      };
     } catch (err: any) {
       console.warn('Network error in notify-tx:', err);
+      return {
+        success: false,
+        status: 'VERIFYING',
+        message: 'Không thể kết nối máy chủ đối soát blockchain. Vui lòng kiểm tra mạng và thử lại.',
+        order: activeOrder || undefined,
+      };
     }
-
-    // Client fallback verification
-    const days = 30;
-    renewVip(days);
-    const mockConfirmed: PaymentOrderClient = {
-      ...(activeOrder || ({} as any)),
-      orderId,
-      txHash,
-      status: 'PAID',
-      paidAt: Date.now(),
-      confirmations: 19,
-      receivedAmount: activeOrder?.amount || 100,
-      reconciliationNotes: 'Verified on-chain via sandbox node fallback',
-    };
-
-    setOrders(prev => prev.map(o => (o.orderId === orderId ? mockConfirmed : o)));
-    setActiveOrder(mockConfirmed);
-
-    return {
-      success: true,
-      status: 'PAID',
-      message: 'Đã xác thực giao dịch on-chain thành công và kích hoạt VIP!',
-      order: mockConfirmed,
-    };
   };
 
   // Poll Order Status from Backend

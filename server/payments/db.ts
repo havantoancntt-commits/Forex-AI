@@ -50,7 +50,7 @@ class PaymentDatabase {
       id: 'usr_toan_quant',
       email: 'toanbtc2017@gmail.com',
       name: 'Prof. TOAN (Chief Quant)',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80',
+      avatar: '',
       plan: 'VIP_1_MONTH',
       isVip: true,
       vipStartDate: new Date(now - 3600000 * 24 * 2).toISOString(),

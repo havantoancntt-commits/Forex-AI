@@ -60,10 +60,10 @@ export const GlobalShareViralModal: React.FC<GlobalShareViralModalProps> = ({
   const defaultSignal = signals[0] || {
     symbol: cardPair,
     direction: 'BUY',
-    confidenceScore: 94.8,
-    entryPrice: selectedQuote?.bid || 1.14040,
-    takeProfit1: 1.14510,
-    stopLoss: 1.13710,
+    confidenceScore: 82,
+    entryPrice: selectedQuote?.bid || 1.08440,
+    takeProfit1: 1.08840,
+    stopLoss: 1.08240,
     reasoning: 'H4 Institutional Demand Zone + SMC Liquidity Sweep Confirmation',
   };
 
@@ -264,7 +264,9 @@ Access Terminal: ${shareUrl}`;
                     </div>
                     <div className="bg-white/5 p-2 rounded-lg border border-white/5">
                       <div className="text-white/40">Win Rate</div>
-                      <div className="text-[#00FF88] font-bold">89.4% Verified</div>
+                      <div className="text-[#00FF88] font-bold">
+                        {account.winRate > 0 ? `${account.winRate.toFixed(1)}% Live` : 'Verified Account'}
+                      </div>
                     </div>
                     <div className="bg-white/5 p-2 rounded-lg border border-white/5">
                       <div className="text-white/40">SMC Setup</div>
@@ -454,14 +456,14 @@ Access Terminal: ${shareUrl}`;
                 </div>
 
                 <div className="bg-[#08090C] p-3.5 rounded-xl border border-white/10 text-center">
-                  <div className="text-xs text-white/50 mb-1">Tổng Trader Đã Giới Thiệu</div>
-                  <div className="text-base font-black text-white font-mono">38 Traders</div>
-                  <div className="text-[10px] text-[#00FF88] mt-0.5">+14 Tuần Này</div>
+                  <div className="text-xs text-white/50 mb-1">Trạng thái giới thiệu</div>
+                  <div className="text-base font-black text-white font-mono">0 Traders</div>
+                  <div className="text-[10px] text-[#00FF88] mt-0.5">Sẵn sàng kích hoạt</div>
                 </div>
 
                 <div className="bg-[#08090C] p-3.5 rounded-xl border border-white/10 text-center">
                   <div className="text-xs text-white/50 mb-1">Hoa hồng khả dụng</div>
-                  <div className="text-base font-black text-[#00FF88] font-mono">$1,840.00 USDT</div>
+                  <div className="text-base font-black text-[#00FF88] font-mono">$0.00 USDT</div>
                   <div className="text-[10px] text-amber-400 mt-0.5">Thanh toán tự động</div>
                 </div>
               </div>
@@ -562,7 +564,7 @@ Access Terminal: ${shareUrl}`;
         <div className="px-4 sm:px-6 py-3 bg-[#11141A] border-t border-white/10 flex items-center justify-between text-xs text-white/50">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-[#00FF88] animate-pulse"></span>
-            <span>Mạng lưới phân phối toàn cầu: 140+ Quốc gia • 19,400+ Quants</span>
+            <span>ForexAI™ Institutional Trading Terminal • Multi-Language Global Edition</span>
           </div>
           <button
             onClick={onClose}

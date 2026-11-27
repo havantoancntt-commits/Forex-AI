@@ -221,7 +221,7 @@ export const UsdtPaymentModal: React.FC = () => {
         'Quyền truy cập toàn bộ các bản cập nhật thuật toán trong 10 năm',
         'Kết nối Fix API Bridge tới Quỹ Prop Firm (FTMO / MFF)',
         'Tham gia Hội đồng Cố vấn Định lượng Cấp cao',
-        'Kênh tín hiệu nội bộ Zero-Latency',
+        'Kênh tín hiệu nội bộ Real-Time Streaming',
       ],
     },
   ];
@@ -457,19 +457,19 @@ export const UsdtPaymentModal: React.FC = () => {
               ))}
             </div>
 
-            {/* Institutional Stats & Guarantee Micro-Bar */}
+            {/* Institutional Verification Micro-Bar */}
             <div className="grid grid-cols-3 gap-2 text-center font-mono py-2 bg-white/[0.02] rounded-xl border border-white/5">
               <div>
-                <div className="text-[9px] text-white/40 uppercase">TỶ LỆ THẮNG XÁC THỰC</div>
-                <div className="text-xs font-black text-[#00FF88]">88.6% (1,420+ LỆNH)</div>
+                <div className="text-[9px] text-white/40 uppercase">KIẾN TRÚC TÍN HIỆU</div>
+                <div className="text-xs font-black text-[#00FF88]">SMC + ADX + MTF</div>
               </div>
               <div>
-                <div className="text-[9px] text-white/40 uppercase">LỢI NHUẬN TRUNG BÌNH</div>
-                <div className="text-xs font-black text-white">+18.4% / THÁNG</div>
+                <div className="text-[9px] text-white/40 uppercase">BẢO VỆ RỦI RO</div>
+                <div className="text-xs font-black text-white">12-LAYER GUARDIAN</div>
               </div>
               <div>
-                <div className="text-[9px] text-white/40 uppercase">TỐC ĐỘ DUYỆT ON-CHAIN</div>
-                <div className="text-xs font-black text-cyan-400">&lt; 30 GIÂY</div>
+                <div className="text-[9px] text-white/40 uppercase">ĐỐI SOÁT ON-CHAIN</div>
+                <div className="text-xs font-black text-cyan-400">TRC20 / BEP20 / ERC20</div>
               </div>
             </div>
 

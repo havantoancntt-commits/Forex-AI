@@ -1,6 +1,7 @@
 import { PAIR_CONFIGS } from '../market/marketDataProvider';
 import { Candle, technicalIndicatorEngine } from '../market/technicalIndicators';
 import { historicalDataRepository, HistoricalDataset } from '../market/historicalDataRepository';
+import { currencyConversionService } from '../market/currencyConversionService';
 
 export interface BacktestConfig {
   strategyId: string;
@@ -179,6 +180,7 @@ export class InstitutionalBacktestEngine {
     const ema50 = technicalIndicatorEngine.calculateEMA(closes, 50);
     const rsi14 = technicalIndicatorEngine.calculateRSI(closes, 14);
     const atr14 = technicalIndicatorEngine.calculateATR(candles, 14);
+    const adx14 = technicalIndicatorEngine.calculateADX(candles, 14);
 
     // 3. Chronological Bar-by-Bar Execution Simulation (Zero Look-Ahead Bias)
     const trades: BacktestTrade[] = [];
@@ -196,17 +198,20 @@ export class InstitutionalBacktestEngine {
       type: 'BUY' | 'SELL';
       entryPrice: number;
       stopLoss: number;
+      initialStopLoss: number;
       takeProfit: number;
       lots: number;
       entryTime: number;
       entryIndex: number;
       slPips: number;
       tpPips: number;
+      isBreakEven: boolean;
       sampleType: 'IN_SAMPLE' | 'OUT_OF_SAMPLE';
     } | null = null;
 
     const pipMultiplier = pairConfig.pipMultiplier;
-    const pipValueUSD = symbol === 'XAUUSD' ? 10.0 : symbol === 'BTCUSD' ? 1.0 : 10.0;
+    const pipConv = currencyConversionService.getPipValue(symbol, 1.0, 'USD', 'DEMO');
+    const pipValueUSD = pipConv.pipValue > 0 ? pipConv.pipValue : (symbol === 'BTCUSD' || symbol === 'ETHUSD' ? 1.0 : 10.0);
     const commissionPerLot = config.commissionPerLot !== undefined ? config.commissionPerLot : 7.0;
     const spreadPips = config.spreadPips !== undefined ? config.spreadPips : pairConfig.baseSpreadPips;
     const slippagePips = config.slippagePips !== undefined ? config.slippagePips : 0.2;
@@ -221,47 +226,53 @@ export class InstitutionalBacktestEngine {
         let exitPrice = 0;
         let exitReason = '';
 
+        // Move to Break-Even after +1.0R favorable move on subsequent bars (strictly conservative order: SL check before BE promotion)
+        const oneRDistance = Math.abs(activePosition.entryPrice - activePosition.initialStopLoss);
+
         if (activePosition.type === 'BUY') {
           const hitSL = currentCandle.low <= activePosition.stopLoss;
           const hitTP = currentCandle.high >= activePosition.takeProfit;
 
           if (hitSL && hitTP) {
-            // Intrabar ambiguity: conservative execution assumes Stop Loss was hit first
             isClosed = true;
             exitPrice = activePosition.stopLoss - (slippagePips / pipMultiplier);
-            exitReason = 'Stop Loss (SL - Intrabar Conservative)';
+            exitReason = activePosition.isBreakEven ? 'Break-Even Stop (BE)' : 'Stop Loss (SL - Intrabar Conservative)';
           } else if (hitSL) {
             isClosed = true;
             exitPrice = activePosition.stopLoss - (slippagePips / pipMultiplier);
-            exitReason = 'Stop Loss (SL)';
+            exitReason = activePosition.isBreakEven ? 'Break-Even Stop (BE)' : 'Stop Loss (SL)';
           } else if (hitTP) {
             isClosed = true;
             exitPrice = activePosition.takeProfit;
             exitReason = 'Take Profit (TP)';
+          } else if (!activePosition.isBreakEven && currentCandle.close >= activePosition.entryPrice + oneRDistance) {
+            activePosition.stopLoss = activePosition.entryPrice + (spreadPips / (2 * pipMultiplier));
+            activePosition.isBreakEven = true;
           }
         } else {
-          // SELL Position
           const hitSL = currentCandle.high >= activePosition.stopLoss;
           const hitTP = currentCandle.low <= activePosition.takeProfit;
 
           if (hitSL && hitTP) {
-            // Intrabar ambiguity: conservative execution assumes Stop Loss was hit first
             isClosed = true;
             exitPrice = activePosition.stopLoss + (slippagePips / pipMultiplier);
-            exitReason = 'Stop Loss (SL - Intrabar Conservative)';
+            exitReason = activePosition.isBreakEven ? 'Break-Even Stop (BE)' : 'Stop Loss (SL - Intrabar Conservative)';
           } else if (hitSL) {
             isClosed = true;
             exitPrice = activePosition.stopLoss + (slippagePips / pipMultiplier);
-            exitReason = 'Stop Loss (SL)';
+            exitReason = activePosition.isBreakEven ? 'Break-Even Stop (BE)' : 'Stop Loss (SL)';
           } else if (hitTP) {
             isClosed = true;
             exitPrice = activePosition.takeProfit;
             exitReason = 'Take Profit (TP)';
+          } else if (!activePosition.isBreakEven && currentCandle.close <= activePosition.entryPrice - oneRDistance) {
+            activePosition.stopLoss = activePosition.entryPrice - (spreadPips / (2 * pipMultiplier));
+            activePosition.isBreakEven = true;
           }
         }
 
-        // Close position if hit or expired (max holding 40 bars)
-        if (!isClosed && i - activePosition.entryIndex >= 40) {
+        // Close position if hit or expired (max holding 48 bars)
+        if (!isClosed && i - activePosition.entryIndex >= 48) {
           isClosed = true;
           exitPrice = currentCandle.close;
           exitReason = 'Time Horizon Expired';
@@ -321,12 +332,13 @@ export class InstitutionalBacktestEngine {
         }
       }
 
-      // B. Strategy Signal Generation (Only if flat and bar is within historical window)
+      // B. Strategy Signal Generation (Exact chronological index mapping — Zero Look-Ahead Leakage)
       if (!activePosition && i < candles.length - 1) {
-        const curEMA20 = ema20[i] || currentCandle.close;
-        const curEMA50 = ema50[i] || currentCandle.close;
-        const curRSI = rsi14[i] || 50;
-        const curATR = atr14[i] || ((pairConfig.typicalDailyRangePips || 60) / (pipMultiplier * 4));
+        const curEMA20 = ema20[i - 19] ?? currentCandle.close;
+        const curEMA50 = ema50[i - 49] ?? currentCandle.close;
+        const curRSI = rsi14[i - 14] ?? 50;
+        const curATR = atr14[i - 14] ?? ((pairConfig.typicalDailyRangePips || 60) / (pipMultiplier * 4));
+        const curADX = adx14[i - 28]?.adx ?? 20;
 
         const isSampleOOS = currentCandle.timestamp >= splitTimestamp;
         const sampleType: 'IN_SAMPLE' | 'OUT_OF_SAMPLE' = isSampleOOS ? 'OUT_OF_SAMPLE' : 'IN_SAMPLE';
@@ -338,41 +350,42 @@ export class InstitutionalBacktestEngine {
         const strategy = config.strategyId || 'smc_liquidity';
 
         if (strategy.includes('trend') || strategy.includes('expansion')) {
-          // Trend Following EMA Expansion
-          if (curEMA20 > curEMA50 && prevCandle.close > curEMA20 && curRSI > 52 && curRSI < 72) {
-            signalType = 'BUY';
-          } else if (curEMA20 < curEMA50 && prevCandle.close < curEMA20 && curRSI < 48 && curRSI > 28) {
-            signalType = 'SELL';
+          if (curADX >= 18) {
+            if (curEMA20 > curEMA50 && prevCandle.close > curEMA20 && curRSI > 52 && curRSI < 72) {
+              signalType = 'BUY';
+            } else if (curEMA20 < curEMA50 && prevCandle.close < curEMA20 && curRSI < 48 && curRSI > 28) {
+              signalType = 'SELL';
+            }
           }
         } else if (strategy.includes('pullback') || strategy.includes('reversion')) {
-          // Mean Reversion Oversold / Overbought
-          if (curRSI < 32 && currentCandle.close > prevCandle.close) {
+          if (curRSI < 34 && currentCandle.close > prevCandle.close && curADX < 35) {
             signalType = 'BUY';
-            slPips = Math.max(12, parseFloat((curATR * pipMultiplier * 1.2).toFixed(1)));
-            tpPips = parseFloat((slPips * 1.6).toFixed(1));
-          } else if (curRSI > 68 && currentCandle.close < prevCandle.close) {
+            slPips = Math.max(12, parseFloat((curATR * pipMultiplier * 1.25).toFixed(1)));
+            tpPips = parseFloat((slPips * 1.8).toFixed(1));
+          } else if (curRSI > 66 && currentCandle.close < prevCandle.close && curADX < 35) {
             signalType = 'SELL';
-            slPips = Math.max(12, parseFloat((curATR * pipMultiplier * 1.2).toFixed(1)));
-            tpPips = parseFloat((slPips * 1.6).toFixed(1));
+            slPips = Math.max(12, parseFloat((curATR * pipMultiplier * 1.25).toFixed(1)));
+            tpPips = parseFloat((slPips * 1.8).toFixed(1));
           }
         } else {
-          // Default: Smart Money Concepts (Order Block & Liquidity Sweep)
+          // Default: Smart Money Concepts (Order Block & Liquidity Sweep + ADX trend filter)
           const isSwingLow = currentCandle.low < prevCandle.low && currentCandle.close > currentCandle.open;
           const isSwingHigh = currentCandle.high > prevCandle.high && currentCandle.close < currentCandle.open;
 
-          if (isSwingLow && curEMA20 >= curEMA50 * 0.998 && curRSI > 40) {
-            signalType = 'BUY';
-            slPips = Math.max(15, parseFloat(((currentCandle.close - currentCandle.low) * pipMultiplier * 1.3).toFixed(1)));
-            tpPips = parseFloat((slPips * 2.2).toFixed(1));
-          } else if (isSwingHigh && curEMA20 <= curEMA50 * 1.002 && curRSI < 60) {
-            signalType = 'SELL';
-            slPips = Math.max(15, parseFloat(((currentCandle.high - currentCandle.close) * pipMultiplier * 1.3).toFixed(1)));
-            tpPips = parseFloat((slPips * 2.2).toFixed(1));
+          if (curADX >= 16) {
+            if (isSwingLow && curEMA20 >= curEMA50 * 0.998 && curRSI > 40 && curRSI < 68) {
+              signalType = 'BUY';
+              slPips = Math.max(15, parseFloat((Math.max(curATR * 1.35, currentCandle.close - currentCandle.low) * pipMultiplier * 1.25).toFixed(1)));
+              tpPips = parseFloat((slPips * 2.2).toFixed(1));
+            } else if (isSwingHigh && curEMA20 <= curEMA50 * 1.002 && curRSI < 60 && curRSI > 32) {
+              signalType = 'SELL';
+              slPips = Math.max(15, parseFloat((Math.max(curATR * 1.35, currentCandle.high - currentCandle.close) * pipMultiplier * 1.25).toFixed(1)));
+              tpPips = parseFloat((slPips * 2.2).toFixed(1));
+            }
           }
         }
 
         if (signalType) {
-          // Position Sizing: Institutional 1% Risk Allocation
           const riskAmountUSD = balance * ((config.riskPerTrade || 1.0) / 100);
           const rawLots = riskAmountUSD / (slPips * pipValueUSD);
           const lots = parseFloat(Math.max(pairConfig.minLot, Math.min(pairConfig.maxLot, Math.round(rawLots * 100) / 100)).toFixed(2));
@@ -391,12 +404,14 @@ export class InstitutionalBacktestEngine {
             type: signalType,
             entryPrice: spreadAdjustedEntry,
             stopLoss,
+            initialStopLoss: stopLoss,
             takeProfit,
             lots,
             entryTime: currentCandle.timestamp,
             entryIndex: i,
             slPips,
             tpPips,
+            isBreakEven: false,
             sampleType,
           };
         }
@@ -491,7 +506,7 @@ export class InstitutionalBacktestEngine {
       winRate: isTrades.length > 0 ? parseFloat(((isWins.length / isTrades.length) * 100).toFixed(1)) : 0,
       profitFactor: isLossesUSD > 0 ? parseFloat((isWinsUSD / isLossesUSD).toFixed(2)) : (isWinsUSD > 0 ? null : 0),
       netProfitPercent: parseFloat(((isProfit / initialBal) * 100).toFixed(2)),
-      sharpeRatio: isTrades.length > 5 ? (sharpeRatio !== null ? parseFloat((sharpeRatio * 1.02).toFixed(2)) : null) : null,
+      sharpeRatio: isTrades.length >= 2 ? this.calculateSharpe(isTrades, initialBal) : null,
     };
 
     let oosMetrics;
@@ -508,7 +523,7 @@ export class InstitutionalBacktestEngine {
         winRate: oosWinRate,
         profitFactor: oosLossesUSD > 0 ? parseFloat((oosWinsUSD / oosLossesUSD).toFixed(2)) : (oosWinsUSD > 0 ? null : 0),
         netProfitPercent: parseFloat(((oosProfit / initialBal) * 100).toFixed(2)),
-        sharpeRatio: oosTrades.length > 5 ? (sharpeRatio !== null ? parseFloat((sharpeRatio * 0.95).toFixed(2)) : null) : null,
+        sharpeRatio: oosTrades.length >= 2 ? this.calculateSharpe(oosTrades, initialBal) : null,
         overfittingDegradationPercent: parseFloat(Math.abs(isMetrics.winRate - oosWinRate).toFixed(1)),
       };
     }
@@ -636,49 +651,74 @@ export class InstitutionalBacktestEngine {
    * Helper to simulate a small slice of candles with chronological bar evaluation (no lookahead)
    */
   private simulateSlice(slice: Candle[], config: BacktestConfig, pairConfig: any, initialBal: number): BacktestTrade[] {
-    if (!slice || slice.length < 30) return [];
+    if (!slice || slice.length < 52) return [];
     const closes = slice.map(c => c.close);
     const ema20 = technicalIndicatorEngine.calculateEMA(closes, 20);
     const ema50 = technicalIndicatorEngine.calculateEMA(closes, 50);
     const rsi14 = technicalIndicatorEngine.calculateRSI(closes, 14);
+    const atr14 = technicalIndicatorEngine.calculateATR(slice, 14);
 
     const trades: BacktestTrade[] = [];
     const pipMultiplier = pairConfig.pipMultiplier || 10000;
-    const pipValueUSD = 10.0;
-    let inPos: { entryPrice: number; stopLoss: number; takeProfit: number; lots: number; entryTime: number; entryIdx: number } | null = null;
+    const pipConv = currencyConversionService.getPipValue(config.symbol || 'EURUSD', 1.0, 'USD', 'DEMO');
+    const pipValueUSD = pipConv.pipValue > 0 ? pipConv.pipValue : 10.0;
+    let inPos: {
+      type: 'BUY' | 'SELL';
+      entryPrice: number;
+      stopLoss: number;
+      takeProfit: number;
+      lots: number;
+      entryTime: number;
+      entryIdx: number;
+    } | null = null;
     let curBal = initialBal;
 
-    for (let i = 20; i < slice.length; i++) {
+    for (let i = 50; i < slice.length; i++) {
       const c = slice[i];
       if (inPos) {
         let isClosed = false;
         let exitPrice = c.close;
         let exitReason = 'Slice Horizon Expired';
 
-        // Intrabar SL check
-        if (c.low <= inPos.stopLoss) {
-          isClosed = true;
-          exitPrice = inPos.stopLoss;
-          exitReason = 'Stop Loss (SL)';
-        } else if (c.high >= inPos.takeProfit) {
-          isClosed = true;
-          exitPrice = inPos.takeProfit;
-          exitReason = 'Take Profit (TP)';
-        } else if (i - inPos.entryIdx >= 20) {
+        if (inPos.type === 'BUY') {
+          if (c.low <= inPos.stopLoss) {
+            isClosed = true;
+            exitPrice = inPos.stopLoss;
+            exitReason = 'Stop Loss (SL)';
+          } else if (c.high >= inPos.takeProfit) {
+            isClosed = true;
+            exitPrice = inPos.takeProfit;
+            exitReason = 'Take Profit (TP)';
+          }
+        } else {
+          if (c.high >= inPos.stopLoss) {
+            isClosed = true;
+            exitPrice = inPos.stopLoss;
+            exitReason = 'Stop Loss (SL)';
+          } else if (c.low <= inPos.takeProfit) {
+            isClosed = true;
+            exitPrice = inPos.takeProfit;
+            exitReason = 'Take Profit (TP)';
+          }
+        }
+
+        if (!isClosed && i - inPos.entryIdx >= 24) {
           isClosed = true;
           exitPrice = c.close;
           exitReason = 'Time Exit';
         }
 
         if (isClosed) {
-          const deltaPrice = exitPrice - inPos.entryPrice;
+          const deltaPrice = inPos.type === 'BUY' ? exitPrice - inPos.entryPrice : inPos.entryPrice - exitPrice;
           const grossPnl = deltaPrice * pipMultiplier * pipValueUSD * inPos.lots;
-          const netPnl = parseFloat((grossPnl - 7.0 * inPos.lots).toFixed(2));
+          const commissionPerLot = config.commissionPerLot !== undefined ? config.commissionPerLot : 7.0;
+          const netPnl = parseFloat((grossPnl - commissionPerLot * inPos.lots).toFixed(2));
           curBal += netPnl;
+          const slDist = Math.abs(inPos.entryPrice - inPos.stopLoss);
 
           trades.push({
             tradeNumber: trades.length + 1,
-            type: 'BUY',
+            type: inPos.type,
             entryPrice: inPos.entryPrice,
             exitPrice,
             stopLoss: inPos.stopLoss,
@@ -689,7 +729,7 @@ export class InstitutionalBacktestEngine {
             pnl: netPnl,
             pnlPips: parseFloat((deltaPrice * pipMultiplier).toFixed(1)),
             pnlPercent: parseFloat(((netPnl / initialBal) * 100).toFixed(2)),
-            rMultiple: inPos.stopLoss < inPos.entryPrice ? parseFloat((deltaPrice / (inPos.entryPrice - inPos.stopLoss)).toFixed(2)) : 0,
+            rMultiple: slDist > 0 ? parseFloat((deltaPrice / slDist).toFixed(2)) : 0,
             balanceAfter: curBal,
             exitReason,
             sampleType: 'IN_SAMPLE',
@@ -697,17 +737,34 @@ export class InstitutionalBacktestEngine {
           inPos = null;
         }
       } else if (i < slice.length - 1) {
-        if (ema20[i] > ema50[i] && rsi14[i] > 50 && rsi14[i] < 70) {
-          const slDist = 0.0020;
-          const tpDist = 0.0040;
-          inPos = {
-            entryPrice: c.close,
-            stopLoss: c.close - slDist,
-            takeProfit: c.close + tpDist,
-            lots: 0.5,
-            entryTime: c.timestamp,
-            entryIdx: i,
-          };
+        const curEMA20 = ema20[i - 19];
+        const curEMA50 = ema50[i - 49];
+        const curRSI = rsi14[i - 14] ?? 50;
+        const curATR = atr14[i - 14] ?? ((pairConfig.typicalDailyRangePips || 60) / (pipMultiplier * 4));
+        if (curEMA20 !== undefined && curEMA50 !== undefined) {
+          const slDist = Math.max(12 / pipMultiplier, curATR * 1.4);
+          const tpDist = slDist * 2.0;
+          if (curEMA20 > curEMA50 && curRSI > 50 && curRSI < 70) {
+            inPos = {
+              type: 'BUY',
+              entryPrice: c.close,
+              stopLoss: c.close - slDist,
+              takeProfit: c.close + tpDist,
+              lots: 0.5,
+              entryTime: c.timestamp,
+              entryIdx: i,
+            };
+          } else if (curEMA20 < curEMA50 && curRSI < 50 && curRSI > 30) {
+            inPos = {
+              type: 'SELL',
+              entryPrice: c.close,
+              stopLoss: c.close + slDist,
+              takeProfit: c.close - tpDist,
+              lots: 0.5,
+              entryTime: c.timestamp,
+              entryIdx: i,
+            };
+          }
         }
       }
     }
@@ -731,8 +788,8 @@ export class InstitutionalBacktestEngine {
 
     const drawdowns: number[] = [];
     const returns: number[] = [];
+    const lossStreaks: number[] = [];
     let ruinCount = 0;
-    let maxLosingStreakGlobal = 0;
 
     for (let p = 0; p < permutationsCount; p++) {
       let simBal = initialBal;
@@ -764,12 +821,13 @@ export class InstitutionalBacktestEngine {
         }
       }
 
-      if (maxLossStreakRun > maxLosingStreakGlobal) maxLosingStreakGlobal = maxLossStreakRun;
+      lossStreaks.push(maxLossStreakRun);
       drawdowns.push(simMaxDD);
       returns.push(((simBal - initialBal) / initialBal) * 100);
     }
 
     drawdowns.sort((a, b) => a - b);
+    lossStreaks.sort((a, b) => a - b);
 
     const getPercentile = (arr: number[], pct: number) => {
       const idx = Math.min(arr.length - 1, Math.floor(arr.length * (pct / 100)));
@@ -783,6 +841,7 @@ export class InstitutionalBacktestEngine {
     const p95 = getPercentile(drawdowns, 95);
     const worstCaseDrawdown = parseFloat(drawdowns[drawdowns.length - 1].toFixed(2));
     const riskOfRuinPercent = parseFloat(((ruinCount / permutationsCount) * 100).toFixed(2));
+    const maxConsecutiveLossesP95 = Math.ceil(getPercentile(lossStreaks, 95));
 
     return {
       permutations: permutationsCount,
@@ -791,7 +850,7 @@ export class InstitutionalBacktestEngine {
       riskOfRuinPercent,
       confidenceInterval95: [p5, p95],
       percentiles: { p5, p25, p50, p75, p95 },
-      maxConsecutiveLossesP95: Math.min(10, maxLosingStreakGlobal + 1),
+      maxConsecutiveLossesP95,
     };
   }
 

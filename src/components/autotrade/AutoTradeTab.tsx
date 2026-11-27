@@ -36,8 +36,6 @@ interface StrategyToggle {
   id: string;
   name: string;
   category: string;
-  winRate: number;
-  profitFactor: number;
   timeframe: string;
   enabled: boolean;
   color: string;
@@ -50,6 +48,7 @@ export const AutoTradeTab: React.FC = () => {
     accountMode,
     riskSettings,
     updateRiskSettings,
+    systemHealth,
     recentAuditLogs,
     addAuditLog,
     signals,
@@ -93,8 +92,6 @@ export const AutoTradeTab: React.FC = () => {
       id: 'smc-orderflow',
       name: 'Institutional SMC & Order Flow',
       category: 'Smart Money Concepts',
-      winRate: 74.2,
-      profitFactor: 2.35,
       timeframe: 'M15 / H1',
       enabled: true,
       color: '#00FF88',
@@ -103,8 +100,6 @@ export const AutoTradeTab: React.FC = () => {
       id: 'mtf-trend',
       name: 'Multi-Timeframe Trend Confluence',
       category: 'Momentum & Flow',
-      winRate: 68.8,
-      profitFactor: 2.10,
       timeframe: 'H1 / H4 / D1',
       enabled: true,
       color: '#00D2FF',
@@ -113,8 +108,6 @@ export const AutoTradeTab: React.FC = () => {
       id: 'liquidity-fvg',
       name: 'Liquidity Sweep & FVG Reversal',
       category: 'Imbalance & Fair Value',
-      winRate: 71.5,
-      profitFactor: 2.22,
       timeframe: 'M5 / M15',
       enabled: true,
       color: '#F27D26',
@@ -123,8 +116,6 @@ export const AutoTradeTab: React.FC = () => {
       id: 'asian-breakout',
       name: 'London Open Range Breakout',
       category: 'Volatility Expansion',
-      winRate: 65.4,
-      profitFactor: 1.95,
       timeframe: 'M15 / H1',
       enabled: false,
       color: '#A78BFA',
@@ -183,22 +174,50 @@ export const AutoTradeTab: React.FC = () => {
     }
   };
 
-  // Test-fire simulated gate evaluation (Non-destructive validation only, does NOT open positions)
+  // Test-fire real 6-Agent + 12-Layer Risk Engine gate evaluation (Non-destructive dry run)
   const handleTestSimulation = async () => {
     setIsSimulatingTest(true);
     setTestNotification(null);
 
-    // Pick a qualified signal or quote
     const targetSymbol = Object.keys(activePairs).find(k => activePairs[k]) || 'EURUSD';
-    const pair = quotes.find(q => q.symbol === targetSymbol) || quotes[0];
+    addAuditLog(`[Auto-Engine Audit] Đang chạy kiểm định 6-Agent & 12-Layer Risk Gate cho ${targetSymbol}...`, 'info');
 
-    addAuditLog(`[Auto-Engine Test] Đang kiểm thử bộ lọc 12-Point Gate & Risk Guard cho ${targetSymbol}...`, 'info');
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    setTimeout(() => {
+      const res = await fetch('/api/agents/run-cycle', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          symbol: targetSymbol,
+          accountMode,
+          executeIfApproved: false,
+          userDirective: 'Non-destructive pre-flight Risk Guardian & SMC Gate dry-run audit.',
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.report) {
+        const rep = data.report;
+        const msg = rep.approved
+          ? `✓ Kiểm định ${rep.symbol} ĐẠT (${rep.consensusScore}/100, R:R 1:${rep.riskRewardRatio}, PF Backtest: ${rep.backtestValidation?.profitFactor ?? 'N/A'}).`
+          : `⚠ ${rep.symbol} bị chặn để bảo toàn vốn (${rep.consensusScore}/100): ${rep.rejectionReason || 'Chưa đạt ngưỡng đồng thuận'}`;
+        setTestNotification(msg);
+        addAuditLog(msg, rep.approved ? 'success' : 'warn');
+      } else {
+        const errMsg = data?.error || `Lỗi kiểm định HTTP ${res.status}`;
+        setTestNotification(`✕ ${errMsg}`);
+        addAuditLog(errMsg, 'danger');
+      }
+    } catch (err: any) {
+      const errMsg = `Lỗi kết nối máy chủ kiểm định: ${err?.message || 'Network Error'}`;
+      setTestNotification(`✕ ${errMsg}`);
+      addAuditLog(errMsg, 'danger');
+    } finally {
       setIsSimulatingTest(false);
-      setTestNotification(`✓ Kiểm thử 12-Point Gate thành công (${targetSymbol}): Spread ${pair?.spreadPips || 0.6} pips hợp lệ, R:R 1:2.0 đạt chuẩn.`);
-      setTimeout(() => setTestNotification(null), 5000);
-    }, 600);
+      setTimeout(() => setTestNotification(null), 6500);
+    }
   };
 
   const activeAutoSignals = signals.filter(
@@ -361,7 +380,7 @@ export const AutoTradeTab: React.FC = () => {
               <span className="text-white/40 text-[10px] uppercase">{t.autotrade.executionSpeed}:</span>
               <span className="font-bold text-[#00FF88] flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] animate-ping" />
-                18ms ECN
+                {systemHealth.latencyMs > 0 ? `${systemHealth.latencyMs}ms ECN` : 'Syncing ECN'}
               </span>
             </div>
 
@@ -476,7 +495,7 @@ export const AutoTradeTab: React.FC = () => {
                   <span>•</span>
                   <span>TF: {strat.timeframe}</span>
                   <span>•</span>
-                  <span className="text-[#00FF88] font-bold">WR {strat.winRate}%</span>
+                  <span className="text-[#00FF88] font-bold">{strat.enabled ? 'ACTIVE' : 'STANDBY'}</span>
                 </div>
               </div>
 

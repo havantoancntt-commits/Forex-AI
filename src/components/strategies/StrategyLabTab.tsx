@@ -1,15 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import {
   FlaskConical,
   Plus,
   Trash2,
-  Play,
   CheckCircle2,
   Sliders,
-  Layers,
-  Sparkles,
   Zap,
+  RefreshCw,
 } from 'lucide-react';
 
 interface RuleCondition {
@@ -21,50 +19,71 @@ interface RuleCondition {
   logic: 'AND' | 'OR';
 }
 
+interface PresetBacktestMetrics {
+  winRate: string;
+  pf: string;
+  trades: number;
+}
+
+const STORAGE_KEY_STRATEGY_LAB = 'forex_ai_strategy_lab_v1';
+
 export const StrategyLabTab: React.FC = () => {
-  const { t } = useTrading();
+  const { t, addAuditLog } = useTrading();
   const [selectedPreset, setSelectedPreset] = useState('smc_liquidity');
-  const [strategyName, setStrategyName] = useState('Smart Money Concepts - Order Flow');
+  const [strategyName, setStrategyName] = useState('Smart Money Concepts (SMC)');
   const [minRiskReward, setMinRiskReward] = useState<number>(2.5);
-  const [rules, setRules] = useState<RuleCondition[]>([
-    { id: '1', indicator: 'Market Structure (BOS / CHoCH)', timeframe: 'H4', operator: 'Equals', value: 'BOS Bullish Break', logic: 'AND' },
-    { id: '2', indicator: 'Order Block Mitigation', timeframe: 'H1', operator: 'Touches', value: 'Unmitigated Demand Zone', logic: 'AND' },
-    { id: '3', indicator: 'RSI Momentum', timeframe: 'M15', operator: 'Crosses Above', value: '50.0 Level', logic: 'AND' },
-    { id: '4', indicator: 'Spread Filter', timeframe: 'Current', operator: 'Less Than', value: '2.0 Pips', logic: 'AND' },
-  ]);
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [verifiedStats, setVerifiedStats] = useState<Record<string, PresetBacktestMetrics>>({});
+  const [rules, setRules] = useState<RuleCondition[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY_STRATEGY_LAB);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed.rules) && parsed.rules.length > 0) return parsed.rules;
+        }
+      } catch {}
+    }
+    return [
+      { id: '1', indicator: 'Market Structure (BOS / CHoCH)', timeframe: 'H4', operator: 'Equals', value: 'BOS Bullish Break', logic: 'AND' },
+      { id: '2', indicator: 'Order Block Mitigation', timeframe: 'H1', operator: 'Touches', value: 'Unmitigated Demand Zone', logic: 'AND' },
+      { id: '3', indicator: 'ADX Trend Strength', timeframe: 'M15', operator: 'Greater Than', value: '18.0', logic: 'AND' },
+      { id: '4', indicator: 'Spread Filter', timeframe: 'Current', operator: 'Less Than', value: '2.0 Pips', logic: 'AND' },
+    ];
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_STRATEGY_LAB);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.selectedPreset) setSelectedPreset(parsed.selectedPreset);
+        if (parsed.strategyName) setStrategyName(parsed.strategyName);
+        if (typeof parsed.minRiskReward === 'number') setMinRiskReward(parsed.minRiskReward);
+      }
+    } catch {}
+  }, []);
 
   const presets = [
     {
       id: 'smc_liquidity',
       name: 'Smart Money Concepts (SMC)',
       description: 'Break of Structure, Liquidity Sweeps, Order Block entries, and Imbalance fills.',
-      winRate: '68.4%',
-      pf: '2.45',
       timeframe: 'H4 + H1 + M15',
     },
     {
       id: 'trend_expansion',
       name: 'EMA Trend Following',
       description: 'Triple EMA alignment (20/50/200) with ADX trend strength confirmation.',
-      winRate: '62.1%',
-      pf: '2.10',
-      timeframe: 'H1 + M5',
-    },
-    {
-      id: 'breakout_expansion',
-      name: 'London/NY Session Breakout',
-      description: 'Asian range consolidation breakout during London open high liquidity surge.',
-      winRate: '58.7%',
-      pf: '1.92',
-      timeframe: 'M15 + M5',
+      timeframe: 'H1 + M15',
     },
     {
       id: 'pullback_scalper',
       name: 'Mean Reversion Pullback',
-      description: 'Overbought / Oversold Bollinger band rejection within dominant trend.',
-      winRate: '64.5%',
-      pf: '1.85',
-      timeframe: 'M5 + M1',
+      description: 'RSI / Support-Resistance rejection with ADX regime gating.',
+      timeframe: 'M15 + M5',
     },
   ];
 
@@ -84,6 +103,52 @@ export const StrategyLabTab: React.FC = () => {
 
   const handleRemoveRule = (id: string) => {
     setRules(prev => prev.filter(r => r.id !== id));
+  };
+
+  const handleSaveAndVerify = async () => {
+    setIsVerifying(true);
+    setSaveMessage(null);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(
+          STORAGE_KEY_STRATEGY_LAB,
+          JSON.stringify({ selectedPreset, strategyName, minRiskReward, rules })
+        );
+      }
+
+      const res = await fetch('/api/trading/backtest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: 'EURUSD',
+          timeframe: 'H1',
+          strategyId: selectedPreset,
+          initialCapital: 100000,
+          riskPercent: 1.0,
+          spreadPips: 1.0,
+          slippagePips: 0.2,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.result) {
+        const r = data.result;
+        const wr = r.totalTrades > 0 ? `${Number(r.winRate).toFixed(1)}%` : '0.0%';
+        const pf = r.profitFactor !== null && r.profitFactor !== undefined ? Number(r.profitFactor).toFixed(2) : 'N/A';
+        setVerifiedStats(prev => ({
+          ...prev,
+          [selectedPreset]: { winRate: wr, pf, trades: r.totalTrades || 0 },
+        }));
+        const msg = `Đã lưu chiến lược & kiểm chứng lịch sử EURUSD H1 (${r.totalTrades} lệnh: WR ${wr}, PF ${pf}).`;
+        setSaveMessage(msg);
+        addAuditLog(`[Strategy Lab] ${msg}`, 'success');
+      } else {
+        setSaveMessage('Đã lưu cấu hình quy tắc chiến lược vào bộ nhớ cục bộ.');
+      }
+    } catch {
+      setSaveMessage('Đã lưu cấu hình quy tắc chiến lược.');
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   return (
@@ -110,9 +175,10 @@ export const StrategyLabTab: React.FC = () => {
         <div className="text-[10px] font-mono font-bold text-white/40 uppercase tracking-[0.2em]">
           {t.strategyLab.presets}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {presets.map(p => {
             const isSelected = selectedPreset === p.id;
+            const stat = verifiedStats[p.id];
             return (
               <div
                 key={p.id}
@@ -133,7 +199,13 @@ export const StrategyLabTab: React.FC = () => {
                 <p className="text-[11px] text-white/60 leading-relaxed mb-3">{p.description}</p>
                 <div className="flex items-center justify-between text-[10px] font-mono text-white/40 pt-2.5 border-t border-white/5">
                   <span>TF: <strong className="text-white">{p.timeframe}</strong></span>
-                  <span>Historical WR: <strong className="text-[#00FF88]">{p.winRate}</strong> (PF {p.pf})</span>
+                  {stat ? (
+                    <span>
+                      Backtest WR: <strong className="text-[#00FF88]">{stat.winRate}</strong> (PF {stat.pf})
+                    </span>
+                  ) : (
+                    <span>Nhấn Lưu để chạy Backtest thực</span>
+                  )}
                 </div>
               </div>
             );
@@ -203,14 +275,24 @@ export const StrategyLabTab: React.FC = () => {
           </div>
           <div className="flex items-end">
             <button
-              className="w-full py-2.5 rounded bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all shadow-[0_0_10px_rgba(0,255,136,0.3)]"
+              onClick={handleSaveAndVerify}
+              disabled={isVerifying}
+              className="w-full py-2.5 rounded bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all shadow-[0_0_10px_rgba(0,255,136,0.3)] disabled:opacity-60"
             >
-              <Zap className="w-4 h-4" />
-              {t.strategyLab.saveBtn}
+              {isVerifying ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+              {isVerifying ? 'Đang kiểm chứng Backtest...' : t.strategyLab.saveBtn}
             </button>
           </div>
         </div>
+
+        {saveMessage && (
+          <div className="p-3 rounded bg-[#00FF88]/10 border border-[#00FF88]/30 text-[#00FF88] font-mono text-xs flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{saveMessage}</span>
+          </div>
+        )}
       </div>
     </div>
   );
 };
+
