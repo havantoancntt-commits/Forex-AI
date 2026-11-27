@@ -16,8 +16,10 @@ export const LiveConfirmModal: React.FC = () => {
       setErrorMsg(`Please type "${targetPhrase}" exactly to confirm.`);
       return;
     }
-    setAccountMode('live');
+    setAccountMode('live', true);
     setExecutionMode('full-auto');
+    setConfirmInput('');
+    setErrorMsg('');
     setIsLiveConfirmModalOpen(false);
   };
 

@@ -10,17 +10,24 @@ import { orderService } from '../domain/trading/orderService';
 import { economicCalendarService } from '../domain/market/economicCalendarService';
 import { authenticateUser, requireRole, AuthenticatedRequest } from '../middleware/auth';
 
+import { getWsGatewayStats } from '../realtime/wsServer';
+import { ProductionTruthPolicy } from '../domain/ProductionTruthPolicy';
+
 export const systemRouter = Router();
 
 /**
- * GET /api/v1/system/health - Liveness probe
+ * GET /api/v1/system/health - Truthful Liveness & Subsystem Probe
  */
-systemRouter.get('/health', (req: Request, res: Response) => {
+systemRouter.get('/health', (_req: Request, res: Response) => {
   const dbStatus = pgStorage.getStatus();
   const isPostgresActive = postgresBridge.isPostgresActive();
+  const gateway = marketDataProvider.getGatewayHealth();
+  const wsStats = getWsGatewayStats();
+  const brokerConns = brokerManager.getConnections();
+
   res.json({
     status: 'HEALTHY',
-    version: '3.0.0-ENTERPRISE',
+    version: '3.1.0-QUANTUM',
     uptimeSeconds: Math.floor(process.uptime()),
     memoryUsageMB: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
     database: {
@@ -30,11 +37,77 @@ systemRouter.get('/health', (req: Request, res: Response) => {
       status: dbStatus.status,
     },
     services: {
-      marketDataFeed: 'ONLINE',
+      marketDataFeed: gateway.overallStatus,
+      websocketGateway: wsStats.transportReady ? 'READY' : 'STOPPED',
       riskEngine: 'ACTIVE',
-      orderEngine: 'ONLINE',
-      databaseStorage: isPostgresActive ? 'POSTGRES_AUTHORITATIVE' : 'SYNCED',
-      reconciliationWorker: 'RUNNING',
+      orderEngine: 'ACTIVE',
+      brokerConnection: brokerManager.hasActiveLiveBroker()
+        ? 'CONNECTED_LIVE'
+        : brokerConns.length > 0
+        ? 'CONNECTED_DEMO'
+        : 'DISCONNECTED',
+      databaseStorage: isPostgresActive ? 'POSTGRES_AUTHORITATIVE' : 'LOCAL_FALLBACK_ONLY',
+      reconciliationWorker: 'ACTIVE',
+    },
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * GET /api/v1/system/diagnostics - Full Institutional Subsystem Truth Diagnostics
+ */
+systemRouter.get('/diagnostics', (_req: Request, res: Response) => {
+  const dbStatus = pgStorage.getStatus();
+  const isPostgresActive = postgresBridge.isPostgresActive();
+  const gateway = marketDataProvider.getGatewayHealth();
+  const wsStats = getWsGatewayStats();
+  const execDiag = orderService.getExecutionDiagnostics();
+  const brokerConns = brokerManager.getConnections();
+  const reconReports = brokerReconciliationEngine.getAllReports();
+  const lockedAccounts = reconReports.filter(r => r.safetyLockEngaged).map(r => r.accountId);
+
+  const authSummary = {
+    jwtSecretConfigured: Boolean(process.env.JWT_SECRET),
+    strictFailClosedInProd: ProductionTruthPolicy.isProduction(),
+    demoSessionAllowed: !ProductionTruthPolicy.isProduction(),
+  };
+
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.json({
+    systemHealth: gateway.overallStatus === 'DISCONNECTED' ? 'DEGRADED' : 'HEALTHY',
+    environment: process.env.NODE_ENV || 'development',
+    version: '3.1.0-QUANTUM',
+    uptimeSeconds: Math.floor(process.uptime()),
+    memoryUsageMB: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+    database: {
+      mode: isPostgresActive ? 'POSTGRES_AUTHORITATIVE' : 'LOCAL_DEVELOPMENT_STORE',
+      isConfigured: dbStatus.isConfigured,
+      isConnected: dbStatus.isConnected,
+      status: dbStatus.status,
+      schemaVersion: dbStatus.schemaVersion,
+    },
+    marketFeed: gateway,
+    websocket: wsStats,
+    broker: {
+      activeConnectionsCount: brokerConns.length,
+      hasVerifiedLiveBroker: brokerManager.hasActiveLiveBroker(),
+      connections: brokerConns.map(c => ({
+        id: c.id,
+        platform: c.platform,
+        brokerName: c.brokerName,
+        environment: c.environment,
+        status: c.status,
+        pingMs: c.pingMs,
+        isVerifiedLive: c.isVerifiedLive,
+        lastConnected: c.lastConnected,
+      })),
+    },
+    execution: execDiag,
+    auth: authSummary,
+    reconciliation: {
+      reportsCount: reconReports.length,
+      lockedAccountsCount: lockedAccounts.length,
+      lockedAccounts,
     },
     timestamp: Date.now(),
   });

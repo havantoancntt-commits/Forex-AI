@@ -15,12 +15,12 @@ export class InstitutionalUserRepository {
            VALUES ($1, $2, $3, $4, true, NOW())`,
           [user.id, formattedEmail, user.fullName, user.passwordHash]
         );
-        // Create initial trading account
+        // Create initial trading account aligned with schema.sql
         await postgresBridge.query(
-          `INSERT INTO trading_accounts (id, user_id, account_number, account_name, balance, equity, currency, leverage)
-           VALUES ($1, $2, $3, $4, 100000.00, 100000.00, 'USD', 100)
+          `INSERT INTO trading_accounts (id, user_id, account_type, balance, equity, margin, free_margin, margin_level_percent, leverage, daily_pnl, currency)
+           VALUES ($1, $2, 'PAPER', 100000.00, 100000.00, 0.00, 100000.00, 0.00, 100, 0.00, 'USD')
            ON CONFLICT DO NOTHING`,
-          [`ACC-${user.id}`, user.id, `ACC-${user.id}`, `${user.fullName} Trading Account`]
+          [`ACC-${user.id}`, user.id]
         );
         // Create initial risk limits
         await postgresBridge.query(
@@ -590,38 +590,61 @@ export class InstitutionalRiskPolicyRepository {
   public async updateRiskPolicy(userId: string, policy: Partial<RiskSettings>, accountId?: string): Promise<RiskSettings> {
     if (postgresBridge.isPostgresActive() && userId) {
       try {
-        await postgresBridge.query(
-          `INSERT INTO risk_limits (
-            id, user_id, account_id, max_risk_per_trade_percent, max_daily_loss_percent,
-            max_total_drawdown_percent, max_open_positions, max_leverage, hard_stop_loss_required,
-            enforce_risk_reward_minimum, weekend_trading_allowed, news_blackout_minutes, updated_at
-          ) VALUES (
-            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW()
-          ) ON CONFLICT (user_id) DO UPDATE SET
-            max_risk_per_trade_percent = COALESCE(EXCLUDED.max_risk_per_trade_percent, risk_limits.max_risk_per_trade_percent),
-            max_daily_loss_percent = COALESCE(EXCLUDED.max_daily_loss_percent, risk_limits.max_daily_loss_percent),
-            max_total_drawdown_percent = COALESCE(EXCLUDED.max_total_drawdown_percent, risk_limits.max_total_drawdown_percent),
-            max_open_positions = COALESCE(EXCLUDED.max_open_positions, risk_limits.max_open_positions),
-            max_leverage = COALESCE(EXCLUDED.max_leverage, risk_limits.max_leverage),
-            hard_stop_loss_required = COALESCE(EXCLUDED.hard_stop_loss_required, risk_limits.hard_stop_loss_required),
-            enforce_risk_reward_minimum = COALESCE(EXCLUDED.enforce_risk_reward_minimum, risk_limits.enforce_risk_reward_minimum),
-            weekend_trading_allowed = COALESCE(EXCLUDED.weekend_trading_allowed, risk_limits.weekend_trading_allowed),
-            news_blackout_minutes = COALESCE(EXCLUDED.news_blackout_minutes, risk_limits.news_blackout_minutes),
-            updated_at = NOW()`,
-          [
-            userId,
-            accountId || null,
-            policy.maxRiskPerTradePercent ?? 1.0,
-            policy.maxDailyLossPercent ?? 3.0,
-            policy.maxTotalDrawdownPercent ?? 6.0,
-            policy.maxOpenPositions ?? 5,
-            policy.maxLeverage ?? 100,
-            policy.hardStopLossRequired ?? true,
-            policy.enforceRiskRewardMinimum ?? 1.5,
-            policy.weekendTradingAllowed ?? false,
-            policy.blockHighImpactNewsMinutes ?? 15,
-          ]
-        );
+        const existing = accountId
+          ? await postgresBridge.query('SELECT id FROM risk_limits WHERE user_id = $1 AND account_id = $2 LIMIT 1', [userId, accountId])
+          : await postgresBridge.query('SELECT id FROM risk_limits WHERE user_id = $1 LIMIT 1', [userId]);
+
+        if (existing.rows.length > 0) {
+          await postgresBridge.query(
+            `UPDATE risk_limits SET
+              max_risk_per_trade_percent = COALESCE($2, max_risk_per_trade_percent),
+              max_daily_loss_percent = COALESCE($3, max_daily_loss_percent),
+              max_total_drawdown_percent = COALESCE($4, max_total_drawdown_percent),
+              max_open_positions = COALESCE($5, max_open_positions),
+              max_leverage = COALESCE($6, max_leverage),
+              hard_stop_loss_required = COALESCE($7, hard_stop_loss_required),
+              enforce_risk_reward_minimum = COALESCE($8, enforce_risk_reward_minimum),
+              weekend_trading_allowed = COALESCE($9, weekend_trading_allowed),
+              news_blackout_minutes = COALESCE($10, news_blackout_minutes),
+              updated_at = NOW()
+             WHERE id = $1`,
+            [
+              existing.rows[0].id,
+              policy.maxRiskPerTradePercent ?? null,
+              policy.maxDailyLossPercent ?? null,
+              policy.maxTotalDrawdownPercent ?? null,
+              policy.maxOpenPositions ?? null,
+              policy.maxLeverage ?? null,
+              policy.hardStopLossRequired ?? null,
+              policy.enforceRiskRewardMinimum ?? null,
+              policy.weekendTradingAllowed ?? null,
+              policy.blockHighImpactNewsMinutes ?? null,
+            ]
+          );
+        } else {
+          await postgresBridge.query(
+            `INSERT INTO risk_limits (
+              id, user_id, account_id, max_risk_per_trade_percent, max_daily_loss_percent,
+              max_total_drawdown_percent, max_open_positions, max_leverage, hard_stop_loss_required,
+              enforce_risk_reward_minimum, weekend_trading_allowed, news_blackout_minutes, updated_at
+            ) VALUES (
+              gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW()
+            )`,
+            [
+              userId,
+              accountId || null,
+              policy.maxRiskPerTradePercent ?? 1.0,
+              policy.maxDailyLossPercent ?? 3.0,
+              policy.maxTotalDrawdownPercent ?? 6.0,
+              policy.maxOpenPositions ?? 5,
+              policy.maxLeverage ?? 100,
+              policy.hardStopLossRequired ?? true,
+              policy.enforceRiskRewardMinimum ?? 1.5,
+              policy.weekendTradingAllowed ?? false,
+              policy.blockHighImpactNewsMinutes ?? 15,
+            ]
+          );
+        }
         if (isProduction()) {
           return this.getRiskPolicy(userId, accountId);
         }

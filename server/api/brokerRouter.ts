@@ -45,39 +45,70 @@ brokerRouter.post('/disconnect', authenticateUser, requireNonDemo, (req: Authent
  * POST /api/v1/broker/test-connection
  */
 brokerRouter.post('/test-connection', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
-  const { brokerType = 'MetaTrader 5 (MT5 Bridge)', environment = 'demo', accountId = '', server = '' } = req.body || {};
+  const {
+    brokerType = 'MetaTrader 5 (MT5 Bridge)',
+    platform = 'MT5',
+    environment = 'demo',
+    accountId = '',
+    accountNumber = '',
+    server = '',
+    password = '',
+    apiToken = '',
+  } = req.body || {};
 
-  if (!accountId || !server) {
+  const effectiveAccount = accountNumber || accountId;
+  const resolvedPlatform = (['MT5', 'cTrader', 'OANDA', 'FIX'].includes(platform) ? platform : 'MT5') as 'MT5' | 'cTrader' | 'OANDA' | 'FIX';
+
+  if (!effectiveAccount || (!server && resolvedPlatform !== 'OANDA' && resolvedPlatform !== 'cTrader') || (!password && !apiToken)) {
     return res.status(400).json({
+      success: false,
       status: 'UNCONFIGURED',
-      error: 'BROKER_NOT_CONFIGURED: Account number and server are required.',
+      error: 'BROKER_NOT_CONFIGURED: Account number/ID, server, and password or API token are required.',
       pingMs: 0,
       isVerifiedLive: false,
     });
   }
 
-  const userId = req.user?.userId;
-  const connectResult = await brokerManager.connectBroker({
-    id: `BRK-${accountId}`,
-    userId,
+  const adapter = brokerManager.getAdapter(resolvedPlatform) || brokerManager.getAdapter('MT5')!;
+  const testResult = await adapter.testConnection({
+    id: `TEST-${resolvedPlatform}-${effectiveAccount}`,
+    userId: req.user?.userId,
     brokerName: brokerType,
-    accountNumber: accountId,
+    accountNumber: effectiveAccount,
     server,
-    platform: 'MT5',
+    platform: resolvedPlatform,
     environment: environment === 'live' ? 'live' : 'demo',
-    password: req.body.password,
+    password,
+    apiToken,
   });
 
+  if (!testResult.success) {
+    return res.status(400).json({
+      success: false,
+      status: testResult.status.status,
+      brokerType,
+      platform: resolvedPlatform,
+      environment,
+      accountId: effectiveAccount,
+      pingMs: 0,
+      isVerifiedLive: false,
+      error: testResult.error || 'BROKER_CONNECTION_FAILED',
+      rejectionCode: testResult.rejectionCode,
+    });
+  }
+
   res.json({
-    status: connectResult.success ? 'Connected' : 'Error',
+    success: true,
+    status: testResult.status.status,
     brokerType,
-    environment,
-    accountId,
-    pingMs: connectResult.status?.pingMs || 0,
+    platform: resolvedPlatform,
+    environment: testResult.status.environment,
+    accountId: testResult.status.accountNumber,
+    pingMs: testResult.status.pingMs,
+    isVerifiedLive: testResult.status.isVerifiedLive,
     serverTime: new Date().toISOString(),
     tradingPermissions: ['FOREX_SPOT', 'METALS_SPOT', 'INDEX_CFD'],
-    executionType: 'STP/ECN Market Execution',
-    error: connectResult.error,
+    executionType: 'Adapter Handshake Verified (Sandbox/Bridge Mode)',
   });
 });
 

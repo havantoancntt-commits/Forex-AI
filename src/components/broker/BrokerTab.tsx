@@ -1,45 +1,241 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import {
   Server,
   ShieldCheck,
-  Zap,
-  Activity,
   CheckCircle2,
-  Lock,
   RefreshCw,
-  Sliders,
+  AlertTriangle,
+  PlugZap,
+  Unplug,
+  Scale,
 } from 'lucide-react';
 
+type BrokerPlatform = 'MT5' | 'cTrader' | 'OANDA' | 'FIX';
+
+interface BrokerConnectionView {
+  id: string;
+  brokerName: string;
+  platform: BrokerPlatform;
+  accountNumber: string;
+  server: string;
+  environment: 'demo' | 'live';
+  status: string;
+  pingMs: number;
+  isVerifiedLive?: boolean;
+  lastHeartbeat: number;
+}
+
+const PLATFORMS: { id: BrokerPlatform; name: string; type: string; defaultServer: string }[] = [
+  { id: 'MT5', name: 'MetaTrader 5 (MT5)', type: 'ZeroMQ / WebAPI Gateway', defaultServer: 'access.icmarkets.com:443' },
+  { id: 'cTrader', name: 'cTrader Open API', type: 'Protobuf FIX Gateway', defaultServer: 'demo.ctraderapi.com:5035' },
+  { id: 'OANDA', name: 'OANDA v20', type: 'REST / Streaming WebSocket', defaultServer: 'api-fxpractice.oanda.com' },
+  { id: 'FIX', name: 'Institutional FIX 4.4', type: 'FIX Engine Bridge', defaultServer: 'fix-gateway.local:443' },
+];
+
 export const BrokerTab: React.FC = () => {
-  const { accountMode, setAccountMode, systemHealth, addAuditLog, t } = useTrading();
-  const [selectedBroker, setSelectedBroker] = useState<'mt5' | 'ctrader' | 'oanda' | 'ibkr'>('mt5');
+  const { accountMode, setAccountMode, systemHealth, addAuditLog, syncTradingAccountState, t } = useTrading();
+  const [selectedPlatform, setSelectedPlatform] = useState<BrokerPlatform>('MT5');
   const [serverAddress, setServerAddress] = useState('access.icmarkets.com:443');
-  const [accountNumber, setAccountNumber] = useState('8839210');
-  const [apiKeyMasked, setApiKeyMasked] = useState('••••••••••••••••••••••••••••••••');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [secretToken, setSecretToken] = useState('');
+  const [connections, setConnections] = useState<BrokerConnectionView[]>([]);
   const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<string | null>('Connected: Ping 24ms, ECN Execution OK');
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [isReconciling, setIsReconciling] = useState(false);
+  const [statusFeedback, setStatusFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const brokers = [
-    { id: 'mt5', name: 'MetaTrader 5 (MT5)', type: 'ZeroMQ / WebAPI Gateway', status: 'ONLINE', ping: '24ms' },
-    { id: 'ctrader', name: 'cTrader Open API', type: 'Protobuf FIX Gateway', status: 'READY', ping: '31ms' },
-    { id: 'oanda', name: 'OANDA v20', type: 'REST / Streaming WebSocket', status: 'READY', ping: '42ms' },
-    { id: 'ibkr', name: 'Interactive Brokers', type: 'TWS / Client Portal API', status: 'STANDBY', ping: '55ms' },
-  ];
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    let token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+    if (!token && accountMode !== 'live') {
+      try {
+        const res = await fetch('/api/auth/demo-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        if (res.ok) {
+          const d = await res.json();
+          if (d?.token) {
+            token = d.token;
+            localStorage.setItem('forexai_auth_token', d.token);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }, [accountMode]);
 
-  const handleTestConnection = () => {
+  const fetchConnections = useCallback(async () => {
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/broker/connections', { headers, cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.connections)) {
+        setConnections(data.connections);
+      }
+    } catch {
+      // keep empty list when disconnected
+    }
+  }, [getAuthHeaders]);
+
+  useEffect(() => {
+    fetchConnections();
+  }, [fetchConnections]);
+
+  const handlePlatformSelect = (platform: BrokerPlatform, defaultServer: string) => {
+    setSelectedPlatform(platform);
+    setServerAddress(defaultServer);
+    setStatusFeedback(null);
+  };
+
+  const handleTestConnection = async () => {
+    setStatusFeedback(null);
+    if (!accountNumber.trim() || !secretToken.trim()) {
+      setStatusFeedback({
+        ok: false,
+        text: 'Vui lòng nhập Account Login / ID và Password hoặc API Token trước khi kiểm tra kết nối.',
+      });
+      return;
+    }
+
     setIsTesting(true);
-    setTimeout(() => {
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/broker/test-connection', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          platform: selectedPlatform,
+          brokerType: PLATFORMS.find(p => p.id === selectedPlatform)?.name || selectedPlatform,
+          environment: accountMode === 'live' ? 'live' : 'demo',
+          accountNumber: accountNumber.trim(),
+          server: serverAddress.trim(),
+          password: secretToken.trim(),
+          apiToken: secretToken.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const msg = `${data.status} (${data.pingMs}ms) — ${data.executionType || 'Verified'}. Verified Live: ${data.isVerifiedLive ? 'YES' : 'NO (Sandbox/Bridge)'}.`;
+        setStatusFeedback({ ok: true, text: msg });
+        addAuditLog(`Broker handshake verified: ${selectedPlatform} (${data.pingMs}ms)`, 'success');
+      } else {
+        const err = data?.error || `Kết nối thất bại (HTTP ${res.status})`;
+        setStatusFeedback({ ok: false, text: err });
+        addAuditLog(`Broker handshake failed: ${err}`, 'warn');
+      }
+    } catch (err: any) {
+      setStatusFeedback({ ok: false, text: err?.message || 'Network error testing broker bridge' });
+    } finally {
       setIsTesting(false);
-      setTestResult('Bridge Verified: Server response 21ms. Account #8839210 verified. Spread stream OK.');
-      addAuditLog(`Broker Bridge test completed: ${selectedBroker.toUpperCase()} ping 21ms`, 'success');
-    }, 1200);
+    }
+  };
+
+  const handleConnect = async () => {
+    setStatusFeedback(null);
+    if (!accountNumber.trim() || !secretToken.trim()) {
+      setStatusFeedback({
+        ok: false,
+        text: 'Account ID và Password/API Token là bắt buộc để thiết lập phiên Broker.',
+      });
+      return;
+    }
+    setIsConnecting(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/broker/connect', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          platform: selectedPlatform,
+          brokerName: PLATFORMS.find(p => p.id === selectedPlatform)?.name || selectedPlatform,
+          environment: accountMode === 'live' ? 'live' : 'demo',
+          accountNumber: accountNumber.trim(),
+          server: serverAddress.trim(),
+          password: secretToken.trim(),
+          apiToken: secretToken.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setStatusFeedback({
+          ok: true,
+          text: `Đã kết nối ${selectedPlatform} (${data.status?.status || 'CONNECTED'}).`,
+        });
+        addAuditLog(`Broker connected: ${selectedPlatform} #${accountNumber.trim()}`, 'success');
+        await Promise.allSettled([fetchConnections(), syncTradingAccountState()]);
+      } else {
+        setStatusFeedback({
+          ok: false,
+          text: data?.error || `Không thể kết nối Broker (HTTP ${res.status}). Lưu ý: Phiên Demo cần đăng nhập tài khoản thực để lưu cầu nối Broker.`,
+        });
+      }
+    } catch (err: any) {
+      setStatusFeedback({ ok: false, text: err?.message || 'Lỗi mạng khi kết nối Broker.' });
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async (id: string) => {
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/broker/disconnect', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ id }),
+      });
+      if (res.ok) {
+        addAuditLog(`Broker session ${id} disconnected.`, 'info');
+        await Promise.allSettled([fetchConnections(), syncTradingAccountState()]);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleReconcile = async () => {
+    setIsReconciling(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/broker/reconcile', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setStatusFeedback({
+          ok: true,
+          text: `Đối soát hoàn tất (${data.totalAccounts ?? 1} tài khoản đã kiểm tra).`,
+        });
+        addAuditLog('Broker position reconciliation completed.', 'info');
+        await syncTradingAccountState();
+      } else {
+        setStatusFeedback({ ok: false, text: data?.error || `Reconciliation HTTP ${res.status}` });
+      }
+    } catch (err: any) {
+      setStatusFeedback({ ok: false, text: err?.message || 'Reconciliation error' });
+    } finally {
+      setIsReconciling(false);
+    }
   };
 
   return (
     <div className="space-y-4 pb-20 max-w-7xl mx-auto px-3 sm:px-6 pt-4 text-[#E4E3E0]">
       {/* Header */}
-      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-1">
+      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="p-2.5 rounded bg-white/5 text-white border border-white/10">
             <Server className="w-5 h-5" />
@@ -52,6 +248,30 @@ export const BrokerTab: React.FC = () => {
               {t.broker.subtitle}
             </p>
           </div>
+        </div>
+
+        <div className="flex items-center gap-2 font-mono text-[10px]">
+          <span
+            className={`px-2.5 py-1 rounded border font-bold ${
+              systemHealth.brokerStatus === 'CONNECTED'
+                ? 'bg-[#00FF88]/10 border-[#00FF88]/40 text-[#00FF88]'
+                : systemHealth.brokerStatus === 'STANDBY'
+                ? 'bg-amber-400/10 border-amber-400/40 text-amber-300'
+                : 'bg-[#FF3B3B]/10 border-[#FF3B3B]/40 text-[#FF3B3B]'
+            }`}
+          >
+            BRIDGE: {systemHealth.brokerStatus}
+          </span>
+
+          <button
+            type="button"
+            onClick={handleReconcile}
+            disabled={isReconciling}
+            className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Scale className={`w-3.5 h-3.5 ${isReconciling ? 'animate-spin' : ''}`} />
+            Reconcile
+          </button>
         </div>
       </div>
 
@@ -68,8 +288,9 @@ export const BrokerTab: React.FC = () => {
           {(['paper', 'demo', 'live'] as const).map(mode => (
             <button
               key={mode}
+              type="button"
               onClick={() => setAccountMode(mode)}
-              className={`py-3 rounded font-bold uppercase text-xs transition-all border ${
+              className={`py-3 rounded font-bold uppercase text-xs transition-all border cursor-pointer ${
                 accountMode === mode
                   ? mode === 'live'
                     ? 'bg-[#FF3B3B] text-white border-[#FF3B3B] shadow-[0_0_10px_rgba(255,59,59,0.3)]'
@@ -83,18 +304,20 @@ export const BrokerTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Broker List */}
+      {/* Broker Bridges Status */}
       <div className="space-y-2">
         <div className="text-[10px] font-mono font-bold text-white/40 uppercase tracking-[0.2em]">
           {t.broker.bridges}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-xs">
-          {brokers.map(b => {
-            const isSelected = selectedBroker === b.id;
+          {PLATFORMS.map(b => {
+            const isSelected = selectedPlatform === b.id;
+            const activeConn = connections.find(c => c.platform === b.id);
+            const isUp = activeConn && (activeConn.status === 'CONNECTED_LIVE' || activeConn.status === 'CONNECTED_DEMO');
             return (
               <div
                 key={b.id}
-                onClick={() => setSelectedBroker(b.id as any)}
+                onClick={() => handlePlatformSelect(b.id, b.defaultServer)}
                 className={`p-4 rounded-lg border cursor-pointer transition-all ${
                   isSelected
                     ? 'bg-[#16171A] border-[#00FF88] text-white shadow-[0_0_10px_rgba(0,255,136,0.15)]'
@@ -103,11 +326,29 @@ export const BrokerTab: React.FC = () => {
               >
                 <div className="flex items-center justify-between mb-1">
                   <span className="font-bold text-white text-xs">{b.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#0A0B0D] border border-white/10 text-[#00FF88] font-bold">
-                    {b.ping}
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded bg-[#0A0B0D] border border-white/10 font-bold ${
+                      isUp ? 'text-[#00FF88]' : 'text-white/40'
+                    }`}
+                  >
+                    {isUp ? `${activeConn.pingMs}ms · ${activeConn.status}` : 'DISCONNECTED'}
                   </span>
                 </div>
-                <div className="text-[11px] text-white/40 font-sans">{b.type}</div>
+                <div className="flex items-center justify-between text-[11px] text-white/40 font-sans">
+                  <span>{b.type}</span>
+                  {activeConn && (
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        handleDisconnect(activeConn.id);
+                      }}
+                      className="text-[10px] font-mono text-[#FF3B3B] hover:underline flex items-center gap-1"
+                    >
+                      <Unplug className="w-3 h-3" /> Disconnect
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -116,9 +357,14 @@ export const BrokerTab: React.FC = () => {
 
       {/* Configuration Form */}
       <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-4 font-mono text-xs">
-        <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold border-b border-white/5 pb-3">
-          Gateway Configuration ({selectedBroker.toUpperCase()})
-        </h2>
+        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+            Gateway Configuration ({selectedPlatform})
+          </h2>
+          <span className="text-[10px] text-white/40 flex items-center gap-1">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#00FF88]" /> Zero Hardcoded Credentials
+          </span>
+        </div>
 
         <div className="space-y-3.5">
           <div>
@@ -127,6 +373,7 @@ export const BrokerTab: React.FC = () => {
               type="text"
               value={serverAddress}
               onChange={e => setServerAddress(e.target.value)}
+              placeholder="e.g. access.icmarkets.com:443"
               className="w-full bg-[#16171A] border border-white/10 rounded p-2.5 text-white focus:border-[#00FF88] outline-none"
             />
           </div>
@@ -137,33 +384,56 @@ export const BrokerTab: React.FC = () => {
               type="text"
               value={accountNumber}
               onChange={e => setAccountNumber(e.target.value)}
+              placeholder="Enter broker account number"
               className="w-full bg-[#16171A] border border-white/10 rounded p-2.5 text-white focus:border-[#00FF88] outline-none"
             />
           </div>
 
           <div>
-            <label className="text-white/50 block text-[10px] uppercase tracking-wider mb-1">API Key / Token (Masked Server-Side)</label>
+            <label className="text-white/50 block text-[10px] uppercase tracking-wider mb-1">Password / API Token (Sent Over TLS Only)</label>
             <input
               type="password"
-              value={apiKeyMasked}
-              onChange={e => setApiKeyMasked(e.target.value)}
-              className="w-full bg-[#16171A] border border-white/10 rounded p-2.5 text-white/50 tracking-widest focus:border-[#00FF88] outline-none"
+              value={secretToken}
+              onChange={e => setSecretToken(e.target.value)}
+              placeholder="Enter broker password or API token"
+              className="w-full bg-[#16171A] border border-white/10 rounded p-2.5 text-white focus:border-[#00FF88] outline-none"
             />
           </div>
 
-          <button
-            onClick={handleTestConnection}
-            disabled={isTesting}
-            className="w-full py-3 rounded bg-white/10 hover:bg-white/20 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all border border-white/10"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
-            {isTesting ? t.broker.testing : t.broker.testBtn}
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={isTesting}
+              className="w-full py-3 rounded bg-white/10 hover:bg-white/20 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all border border-white/10 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
+              {isTesting ? t.broker.testing : t.broker.testBtn}
+            </button>
 
-          {testResult && (
-            <div className="bg-[#16171A] p-3 rounded border border-white/10 text-[11px] text-[#00FF88] flex items-center gap-2.5">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{testResult}</span>
+            <button
+              type="button"
+              onClick={handleConnect}
+              disabled={isConnecting}
+              className="w-full py-3 rounded bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              <PlugZap className={`w-3.5 h-3.5 ${isConnecting ? 'animate-pulse' : ''}`} />
+              {isConnecting ? 'Connecting...' : 'Establish Broker Session'}
+            </button>
+          </div>
+
+          {statusFeedback && (
+            <div
+              className={`bg-[#16171A] p-3 rounded border text-[11px] flex items-center gap-2.5 ${
+                statusFeedback.ok ? 'border-[#00FF88]/40 text-[#00FF88]' : 'border-[#FF3B3B]/40 text-[#FF3B3B]'
+              }`}
+            >
+              {statusFeedback.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{statusFeedback.text}</span>
             </div>
           )}
         </div>

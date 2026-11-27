@@ -18,6 +18,8 @@ import { authRouter } from './server/api/authRouter';
 import { agentsRouter } from './server/api/agentsRouter';
 import { backtestEngine } from './server/domain/backtest/backtestEngine';
 import { pgStorage } from './server/infrastructure/database/pgAdapter';
+import { attachMarketWebSocketServer } from './server/realtime/wsServer';
+import { marketDataProvider } from './server/domain/market/marketDataProvider';
 
 dotenv.config();
 
@@ -252,9 +254,13 @@ async function startServer() {
     console.log(`[ForexAI Engine] Server successfully started on http://0.0.0.0:${PORT}`);
   });
 
+  const wsGateway = attachMarketWebSocketServer(server);
+
   // 9. Graceful Shutdown Handler
   const shutdown = async (signal: string) => {
     console.log(`[ForexAI Engine] Received ${signal}. Starting graceful shutdown...`);
+    marketDataProvider.stopFeedEngine();
+    await wsGateway.close().catch(() => {});
     server.close(async () => {
       try {
         await pgStorage.close();

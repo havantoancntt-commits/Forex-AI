@@ -133,7 +133,7 @@ export class InstitutionalOrderService extends EventEmitter {
       return res;
     }
 
-    if (typeof req.lots !== 'number' || isNaN(req.lots) || req.lots <= 0) {
+    if (typeof req.lots !== 'number' || !Number.isFinite(req.lots) || req.lots <= 0) {
       transitionState('REJECTED', `Invalid lot size: ${req.lots}`);
       const res: OrderExecutionResult = {
         success: false,
@@ -142,6 +142,50 @@ export class InstitutionalOrderService extends EventEmitter {
         state: orderState,
         error: `Invalid lot size: ${req.lots}. Lots must be a positive number.`,
         rejectionCode: 'INVALID_LOT_SIZE',
+      };
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      return res;
+    }
+
+    if (req.lots < config.minLot || req.lots > config.maxLot) {
+      transitionState('REJECTED', `Lot size ${req.lots} out of bounds [${config.minLot}, ${config.maxLot}]`);
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        orderReference,
+        state: orderState,
+        error: `Lot size ${req.lots} for ${symbol} must be between ${config.minLot} and ${config.maxLot}.`,
+        rejectionCode: 'INVALID_VOLUME',
+      };
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      return res;
+    }
+
+    const stepsFromMin = (req.lots - config.minLot) / config.lotStep;
+    if (Math.abs(stepsFromMin - Math.round(stepsFromMin)) > 1e-4) {
+      transitionState('REJECTED', `Invalid lot step ${req.lots} for step ${config.lotStep}`);
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        orderReference,
+        state: orderState,
+        error: `Lot size ${req.lots} for ${symbol} must increment in steps of ${config.lotStep}.`,
+        rejectionCode: 'INVALID_LOT_STEP',
+      };
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      return res;
+    }
+
+    const effectiveOrderType = req.orderType || 'MARKET';
+    if (effectiveOrderType !== 'MARKET') {
+      transitionState('REJECTED', `Order type ${effectiveOrderType} pending engine unsupported`);
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        orderReference,
+        state: orderState,
+        error: `Order type '${effectiveOrderType}' is not enabled yet because a live pending limit/stop order book is not connected. Use MARKET execution.`,
+        rejectionCode: 'UNSUPPORTED_ORDER_TYPE',
       };
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
@@ -282,7 +326,8 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     // Reject stale quotes (> 10 seconds old in live mode)
-    if (isLive && Date.now() - quote.timestamp > 10000) {
+    const quoteAgeMs = Date.now() - (quote.receivedAt || quote.timestamp);
+    if (isLive && quoteAgeMs > 10000) {
       const res: OrderExecutionResult = {
         success: false,
         orderId,
@@ -670,11 +715,10 @@ export class InstitutionalOrderService extends EventEmitter {
       const quote = marketDataProvider.getQuote(pos.symbol, dataMode);
       const config = PAIR_CONFIGS[pos.symbol];
 
-      const currentPrice = quote
-        ? pos.type === 'BUY'
-          ? quote.bid
-          : quote.ask
-        : pos.currentPrice;
+      const quotePrice = quote && quote.bid > 0 && quote.ask > 0
+        ? (pos.type === 'BUY' ? quote.bid : quote.ask)
+        : 0;
+      const currentPrice = quotePrice > 0 ? quotePrice : pos.currentPrice;
 
       const closingLots = partialLots && partialLots > 0 && partialLots < pos.lots ? partialLots : pos.lots;
       const isPartial = closingLots < pos.lots;
@@ -1116,6 +1160,22 @@ export class InstitutionalOrderService extends EventEmitter {
       freeMargin,
       marginLevel,
     });
+  }
+
+  public getExecutionDiagnostics() {
+    const positions = tradingDb.getOpenPositions();
+    const acc = tradingDb.getAccount();
+    return {
+      paperExecutionReady: true,
+      liveExecutionReady: brokerManager.hasActiveLiveBroker(),
+      supportedOrderTypes: ['MARKET'],
+      openPositionsCount: positions.length,
+      closingInFlightCount: this.closingPositionIds.size,
+      commissionPerLotUSD: this.commissionPerLot,
+      accountBalance: acc.balance,
+      accountEquity: acc.equity,
+      timestamp: Date.now(),
+    };
   }
 }
 

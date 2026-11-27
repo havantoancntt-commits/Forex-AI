@@ -39,6 +39,8 @@ import {
   INITIAL_SIGNALS,
   INITIAL_ECONOMIC_NEWS,
 } from '../data/initialMarketData';
+import { usePwaLifecycle, PwaLifecycleState } from '../pwa/usePwaLifecycle';
+import { MarketStreamClient, MarketTransportKind } from '../services/marketStreamClient';
 
 export interface ExecuteOrderParams {
   symbol: string;
@@ -54,6 +56,7 @@ export interface ExecuteOrderParams {
   price?: number;
   strategyName?: string;
   signalId?: string;
+  idempotencyKey?: string;
 }
 
 export interface OrderExecutionClientResult {
@@ -111,7 +114,7 @@ interface TradingContextType {
   executionMode: ExecutionMode;
   setExecutionMode: (mode: ExecutionMode) => void;
   accountMode: AccountMode;
-  setAccountMode: (mode: AccountMode) => void;
+  setAccountMode: (mode: AccountMode, confirmed?: boolean) => void;
   economicNews: EconomicNewsEvent[];
   journalLogs: JournalEntry[];
   recentlyDeletedTrades: JournalEntry[];
@@ -130,6 +133,10 @@ interface TradingContextType {
   setIsOnboardingOpen: (open: boolean) => void;
   isLiveConfirmModalOpen: boolean;
   setIsLiveConfirmModalOpen: (open: boolean) => void;
+  isDiagnosticsModalOpen: boolean;
+  setIsDiagnosticsModalOpen: (open: boolean) => void;
+  pwaLifecycle: PwaLifecycleState;
+  syncTradingAccountState: () => Promise<void>;
   theme: 'dark' | 'light';
   toggleTheme: () => void;
   audioAlertsEnabled: boolean;
@@ -183,14 +190,18 @@ const defaultAccount: AccountSummary = {
 };
 
 const defaultHealth: SystemHealth = {
-  marketDataStatus: 'CONNECTED',
+  marketDataStatus: 'RECONNECTING',
+  transportKind: 'DISCONNECTED',
+  feedOverallStatus: 'DELAYED',
   aiEngineStatus: 'ACTIVE',
-  brokerStatus: 'CONNECTED',
+  brokerStatus: 'DISCONNECTED',
   riskEngineStatus: 'ACTIVE',
   autoTradingState: 'manual',
   accountMode: 'paper',
   latencyMs: 0,
   lastHeartbeat: Date.now(),
+  lastMarketUpdate: 0,
+  lastAccountUpdate: 0,
 };
 
 function isLegacyTestRemnant(entry: any): boolean {
@@ -285,10 +296,25 @@ function mapServerQuotesToFrontend(
     if (!q || !q.symbol) continue;
     const cached = prevObjsMap.get(q.symbol);
 
-    // If feed hasn't produced a live price yet (> 0), retain existing valid cached quote until first real price lands
+    // If feed hasn't produced a live price yet (> 0), retain existing valid cached quote prices ONLY with updated status/connection metadata
     if (typeof q.bid !== 'number' || q.bid <= 0 || typeof q.ask !== 'number' || q.ask <= 0) {
       if (cached && cached.bid > 0) {
-        result.push(cached);
+        const nextFeedStatus = q.feedStatus || 'DISCONNECTED';
+        const nextConnStatus = q.connectionStatus || 'DISCONNECTED';
+        if (cached.feedStatus !== nextFeedStatus || cached.connectionStatus !== nextConnStatus) {
+          changed = true;
+          const updatedCached: ForexPairQuote = {
+            ...cached,
+            feedStatus: nextFeedStatus,
+            connectionStatus: nextConnStatus,
+            provider: q.provider || cached.provider,
+            dataSource: q.dataSource || cached.dataSource,
+          };
+          prevObjsMap.set(q.symbol, updatedCached);
+          result.push(updatedCached);
+        } else {
+          result.push(cached);
+        }
       }
       continue;
     }
@@ -346,6 +372,9 @@ function mapServerQuotesToFrontend(
     const hasDepthChange = Boolean(orderBook) !== Boolean(cached?.orderBook) ||
       (orderBook && cached?.orderBook && orderBook.bids[0]?.lots !== cached.orderBook.bids[0]?.lots);
 
+    const nextFeedStatus = q.feedStatus || cached?.feedStatus;
+    const nextConnStatus = q.connectionStatus || cached?.connectionStatus;
+
     if (
       cached &&
       cached.bid === bid &&
@@ -353,6 +382,8 @@ function mapServerQuotesToFrontend(
       cached.spreadPips === spreadPips &&
       cached.changePercent24h === changePercent24h &&
       cached.tickDirection === tickDirection &&
+      cached.feedStatus === nextFeedStatus &&
+      cached.connectionStatus === nextConnStatus &&
       !hasDepthChange
     ) {
       result.push(cached);
@@ -385,6 +416,13 @@ function mapServerQuotesToFrontend(
       isPriceSpike: Boolean(q.isPriceSpike),
       session: q.session || 'London/NY Overlap',
       lastUpdated: q.timestamp || q.lastUpdated || Date.now(),
+      receivedAt: q.receivedAt || q.timestamp || Date.now(),
+      sequence: typeof q.sequence === 'number' ? q.sequence : cached?.sequence,
+      feedStatus: nextFeedStatus,
+      connectionStatus: nextConnStatus,
+      dataSource: q.dataSource || cached?.dataSource,
+      provider: q.provider || cached?.provider,
+      normalizedSymbol: q.normalizedSymbol || cached?.normalizedSymbol || q.symbol,
       tickDirection,
       orderBook,
     };
@@ -744,6 +782,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setOrderModalConfig(null);
   }, []);
 
+  const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(true);
   const [recentlyDeletedTrades, setRecentlyDeletedTrades] = useState<JournalEntry[]>([]);
@@ -752,6 +791,9 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const prevQuotesMapRef = useRef<Map<string, number>>(new Map());
   const prevQuotesObjMapRef = useRef<Map<string, ForexPairQuote>>(new Map());
   const isFetchingRef = useRef<boolean>(false);
+  const isSyncingAccountRef = useRef<boolean>(false);
+  const streamClientRef = useRef<MarketStreamClient | null>(null);
+  const accountModeRef = useRef<AccountMode>(accountMode);
   const prevSignalsSigRef = useRef<string>('');
   const prevStrengthsSigRef = useRef<string>('');
   const prevSessionsSigRef = useRef<string>('');
@@ -759,8 +801,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const prevAccountSigRef = useRef<string>('');
   const prevNewsSigRef = useRef<string>('');
   const prevJournalSigRef = useRef<string>('');
-  const executingSymbolsRef = useRef<Set<string>>(new Set());
-  const lastExecutedTimesRef = useRef<Map<string, number>>(new Map());
   const [recentAuditLogs, setRecentAuditLogs] = useState<
     { id: string; time: string; message: string; type: 'info' | 'warn' | 'success' | 'danger' }[]
   >([
@@ -931,10 +971,12 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSystemHealth(prev => ({
       ...prev,
       marketDataStatus: 'CONNECTED',
+      feedOverallStatus: unifiedRes.feedHealth?.overallStatus || prev.feedOverallStatus,
       latencyMs: typeof measuredRttMs === 'number' && Number.isFinite(measuredRttMs)
         ? Math.max(1, Math.min(2000, Math.round(measuredRttMs)))
         : prev.latencyMs,
       lastHeartbeat: nowMs,
+      lastMarketUpdate: rawQuotes ? nowMs : prev.lastMarketUpdate,
     }));
   }, [accountMode]);
 
@@ -1006,109 +1048,170 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [accountMode, applyUnifiedPayload]);
 
-  // Initial load & High-Speed SSE Real-Time Stream (Binance Spot+L2 & Live FX/Gold Push)
+  // Authenticated Account, Positions, Journal & Broker Bridge Synchronization
+  const syncTradingAccountState = useCallback(async () => {
+    if (isSyncingAccountRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    isSyncingAccountRef.current = true;
+
+    try {
+      const activeMode = accountModeRef.current;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+      const [accountRes, brokerRes] = await Promise.allSettled([
+        authorizedTradingFetch('/api/trading/account', { method: 'GET', signal: controller.signal }, activeMode),
+        authorizedTradingFetch('/api/broker/connections', { method: 'GET', signal: controller.signal }, activeMode),
+      ]);
+      clearTimeout(timeoutId);
+
+      let syncedTimestamp = 0;
+
+      if (accountRes.status === 'fulfilled' && accountRes.value.ok) {
+        const data = await accountRes.value.json().catch(() => null);
+        if (data?.success) {
+          syncedTimestamp = Date.now();
+
+          if (data.account) {
+            const accSig = `${data.account.balance}:${data.account.equity}:${data.account.marginFree ?? data.account.freeMargin}:${data.account.dailyPnl}`;
+            if (accSig !== prevAccountSigRef.current) {
+              prevAccountSigRef.current = accSig;
+              setAccount(prev => ({
+                ...prev,
+                ...data.account,
+                freeMargin: data.account.freeMargin ?? data.account.marginFree ?? prev.freeMargin,
+                openPositionsCount: Array.isArray(data.positions) ? data.positions.length : prev.openPositionsCount,
+              }));
+            }
+          }
+
+          if (Array.isArray(data.positions)) {
+            const cleanPositions = data.positions.filter((p: any) => !isLegacyTestRemnant(p));
+            const posSig = cleanPositions.length === 0
+              ? '__EMPTY__'
+              : cleanPositions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
+            if (posSig !== prevPositionsSigRef.current) {
+              prevPositionsSigRef.current = posSig;
+              setPositions(cleanPositions);
+            }
+          }
+
+          if (Array.isArray(data.journalLogs)) {
+            const cleanJournal = data.journalLogs.filter((j: any) => !isLegacyTestRemnant(j));
+            const jrnSig = cleanJournal.length === 0
+              ? '__EMPTY__'
+              : cleanJournal.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+            if (jrnSig !== prevJournalSigRef.current) {
+              prevJournalSigRef.current = jrnSig;
+              setJournalLogs(cleanJournal);
+            }
+          }
+        }
+      }
+
+      let nextBrokerStatus: SystemHealth['brokerStatus'] | undefined;
+      if (brokerRes.status === 'fulfilled' && brokerRes.value.ok) {
+        const bData = await brokerRes.value.json().catch(() => null);
+        const conns = Array.isArray(bData?.connections) ? bData.connections : [];
+        const hasVerifiedLive = conns.some((c: any) => c.status === 'CONNECTED_LIVE' || c.isVerifiedLive);
+        const hasAnyConnected = conns.some((c: any) => c.status === 'CONNECTED_LIVE' || c.status === 'CONNECTED_DEMO');
+        nextBrokerStatus = hasVerifiedLive ? 'CONNECTED' : hasAnyConnected ? 'STANDBY' : 'DISCONNECTED';
+      }
+
+      if (syncedTimestamp > 0 || nextBrokerStatus !== undefined) {
+        setSystemHealth(prev => ({
+          ...prev,
+          brokerStatus: nextBrokerStatus ?? prev.brokerStatus,
+          lastAccountUpdate: syncedTimestamp > 0 ? syncedTimestamp : prev.lastAccountUpdate,
+        }));
+      }
+    } catch {
+      // keep existing local backup until connectivity restores
+    } finally {
+      isSyncingAccountRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    accountModeRef.current = accountMode;
+    streamClientRef.current?.setMode(accountMode === 'live' ? 'LIVE' : 'DEMO');
+  }, [accountMode]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  const applyUnifiedPayloadRef = useRef(applyUnifiedPayload);
+  useEffect(() => {
+    applyUnifiedPayloadRef.current = applyUnifiedPayload;
+  }, [applyUnifiedPayload]);
+
+  const refreshMarketDataRef = useRef(refreshMarketData);
+  useEffect(() => {
+    refreshMarketDataRef.current = refreshMarketData;
+  }, [refreshMarketData]);
+
+  const syncAccountRef = useRef(syncTradingAccountState);
+  useEffect(() => {
+    syncAccountRef.current = syncTradingAccountState;
+  }, [syncTradingAccountState]);
+
+  const handlePwaResume = useCallback((reason: 'visibility' | 'focus' | 'online' | 'pageshow') => {
+    streamClientRef.current?.reconnectNow();
+    refreshMarketDataRef.current();
+    syncAccountRef.current();
+    if (reason === 'online') {
+      addAuditLog('Mạng đã khôi phục — đang đồng bộ lại WebSocket & trạng thái tài khoản.', 'success');
+    }
+  }, [addAuditLog]);
+
+  const pwaLifecycle = usePwaLifecycle(handlePwaResume);
+
+  // Single-Connection Real-Time Market Stream (WebSocket -> SSE fallback -> controlled polling) + Account Sync
   useEffect(() => {
     const seenOnboarding = localStorage.getItem('forex_ai_onboarded');
     if (!seenOnboarding) {
       setIsOnboardingOpen(true);
     }
 
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    }
+    refreshMarketDataRef.current();
+    syncAccountRef.current();
 
-    refreshMarketData();
+    const initialMode = accountModeRef.current === 'live' ? 'LIVE' : 'DEMO';
+    const client = new MarketStreamClient(initialMode, {
+      onData: (payload, rttMs) => {
+        applyUnifiedPayloadRef.current(payload, rttMs);
+      },
+      onStatusChange: (status, transport: MarketTransportKind) => {
+        setSystemHealth(prev => ({
+          ...prev,
+          marketDataStatus: status,
+          transportKind: transport,
+          lastHeartbeat: status === 'CONNECTED' ? Date.now() : prev.lastHeartbeat,
+        }));
+      },
+    });
+    streamClientRef.current = client;
+    client.start();
 
-    let isDisposed = false;
-    let eventSource: EventSource | null = null;
-    let fallbackIntervalId: ReturnType<typeof setInterval> | null = null;
-    let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
-    let sseRetryCount = 0;
-
-    const setupSSE = () => {
-      if (isDisposed || typeof window === 'undefined' || !('EventSource' in window)) return;
-      try {
-        if (reconnectTimeoutId) {
-          clearTimeout(reconnectTimeoutId);
-          reconnectTimeoutId = null;
-        }
-        if (eventSource) {
-          eventSource.close();
-        }
-        const modeQuery = accountMode === 'live' ? 'LIVE' : 'DEMO';
-        eventSource = new EventSource(`/api/market/stream?mode=${modeQuery}`);
-
-        const handleSsePayload = (e: MessageEvent) => {
-          try {
-            const data = JSON.parse(e.data);
-            applyUnifiedPayload(data);
-          } catch {}
-        };
-
-        eventSource.addEventListener('snapshot', handleSsePayload);
-        eventSource.addEventListener('quote', handleSsePayload);
-        eventSource.addEventListener('tick', handleSsePayload);
-        eventSource.addEventListener('heartbeat', handleSsePayload);
-
-        eventSource.onopen = () => {
-          sseRetryCount = 0;
-          setSystemHealth(prev => ({
-            ...prev,
-            marketDataStatus: 'CONNECTED',
-            lastHeartbeat: Date.now(),
-          }));
-        };
-
-        eventSource.onerror = () => {
-          if (eventSource) {
-            eventSource.close();
-            eventSource = null;
-          }
-          if (isDisposed) return;
-          setSystemHealth(prev => ({
-            ...prev,
-            marketDataStatus: 'RECONNECTING',
-          }));
-          const delayMs = Math.min(5000, 1200 * Math.pow(2, sseRetryCount));
-          sseRetryCount = Math.min(sseRetryCount + 1, 4);
-          reconnectTimeoutId = setTimeout(setupSSE, delayMs);
-        };
-      } catch (err) {
-        console.warn('SSE stream init warning:', err);
+    // Lightweight periodic reconciliation (signals/news/account) — skipped when offline or backgrounded
+    const syncTimer = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const transport = streamClientRef.current?.getTransport();
+      if (transport !== 'WEBSOCKET' && transport !== 'SSE') {
+        refreshMarketDataRef.current();
       }
-    };
-
-    setupSSE();
-
-    // Background snapshot sync (signals, calendar, positions, true RTT ping)
-    fallbackIntervalId = setInterval(refreshMarketData, 5000);
-
-    const handleVisibilityChange = () => {
-      if (fallbackIntervalId) clearInterval(fallbackIntervalId);
-      if (document.hidden) {
-        fallbackIntervalId = setInterval(refreshMarketData, 15000);
-      } else {
-        refreshMarketData();
-        if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
-          sseRetryCount = 0;
-          setupSSE();
-        }
-        fallbackIntervalId = setInterval(refreshMarketData, 5000);
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+      syncAccountRef.current();
+    }, 10000);
 
     return () => {
-      isDisposed = true;
-      if (reconnectTimeoutId) clearTimeout(reconnectTimeoutId);
-      if (eventSource) {
-        eventSource.close();
-      }
-      if (fallbackIntervalId) clearInterval(fallbackIntervalId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearInterval(syncTimer);
+      client.dispose();
+      streamClientRef.current = null;
     };
-  }, [accountMode, refreshMarketData, applyUnifiedPayload, theme]);
+  }, []);
 
   // Deterministic Floating P/L & Account Equity Synchronization from Real Market Quotes (No fake random ticks)
   useEffect(() => {
@@ -1159,30 +1262,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, [quotes]);
 
-  // Smart Autonomous Position Management: Auto Break-Even when profit >= 20 pips
-  useEffect(() => {
-    if (riskSettings.isTradingHalted || positions.length === 0) return;
-
-    positions.forEach(async pos => {
-      if (!pos.isBreakEven && pos.pnlPips >= 20) {
-        try {
-          const res = await authorizedTradingFetch(
-            '/api/trading/modify-position',
-            {
-              method: 'POST',
-              body: JSON.stringify({ positionId: pos.id, isBreakEven: true, stopLoss: pos.openPrice }),
-            },
-            accountMode
-          );
-          if (res.ok) {
-            addAuditLog(`[Smart Guardian] Tự động kích hoạt Hòa Vốn (BE) cho ${pos.symbol} (+${pos.pnlPips} pips)`, 'success');
-            refreshMarketData();
-          }
-        } catch {}
-      }
-    });
-  }, [positions, riskSettings.isTradingHalted, accountMode, addAuditLog, refreshMarketData]);
-
   // Execute Order with detailed structured result & 401 token auto-recovery
   const executeOrderDetailed = async (params: ExecuteOrderParams): Promise<OrderExecutionClientResult> => {
     if (riskSettings.isTradingHalted) {
@@ -1197,9 +1276,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const quote = quotes.find(q => q.symbol === params.symbol);
       const openPrice = quote ? (params.type === 'BUY' ? quote.ask : quote.bid) : 0;
-      const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `ORD-${Date.now()}-${params.symbol}`;
+      const idempotencyKey =
+        params.idempotencyKey ||
+        (typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `ORD-${Date.now()}-${params.symbol}`);
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -1230,7 +1311,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           'success'
         );
         playNotificationSound('success');
-        await refreshMarketData();
+        await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
         return {
           success: true,
           orderId: data.orderId,
@@ -1290,7 +1371,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (res.ok && data?.success) {
         addAuditLog(`Position ${positionId} closed ${partialRatio < 1 ? `(${(partialRatio * 100).toFixed(0)}%)` : '(Full)'}`, 'info');
         playNotificationSound('alert');
-        await refreshMarketData();
+        await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
         return true;
       }
 
@@ -1321,7 +1402,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (res.ok && data?.success !== false) {
         addAuditLog('Tất cả vị thế đã được đóng thị trường thành công.', 'info');
         playNotificationSound('alert');
-        await refreshMarketData();
+        await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
         return true;
       }
 
@@ -1355,7 +1436,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success !== false) {
         addAuditLog(`Position ${positionId} updated (SL/TP / Break-even adjusted)`, 'info');
-        await refreshMarketData();
+        await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
         return true;
       }
 
@@ -1393,7 +1474,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setExecutionModeState('manual');
       addAuditLog(`EMERGENCY KILL SWITCH ACTIVATED: Auto-Trading HALTED. Positions protected.`, 'danger');
       playNotificationSound('halt');
-      await refreshMarketData();
+      await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
       return true;
     } catch {
       setRiskSettings(prev => ({ ...prev, isTradingHalted: true, haltReason: 'EMERGENCY KILL SWITCH' }));
@@ -1412,8 +1493,8 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addAuditLog(`Execution mode switched to ${mode.toUpperCase()}`, 'info');
   };
 
-  const setAccountMode = (mode: AccountMode) => {
-    if (mode === 'live') {
+  const setAccountMode = (mode: AccountMode, confirmed = false) => {
+    if (mode === 'live' && !confirmed) {
       setIsLiveConfirmModalOpen(true);
       return;
     }
@@ -1598,7 +1679,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
             addAuditLog(`Dữ liệu đã được khôi phục nguyên vẹn từ điểm ${data.snapshotMeta?.name || snapshotId}`, 'success');
             playNotificationSound('success');
-            await refreshMarketData();
+            await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
             return true;
           }
         }
@@ -1818,7 +1899,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           addAuditLog(`Đã phục hồi ${trades.length} lệnh thành công.`, 'success');
           playNotificationSound('success');
-          await refreshMarketData();
+          await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
           return true;
         }
         return false;
@@ -1984,10 +2065,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [addAuditLog, playNotificationSound]);
 
-  // Periodic Auto-Sync to Cloud Vault every 30 seconds
+  // Periodic Auto-Sync to Cloud Vault every 30 seconds (paused while offline)
   useEffect(() => {
-    fetchSnapshotsList();
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      fetchSnapshotsList();
+    }
     const syncInterval = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       syncToCloudVault();
     }, 30000);
     return () => clearInterval(syncInterval);
@@ -2058,6 +2142,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setIsOnboardingOpen,
         isLiveConfirmModalOpen,
         setIsLiveConfirmModalOpen,
+        isDiagnosticsModalOpen,
+        setIsDiagnosticsModalOpen,
+        pwaLifecycle,
+        syncTradingAccountState,
         isOrderModalOpen,
         setIsOrderModalOpen,
         orderModalConfig,

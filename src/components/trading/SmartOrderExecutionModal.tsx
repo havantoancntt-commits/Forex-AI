@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { ForexPairQuote, AISignal } from '../../types/trading';
 import {
@@ -46,6 +46,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     riskSettings,
     systemHealth,
     marketSessions,
+    pwaLifecycle,
     executeOrderDetailed,
     positions,
     playNotificationSound,
@@ -78,9 +79,10 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
   const [trailingStop, setTrailingStop] = useState<boolean>(true);
   const [useMultiTp, setUseMultiTp] = useState<boolean>(false);
 
-  // Execution feedback
+  // Execution feedback & stable idempotency key per distinct order attempt
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [executionError, setExecutionError] = useState<string | null>(null);
+  const attemptIdempotencyKeyRef = useRef<string>('');
   const [executionSuccessTicket, setExecutionSuccessTicket] = useState<{
     id: string;
     symbol: string;
@@ -142,10 +144,14 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     }
   }, [isOpen, initialSymbol, initialType, initialLots, sourceSignal, riskSettings.riskPerTradePercent]);
 
-  // Clear stale error when user adjusts inputs
+  // Clear stale error & regenerate attempt idempotency key when order parameters change
   useEffect(() => {
     if (executionError) setExecutionError(null);
-  }, [selectedSymbol, orderType, executionMode, lots, slPips, tpPips, slPriceInput, tpPriceInput]);
+    attemptIdempotencyKeyRef.current =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }, [isOpen, selectedSymbol, orderType, executionMode, lots, slPips, tpPips, slPriceInput, tpPriceInput]);
 
   // Find live quote object for selected symbol
   const quote: ForexPairQuote | undefined = useMemo(() => {
@@ -298,6 +304,13 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
 
   // Pre-trade Risk Guardian Check synchronized with server Risk Engine rules
   const riskCheckStatus = useMemo(() => {
+    if (!pwaLifecycle.isOnline) {
+      return {
+        passed: false,
+        code: 'OFFLINE',
+        message: 'Thiết bị đang ngoại tuyến (Offline). Không thể gửi lệnh khi mất kết nối mạng.',
+      };
+    }
     if (riskSettings.isTradingHalted) {
       return {
         passed: false,
@@ -317,6 +330,32 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
         passed: false,
         code: 'NO_QUOTE',
         message: `Chưa nhận được tỷ giá thực cho ${activeSymbol}.`,
+      };
+    }
+    if (
+      accountMode === 'live' &&
+      quote.feedStatus &&
+      quote.feedStatus !== 'LIVE'
+    ) {
+      return {
+        passed: false,
+        code: 'STALE_FEED',
+        message: `Nguồn giá LIVE cho ${activeSymbol} hiện đang ${quote.feedStatus}. Hệ thống khóa đặt lệnh thực để chống trượt giá.`,
+      };
+    }
+    if (!Number.isFinite(lots) || lots < spec.minLot || lots > spec.maxLot) {
+      return {
+        passed: false,
+        code: 'INVALID_VOLUME',
+        message: `Khối lượng ${lots} lots vượt giới hạn hợp đồng (${spec.minLot} – ${spec.maxLot} lots).`,
+      };
+    }
+    const stepRatio = (lots - spec.minLot) / spec.lotStep;
+    if (Math.abs(stepRatio - Math.round(stepRatio)) > 1e-4) {
+      return {
+        passed: false,
+        code: 'INVALID_LOT_STEP',
+        message: `Khối lượng ${lots} lots không khớp bước lot chuẩn (${spec.lotStep}).`,
       };
     }
     if (positions.length >= riskSettings.maxOpenPositions) {
@@ -381,12 +420,18 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
       message: 'Đạt toàn bộ 12 tiêu chuẩn an toàn vốn Risk Guardian.',
     };
   }, [
+    pwaLifecycle.isOnline,
     riskSettings.isTradingHalted,
     riskSettings.maxOpenPositions,
     executionMode,
+    accountMode,
     quote,
     currentLivePrice,
     activeSymbol,
+    lots,
+    spec.minLot,
+    spec.maxLot,
+    spec.lotStep,
     positions.length,
     requiredMargin,
     account.freeMargin,
@@ -410,6 +455,13 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
 
     setIsSubmitting(true);
 
+    if (!attemptIdempotencyKeyRef.current) {
+      attemptIdempotencyKeyRef.current =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `ORD-${Date.now()}-${activeSymbol}`;
+    }
+
     const result = await executeOrderDetailed({
       symbol: activeSymbol,
       type: orderType,
@@ -427,11 +479,13 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
           ? 'Institutional Smart Execution (BE+)'
           : 'Institutional Smart Execution',
       signalId: sourceSignal?.id,
+      idempotencyKey: attemptIdempotencyKeyRef.current,
     });
 
     setIsSubmitting(false);
 
     if (result.success) {
+      attemptIdempotencyKeyRef.current = '';
       setExecutionSuccessTicket({
         id: result.orderReference || `TKT-${activeSymbol}-${Date.now().toString().slice(-6)}`,
         symbol: activeSymbol,
@@ -470,8 +524,8 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                   Institutional Order Terminal
                 </span>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 font-bold flex items-center gap-1 whitespace-nowrap">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] animate-ping" />
-                  {accountMode === 'live' ? 'LIVE BROKER' : `${accountMode.toUpperCase()} ECN`}
+                  <span className={`w-1.5 h-1.5 rounded-full ${!pwaLifecycle.isOnline || quote?.feedStatus === 'STALE' || quote?.feedStatus === 'DISCONNECTED' ? 'bg-[#FF3B3B]' : 'bg-[#00FF88] animate-ping'}`} />
+                  {!pwaLifecycle.isOnline ? 'OFFLINE' : quote?.feedStatus || (accountMode === 'live' ? 'LIVE BROKER' : `${accountMode.toUpperCase()} ECN`)}
                 </span>
               </div>
               <p className="text-[10px] text-white/50 truncate">

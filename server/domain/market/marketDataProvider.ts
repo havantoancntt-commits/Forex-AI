@@ -1,5 +1,12 @@
 import { EventEmitter } from 'events';
-import { MarketQuote, PairConfig, DataMode, FeedStatus, VolumeSource, MarketDepth } from './types';
+import {
+  MarketQuote,
+  PairConfig,
+  DataMode,
+  FeedStatus,
+  MarketDepth,
+  MarketGatewayHealth,
+} from './types';
 
 export const PAIR_CONFIGS: Record<string, PairConfig> = {
   XAUUSD: {
@@ -139,30 +146,91 @@ const YAHOO_FX_SYMBOLS: Record<string, string> = {
   USDCAD: 'CAD=X',
 };
 
+export const FRESHNESS_THRESHOLDS_MS = {
+  delayedAfterMs: 5000,
+  staleAfterMs: 15000,
+  disconnectedAfterMs: 45000,
+} as const;
+
+export function normalizeSymbolPair(symbol: string): string {
+  const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const cfg = PAIR_CONFIGS[clean];
+  if (cfg) {
+    return `${cfg.baseAsset}/${cfg.quoteAsset}`;
+  }
+  if (clean.length === 6) {
+    return `${clean.slice(0, 3)}/${clean.slice(3, 6)}`;
+  }
+  return symbol.toUpperCase();
+}
+
+export function validateIncomingTick(params: {
+  symbol: string;
+  bid: number;
+  ask: number;
+  previousMid?: number;
+}): { valid: boolean; reason?: string } {
+  const { symbol, bid, ask, previousMid } = params;
+  const cfg = PAIR_CONFIGS[symbol.toUpperCase()];
+  if (!cfg) {
+    return { valid: false, reason: `UNSUPPORTED_SYMBOL:${symbol}` };
+  }
+  if (!Number.isFinite(bid) || !Number.isFinite(ask)) {
+    return { valid: false, reason: 'NON_FINITE_PRICE' };
+  }
+  if (bid <= 0 || ask <= 0) {
+    return { valid: false, reason: 'NON_POSITIVE_PRICE' };
+  }
+  if (ask < bid) {
+    return { valid: false, reason: 'CROSSED_SPREAD' };
+  }
+  const mid = (bid + ask) / 2;
+  const spreadRatio = (ask - bid) / mid;
+  // Reject absurd spreads > 5% on major pairs/crypto
+  if (spreadRatio > 0.05) {
+    return { valid: false, reason: 'EXCESSIVE_SPREAD' };
+  }
+  // Reject extreme single-tick fat-finger outlier (>25% move in one tick vs prior valid mid)
+  if (previousMid && previousMid > 0) {
+    const deltaRatio = Math.abs(mid - previousMid) / previousMid;
+    if (deltaRatio > 0.25) {
+      return { valid: false, reason: 'OUTLIER_SPIKE' };
+    }
+  }
+  return { valid: true };
+}
+
 /**
- * Institutional Market Data Provider
+ * Institutional Centralized Market Data Gateway
  * Strictly separates LIVE and DEMO registries.
- * Never fabricates synthetic prices or fake Level-2 order books.
- * Fetches real live Crypto (Binance Spot + real L2 Depth) and real live Forex/Gold (Yahoo Finance + ExchangeRate + Gold-API).
+ * Enforces canonical normalization, tick validation, deduplication, and freshness decay.
  */
 export class InstitutionalMarketDataProvider extends EventEmitter {
   private liveQuotes = new Map<string, MarketQuote>();
   private demoQuotes = new Map<string, MarketQuote>();
+  private sequenceCounters = new Map<string, number>();
   private cryptoPollInterval: NodeJS.Timeout | null = null;
   private fxPollInterval: NodeJS.Timeout | null = null;
+  private freshnessInterval: NodeJS.Timeout | null = null;
   private binanceWs: WebSocket | null = null;
   private binanceWsReconnectTimer: NodeJS.Timeout | null = null;
+  private binanceWsWatchdogTimer: NodeJS.Timeout | null = null;
   private binanceWsReconnectAttempts = 0;
   private isCryptoWsConnected = false;
   private isCryptoLiveConnected = false;
   private brokerLiveFeedConnected = false;
+  private lastCryptoTickMs = 0;
   private lastForexFetchMs = 0;
   private isFetchingCrypto = false;
   private isFetchingForex = false;
+  private activeForceRefreshPromise: Promise<void> | null = null;
   private cachedErRates: { rates: Record<string, number>; fetchedAt: number } | null = null;
   private lastCryptoRestSyncMs = 0;
+  private rejectedTicksCount = 0;
+  private deduplicatedTicksCount = 0;
+  private stopped = false;
 
-  // Initial reference baselines ONLY for initial synchronous DEMO state before first live sync (~150ms)
+  // Initial reference baselines ONLY for initial synchronous DEMO state before first live sync
   private demoReferencePrices: Record<string, number> = {
     XAUUSD: 3584.20,
     EURUSD: 1.08500,
@@ -192,6 +260,12 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     return true;
   }
 
+  private nextSequence(symbol: string): number {
+    const next = (this.sequenceCounters.get(symbol) || 0) + 1;
+    this.sequenceCounters.set(symbol, next);
+    return next;
+  }
+
   private initializeQuotes() {
     const now = Date.now();
     const isFxOpen = this.isForexMarketOpen();
@@ -208,11 +282,18 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         asks: [],
       };
 
+      const normalizedSymbol = normalizeSymbolPair(symbol);
+
       this.liveQuotes.set(symbol, {
         symbol,
+        normalizedSymbol,
+        provider: isForex ? 'NONE' : 'NONE',
+        broker: 'NONE',
         bid: 0,
         ask: 0,
         mid: 0,
+        lastPrice: 0,
+        spread: 0,
         spreadPips: 0,
         high24h: 0,
         low24h: 0,
@@ -221,8 +302,12 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         volume24h: 0,
         volume24hSource: 'NOT_AVAILABLE',
         timestamp: now,
+        receivedAt: now,
+        sequence: 0,
         dataMode: 'LIVE',
         feedStatus: initialFeedStatus,
+        connectionStatus: 'DISCONNECTED',
+        dataSource: 'NONE',
         depth: unavailableDepth,
         regime: isFxOpen ? 'Range / Consolidation' : 'Market Closed',
       });
@@ -234,9 +319,14 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
 
       this.demoQuotes.set(symbol, {
         symbol,
+        normalizedSymbol,
+        provider: 'DEMO_ENGINE',
+        broker: 'PAPER_SIMULATOR',
         bid: demoBid,
         ask: demoAsk,
         mid: demoMid,
+        lastPrice: demoMid,
+        spread: parseFloat((demoAsk - demoBid).toFixed(config.digits)),
         spreadPips: config.baseSpreadPips,
         high24h: parseFloat((demoMid * 1.005).toFixed(config.digits)),
         low24h: parseFloat((demoMid * 0.995).toFixed(config.digits)),
@@ -245,8 +335,12 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         volume24h: 0,
         volume24hSource: 'NOT_AVAILABLE',
         timestamp: now,
+        receivedAt: now,
+        sequence: 0,
         dataMode: 'DEMO',
         feedStatus: 'DEMO',
+        connectionStatus: 'CONNECTED',
+        dataSource: 'DEMO_BASELINE',
         depth: unavailableDepth,
         regime: 'Range / Consolidation',
       });
@@ -262,6 +356,209 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   /**
+   * Evaluates tick staleness for all LIVE quotes and degrades feedStatus when no fresh ticks arrive.
+   */
+  public evaluateFreshness(now: number = Date.now()): boolean {
+    let changed = false;
+    const isFxOpen = this.isForexMarketOpen();
+
+    for (const [symbol, quote] of this.liveQuotes.entries()) {
+      const cfg = PAIR_CONFIGS[symbol];
+      if (!cfg) continue;
+
+      if (cfg.isForex && !isFxOpen) {
+        if (quote.feedStatus !== 'WEEKEND_CLOSED') {
+          quote.feedStatus = 'WEEKEND_CLOSED';
+          quote.regime = 'Market Closed';
+          quote.connectionStatus = 'DISCONNECTED';
+          changed = true;
+        }
+        continue;
+      }
+
+      if (quote.bid <= 0 || quote.ask <= 0) {
+        continue;
+      }
+
+      if (
+        quote.feedStatus === 'LIVE' ||
+        quote.feedStatus === 'DELAYED' ||
+        quote.feedStatus === 'STALE'
+      ) {
+        const lastUpdate = quote.receivedAt || quote.timestamp;
+        const ageMs = Math.max(0, now - lastUpdate);
+
+        let nextStatus: FeedStatus = 'LIVE';
+        let nextConn: MarketQuote['connectionStatus'] = 'CONNECTED';
+        if (ageMs > FRESHNESS_THRESHOLDS_MS.disconnectedAfterMs) {
+          nextStatus = 'DISCONNECTED';
+          nextConn = 'DISCONNECTED';
+        } else if (ageMs > FRESHNESS_THRESHOLDS_MS.staleAfterMs) {
+          nextStatus = 'STALE';
+          nextConn = 'DEGRADED';
+        } else if (ageMs > FRESHNESS_THRESHOLDS_MS.delayedAfterMs) {
+          nextStatus = 'DELAYED';
+          nextConn = 'DEGRADED';
+        }
+
+        if (quote.feedStatus !== nextStatus || quote.connectionStatus !== nextConn) {
+          quote.feedStatus = nextStatus;
+          quote.connectionStatus = nextConn;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.emit('quoteBatch', { timestamp: now });
+    }
+    return changed;
+  }
+
+  /**
+   * Canonical ingestion path with validation, deduplication, and sequence numbering.
+   */
+  public ingestValidatedTick(params: {
+    symbol: string;
+    bid: number;
+    ask: number;
+    mid?: number;
+    lastPrice?: number;
+    high24h?: number;
+    low24h?: number;
+    change24h?: number;
+    change24hPercent?: number;
+    volume24h?: number;
+    volume24hSource?: MarketQuote['volume24hSource'];
+    provider: string;
+    broker?: string;
+    dataSource: NonNullable<MarketQuote['dataSource']>;
+    depth?: MarketDepth;
+    providerTimestamp?: number;
+    regime?: MarketQuote['regime'];
+  }): MarketQuote | null {
+    const symbol = params.symbol.toUpperCase();
+    const config = PAIR_CONFIGS[symbol];
+    if (!config) {
+      this.rejectedTicksCount++;
+      return null;
+    }
+
+    const existing = this.liveQuotes.get(symbol);
+    const roundedBid = parseFloat(params.bid.toFixed(config.digits));
+    const roundedAsk = parseFloat(params.ask.toFixed(config.digits));
+
+    const check = validateIncomingTick({
+      symbol,
+      bid: roundedBid,
+      ask: roundedAsk,
+      previousMid: existing && existing.mid > 0 ? existing.mid : undefined,
+    });
+
+    if (!check.valid) {
+      this.rejectedTicksCount++;
+      return null;
+    }
+
+    const now = Date.now();
+    const rawMid = params.mid && Number.isFinite(params.mid) ? params.mid : (roundedBid + roundedAsk) / 2;
+    const mid = parseFloat(rawMid.toFixed(config.digits));
+    const lastPrice = parseFloat((params.lastPrice && Number.isFinite(params.lastPrice) ? params.lastPrice : mid).toFixed(config.digits));
+    const spread = parseFloat((roundedAsk - roundedBid).toFixed(config.digits));
+    const spreadPips = parseFloat(Math.max(0.1, (roundedAsk - roundedBid) * config.pipMultiplier).toFixed(1));
+
+    // Deduplicate identical consecutive ticks arriving within 800ms
+    if (
+      existing &&
+      existing.feedStatus === 'LIVE' &&
+      existing.bid === roundedBid &&
+      existing.ask === roundedAsk &&
+      existing.dataSource === params.dataSource &&
+      now - (existing.receivedAt || existing.timestamp) < 800
+    ) {
+      this.deduplicatedTicksCount++;
+      existing.receivedAt = now;
+      existing.timestamp = params.providerTimestamp || now;
+      return existing;
+    }
+
+    const sequence = this.nextSequence(symbol);
+    const changePct = Number.isFinite(params.change24hPercent) ? Number(params.change24hPercent) : existing?.change24hPercent || 0;
+    const regime = params.regime || this.deriveRegime(changePct, true);
+    const depth = params.depth || existing?.depth || { status: 'UNAVAILABLE', bids: [], asks: [] };
+
+    const updated: MarketQuote = {
+      symbol,
+      normalizedSymbol: normalizeSymbolPair(symbol),
+      provider: params.provider,
+      broker: params.broker || 'DIRECT_FEED',
+      bid: roundedBid,
+      ask: roundedAsk,
+      mid,
+      lastPrice,
+      spread,
+      spreadPips,
+      high24h: parseFloat(Math.max(params.high24h || existing?.high24h || mid, roundedAsk).toFixed(config.digits)),
+      low24h: parseFloat(
+        Math.min(
+          params.low24h && params.low24h > 0 ? params.low24h : existing?.low24h && existing.low24h > 0 ? existing.low24h : roundedBid,
+          roundedBid
+        ).toFixed(config.digits)
+      ),
+      change24h: Number.isFinite(params.change24h) ? Number(params.change24h) : existing?.change24h || 0,
+      change24hPercent: changePct,
+      volume24h: Number.isFinite(params.volume24h) ? Number(params.volume24h) : existing?.volume24h || 0,
+      volume24hSource: params.volume24hSource || existing?.volume24hSource || 'NOT_AVAILABLE',
+      timestamp: params.providerTimestamp || now,
+      receivedAt: now,
+      sequence,
+      dataMode: 'LIVE',
+      feedStatus: 'LIVE',
+      connectionStatus: 'CONNECTED',
+      dataSource: params.dataSource,
+      depth,
+      regime,
+    };
+
+    this.liveQuotes.set(symbol, updated);
+    this.demoQuotes.set(symbol, {
+      ...updated,
+      dataMode: 'DEMO',
+      feedStatus: 'DEMO',
+    });
+
+    if (config.isForex) {
+      this.lastForexFetchMs = now;
+    } else {
+      this.lastCryptoTickMs = now;
+    }
+
+    this.emit('quote', updated);
+    return updated;
+  }
+
+  /**
+   * Deduplicated force refresh for foreground resume / network recovery / user manual refresh
+   */
+  public async forceRefresh(): Promise<void> {
+    if (this.activeForceRefreshPromise) {
+      return this.activeForceRefreshPromise;
+    }
+    this.activeForceRefreshPromise = (async () => {
+      try {
+        await Promise.allSettled([
+          this.fetchExternalLiveCryptoQuotes(),
+          this.fetchExternalLiveForexAndGoldQuotes(),
+        ]);
+        this.evaluateFreshness(Date.now());
+      } finally {
+        this.activeForceRefreshPromise = null;
+      }
+    })();
+    return this.activeForceRefreshPromise;
+  }
+
+  /**
    * Fetches real live ticker prices + real Level-2 Order Book depth from Binance Spot API
    */
   private async fetchExternalLiveCryptoQuotes(): Promise<void> {
@@ -269,7 +566,6 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     this.isFetchingCrypto = true;
 
     try {
-      // If Binance WebSocket is already delivering sub-100ms ticks & depth, only refresh 24hr summary every 5s
       const now = Date.now();
       if (this.isCryptoWsConnected && now - this.lastCryptoRestSyncMs < 5000) {
         return;
@@ -336,6 +632,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       const data = await tickerRes.json();
       if (Array.isArray(data)) {
         this.isCryptoLiveConnected = true;
+        let updatedAny = false;
         for (const item of data) {
           const sym = item.symbol === 'BTCUSDT' ? 'BTCUSD' : item.symbol === 'ETHUSDT' ? 'ETHUSD' : 'SOLUSD';
           const existing = this.liveQuotes.get(sym);
@@ -348,22 +645,31 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
           const changePercent = parseFloat(item.priceChangePercent);
           const volume = parseFloat(item.volume);
 
-          if (!isNaN(lastPrice) && lastPrice > 0) {
-            this.updateLiveCryptoPrice(
-              sym,
+          if (Number.isFinite(lastPrice) && lastPrice > 0) {
+            const bid = this.isCryptoWsConnected && existing?.bid ? existing.bid : bidPrice;
+            const ask = this.isCryptoWsConnected && existing?.ask ? existing.ask : askPrice;
+            const ingested = this.ingestValidatedTick({
+              symbol: sym,
+              bid,
+              ask,
               lastPrice,
-              this.isCryptoWsConnected && existing?.bid ? existing.bid : bidPrice,
-              this.isCryptoWsConnected && existing?.ask ? existing.ask : askPrice,
-              high,
-              low,
-              change,
-              changePercent,
-              volume,
-              depthMap.get(sym) || existing?.depth
-            );
+              high24h: high,
+              low24h: low,
+              change24h: change,
+              change24hPercent: changePercent,
+              volume24h: volume,
+              volume24hSource: 'AGGREGATED_VOLUME',
+              provider: 'BINANCE_SPOT',
+              broker: 'BINANCE_ECN',
+              dataSource: this.isCryptoWsConnected ? 'BINANCE_WS' : 'BINANCE_REST',
+              depth: depthMap.get(sym) || existing?.depth,
+            });
+            if (ingested) updatedAny = true;
           }
         }
-        this.emit('quoteBatch', { timestamp: Date.now() });
+        if (updatedAny) {
+          this.emit('quoteBatch', { timestamp: Date.now() });
+        }
       }
     } catch {
       if (!this.isCryptoWsConnected) {
@@ -389,6 +695,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         const live = this.liveQuotes.get(sym);
         if (live) {
           live.feedStatus = 'WEEKEND_CLOSED';
+          live.connectionStatus = 'DISCONNECTED';
           live.regime = 'Market Closed';
           live.volume24hSource = 'NOT_AVAILABLE';
         }
@@ -448,7 +755,6 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         if (!config) continue;
 
         let mid = Number(meta.regularMarketPrice);
-        // Prefer Gold-API spot XAU if available and fresh (spot vs futures basis)
         if (sym === 'XAUUSD' && typeof goldRes?.price === 'number' && goldRes.price > 0) {
           mid = Number(goldRes.price);
         }
@@ -459,7 +765,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         const change24h = parseFloat((mid - prevClose).toFixed(config.digits));
         const change24hPercent = prevClose > 0 ? parseFloat((((mid - prevClose) / prevClose) * 100).toFixed(2)) : 0;
 
-        this.applySpotForexQuote(sym, mid, high24h, low24h, change24h, change24hPercent, now);
+        this.applySpotForexQuote(sym, mid, high24h, low24h, change24h, change24hPercent, now, 'YAHOO_FINANCE');
         updatedAny = true;
       }
 
@@ -475,8 +781,17 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         ];
         for (const [sym, rate] of erFallbacks) {
           const existing = this.liveQuotes.get(sym);
-          if (rate && rate > 0 && (!existing || existing.feedStatus !== 'LIVE' || now - existing.timestamp > 8000)) {
-            this.applySpotForexQuote(sym, rate, existing?.high24h || rate, existing?.low24h || rate, existing?.change24h || 0, existing?.change24hPercent || 0, now);
+          if (rate && rate > 0 && (!existing || existing.feedStatus !== 'LIVE' || now - (existing.receivedAt || existing.timestamp) > 8000)) {
+            this.applySpotForexQuote(
+              sym,
+              rate,
+              existing?.high24h || rate,
+              existing?.low24h || rate,
+              existing?.change24h || 0,
+              existing?.change24hPercent || 0,
+              now,
+              'OPEN_ER_API'
+            );
             updatedAny = true;
           }
         }
@@ -493,13 +808,13 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
             existingGold?.low24h || p,
             existingGold?.change24h || 0,
             existingGold?.change24hPercent || 0,
-            now
+            now,
+            'GOLD_API'
           );
           updatedAny = true;
         }
       }
 
-      this.lastForexFetchMs = now;
       if (updatedAny) {
         this.emit('quoteBatch', { timestamp: now });
       }
@@ -517,7 +832,8 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     low24h: number,
     change24h: number,
     change24hPercent: number,
-    timestamp: number
+    timestamp: number,
+    dataSource: NonNullable<MarketQuote['dataSource']>
   ) {
     const config = PAIR_CONFIGS[symbol];
     if (!config || midPrice <= 0) return;
@@ -526,41 +842,24 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     const mid = parseFloat(midPrice.toFixed(config.digits));
     const bid = parseFloat((mid - spreadUnits / 2).toFixed(config.digits));
     const ask = parseFloat((mid + spreadUnits / 2).toFixed(config.digits));
-    const regime = this.deriveRegime(change24hPercent, true);
 
-    const unavailableDepth: MarketDepth = {
-      status: 'UNAVAILABLE',
-      bids: [],
-      asks: [],
-    };
-
-    const liveQuote: MarketQuote = {
+    this.ingestValidatedTick({
       symbol,
       bid,
       ask,
       mid,
-      spreadPips: config.baseSpreadPips,
-      high24h: parseFloat(Math.max(high24h || mid, ask).toFixed(config.digits)),
-      low24h: parseFloat(Math.min(low24h || mid, bid).toFixed(config.digits)),
+      lastPrice: mid,
+      high24h,
+      low24h,
       change24h,
       change24hPercent,
       volume24h: 0,
       volume24hSource: 'NOT_AVAILABLE',
-      timestamp,
-      dataMode: 'LIVE',
-      feedStatus: 'LIVE',
-      depth: unavailableDepth,
-      regime,
-    };
-
-    this.liveQuotes.set(symbol, liveQuote);
-    // Keep DEMO paper trading synced to real market prices
-    this.demoQuotes.set(symbol, {
-      ...liveQuote,
-      dataMode: 'DEMO',
-      feedStatus: 'DEMO',
+      provider: dataSource === 'GOLD_API' ? 'GOLD_API' : dataSource === 'OPEN_ER_API' ? 'OPEN_ER' : 'YAHOO_FINANCE',
+      broker: 'SPOT_FX_AGGREGATOR',
+      dataSource,
+      providerTimestamp: timestamp,
     });
-    this.emit('quote', liveQuote);
   }
 
   private markCryptoDisconnected() {
@@ -570,60 +869,11 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       const existing = this.liveQuotes.get(sym);
       if (existing) {
         existing.feedStatus = 'DISCONNECTED';
+        existing.connectionStatus = 'DISCONNECTED';
         existing.volume24hSource = 'NOT_AVAILABLE';
         existing.timestamp = now;
       }
     }
-  }
-
-  private updateLiveCryptoPrice(
-    symbol: string,
-    price: number,
-    rawBid: number,
-    rawAsk: number,
-    high: number,
-    low: number,
-    change: number,
-    changePercent: number,
-    volume: number,
-    realDepth?: MarketDepth
-  ) {
-    const config = PAIR_CONFIGS[symbol];
-    if (!config) return;
-
-    const spreadUnits = config.baseSpreadPips / config.pipMultiplier;
-    const bid = parseFloat((rawBid > 0 ? rawBid : price - spreadUnits / 2).toFixed(config.digits));
-    const ask = parseFloat((rawAsk > bid ? rawAsk : price + spreadUnits / 2).toFixed(config.digits));
-    const spreadPips = parseFloat(Math.max(0.1, (ask - bid) * config.pipMultiplier).toFixed(1));
-    const regime = this.deriveRegime(changePercent, true);
-    const depth = realDepth || { status: 'UNAVAILABLE', bids: [], asks: [] };
-
-    const updatedQuote: MarketQuote = {
-      symbol,
-      bid,
-      ask,
-      mid: parseFloat(price.toFixed(config.digits)),
-      spreadPips,
-      high24h: high || price,
-      low24h: low || price,
-      change24h: change || 0,
-      change24hPercent: changePercent || 0,
-      volume24h: volume || 0,
-      volume24hSource: 'AGGREGATED_VOLUME',
-      timestamp: Date.now(),
-      dataMode: 'LIVE',
-      feedStatus: 'LIVE',
-      depth,
-      regime,
-    };
-
-    this.liveQuotes.set(symbol, updatedQuote);
-    this.demoQuotes.set(symbol, {
-      ...updatedQuote,
-      dataMode: 'DEMO',
-      feedStatus: 'DEMO',
-    });
-    this.emit('quote', updatedQuote);
   }
 
   /**
@@ -635,39 +885,69 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     if (!config) return;
 
     this.brokerLiveFeedConnected = true;
-    const mid = parseFloat(((quote.bid + quote.ask) / 2).toFixed(config.digits));
-    const spreadPips = parseFloat(((quote.ask - quote.bid) * config.pipMultiplier).toFixed(1));
-
-    const updated: MarketQuote = {
+    const ingested = this.ingestValidatedTick({
       symbol,
       bid: quote.bid,
       ask: quote.ask,
-      mid,
-      spreadPips,
-      high24h: quote.high24h || mid,
-      low24h: quote.low24h || mid,
-      change24h: quote.change24h || 0,
-      change24hPercent: quote.change24hPercent || 0,
-      volume24h: quote.volume24h || 0,
+      high24h: quote.high24h,
+      low24h: quote.low24h,
+      change24h: quote.change24h,
+      change24hPercent: quote.change24hPercent,
+      volume24h: quote.volume24h,
       volume24hSource: quote.volume24h ? 'BROKER_VOLUME' : 'NOT_AVAILABLE',
-      timestamp: Date.now(),
-      dataMode: 'LIVE',
-      feedStatus: 'LIVE',
-      depth: quote.depth || { status: 'UNAVAILABLE', bids: [], asks: [] },
-      regime: quote.regime || 'Range / Consolidation',
-    };
+      provider: quote.provider || 'BROKER_FIX_BRIDGE',
+      broker: quote.broker || 'MT5_ECN_BRIDGE',
+      dataSource: 'BROKER_STREAM',
+      depth: quote.depth,
+      regime: quote.regime,
+    });
 
-    this.liveQuotes.set(symbol, updated);
-    this.demoQuotes.set(symbol, { ...updated, dataMode: 'DEMO', feedStatus: 'DEMO' });
-    this.emit('quote', updated);
-    this.emit('quoteBatch', { timestamp: Date.now() });
+    if (ingested) {
+      this.emit('quoteBatch', { timestamp: Date.now() });
+    }
+  }
+
+  private clearBinanceTimers() {
+    if (this.binanceWsReconnectTimer) {
+      clearTimeout(this.binanceWsReconnectTimer);
+      this.binanceWsReconnectTimer = null;
+    }
+    if (this.binanceWsWatchdogTimer) {
+      clearInterval(this.binanceWsWatchdogTimer);
+      this.binanceWsWatchdogTimer = null;
+    }
   }
 
   private startBinanceWebSocketStream() {
-    if (typeof WebSocket === 'undefined') return;
+    if (this.stopped || typeof WebSocket === 'undefined') return;
+    let reconnectScheduled = false;
+
+    const scheduleReconnect = () => {
+      if (this.stopped || reconnectScheduled) return;
+      reconnectScheduled = true;
+      this.isCryptoWsConnected = false;
+      this.clearBinanceTimers();
+      this.binanceWsReconnectAttempts = Math.min(this.binanceWsReconnectAttempts + 1, 8);
+      const baseDelay = Math.min(30000, 1000 * Math.pow(2, this.binanceWsReconnectAttempts - 1));
+      const jitter = Math.floor(Math.random() * 500);
+      this.binanceWsReconnectTimer = setTimeout(() => {
+        this.startBinanceWebSocketStream();
+      }, baseDelay + jitter);
+      this.binanceWsReconnectTimer.unref?.();
+    };
+
     try {
+      this.clearBinanceTimers();
       if (this.binanceWs) {
-        this.binanceWs.close();
+        try {
+          this.binanceWs.onopen = null;
+          this.binanceWs.onmessage = null;
+          this.binanceWs.onerror = null;
+          this.binanceWs.onclose = null;
+          this.binanceWs.close();
+        } catch {
+          // ignore close error
+        }
         this.binanceWs = null;
       }
 
@@ -680,6 +960,20 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         this.isCryptoWsConnected = true;
         this.isCryptoLiveConnected = true;
         this.binanceWsReconnectAttempts = 0;
+        this.lastCryptoTickMs = Date.now();
+
+        // Idle watchdog: if WS yields zero ticks for 15s, recycle cleanly
+        this.binanceWsWatchdogTimer = setInterval(() => {
+          if (this.stopped) return;
+          if (this.isCryptoWsConnected && Date.now() - this.lastCryptoTickMs > 15000) {
+            try {
+              ws.close();
+            } catch {
+              scheduleReconnect();
+            }
+          }
+        }, 5000);
+        this.binanceWsWatchdogTimer.unref?.();
       };
 
       ws.onmessage = (event: MessageEvent) => {
@@ -698,21 +992,28 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
           if (streamName.endsWith('@bookTicker')) {
             const bid = parseFloat(payload.b);
             const ask = parseFloat(payload.a);
-            if (!isNaN(bid) && !isNaN(ask) && bid > 0 && ask > 0) {
+            if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
               const mid = (bid + ask) / 2;
-              this.updateLiveCryptoPrice(
-                sym,
-                mid,
+              const ingested = this.ingestValidatedTick({
+                symbol: sym,
                 bid,
                 ask,
-                existing?.high24h || mid,
-                existing?.low24h || mid,
-                existing?.change24h || 0,
-                existing?.change24hPercent || 0,
-                existing?.volume24h || 0,
-                existing?.depth
-              );
-              this.emit('quoteBatch', { timestamp: Date.now() });
+                mid,
+                lastPrice: mid,
+                high24h: existing?.high24h || mid,
+                low24h: existing?.low24h || mid,
+                change24h: existing?.change24h || 0,
+                change24hPercent: existing?.change24hPercent || 0,
+                volume24h: existing?.volume24h || 0,
+                volume24hSource: 'AGGREGATED_VOLUME',
+                provider: 'BINANCE_SPOT',
+                broker: 'BINANCE_ECN',
+                dataSource: 'BINANCE_WS',
+                depth: existing?.depth,
+              });
+              if (ingested) {
+                this.emit('quoteBatch', { timestamp: Date.now() });
+              }
             }
           } else if (streamName.includes('@depth10') && Array.isArray(payload.bids) && Array.isArray(payload.asks)) {
             const realDepth: MarketDepth = {
@@ -728,29 +1029,21 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
             };
             if (existing) {
               existing.depth = realDepth;
-              existing.timestamp = Date.now();
+              existing.receivedAt = Date.now();
+              existing.timestamp = existing.receivedAt;
+              this.lastCryptoTickMs = existing.receivedAt;
               const demo = this.demoQuotes.get(sym);
               if (demo) {
                 demo.depth = realDepth;
-                demo.timestamp = existing.timestamp;
+                demo.receivedAt = existing.receivedAt;
+                demo.timestamp = existing.receivedAt;
               }
-              this.emit('quoteBatch', { timestamp: Date.now() });
+              this.emit('quoteBatch', { timestamp: existing.receivedAt });
             }
           }
         } catch {
           // ignore malformed frames
         }
-      };
-
-      const scheduleReconnect = () => {
-        this.isCryptoWsConnected = false;
-        if (this.binanceWsReconnectTimer) clearTimeout(this.binanceWsReconnectTimer);
-        this.binanceWsReconnectAttempts = Math.min(this.binanceWsReconnectAttempts + 1, 5);
-        const delayMs = Math.min(15000, 1500 * this.binanceWsReconnectAttempts);
-        this.binanceWsReconnectTimer = setTimeout(() => {
-          this.startBinanceWebSocketStream();
-        }, delayMs);
-        this.binanceWsReconnectTimer.unref?.();
       };
 
       ws.onerror = () => {
@@ -761,7 +1054,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         scheduleReconnect();
       };
     } catch {
-      this.isCryptoWsConnected = false;
+      scheduleReconnect();
     }
   }
 
@@ -783,10 +1076,79 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       this.fetchExternalLiveForexAndGoldQuotes().catch(() => {});
     }, 1500);
     this.fxPollInterval.unref?.();
+
+    this.freshnessInterval = setInterval(() => {
+      this.evaluateFreshness(Date.now());
+    }, 1000);
+    this.freshnessInterval.unref?.();
+  }
+
+  public stopFeedEngine() {
+    this.stopped = true;
+    this.clearBinanceTimers();
+    if (this.cryptoPollInterval) clearInterval(this.cryptoPollInterval);
+    if (this.fxPollInterval) clearInterval(this.fxPollInterval);
+    if (this.freshnessInterval) clearInterval(this.freshnessInterval);
+    if (this.binanceWs) {
+      try {
+        this.binanceWs.close();
+      } catch {
+        // ignore
+      }
+      this.binanceWs = null;
+    }
   }
 
   public getLastForexFetchTimestamp(): number {
     return this.lastForexFetchMs;
+  }
+
+  public getGatewayHealth(): MarketGatewayHealth {
+    const now = Date.now();
+    const isFxOpen = this.isForexMarketOpen();
+    const symbols: MarketGatewayHealth['symbols'] = {};
+    let liveCount = 0;
+    let delayedCount = 0;
+
+    for (const [sym, quote] of this.liveQuotes.entries()) {
+      const lastTs = quote.receivedAt || quote.timestamp;
+      const ageMs = quote.bid > 0 ? Math.max(0, now - lastTs) : -1;
+      if (quote.feedStatus === 'LIVE') liveCount++;
+      if (quote.feedStatus === 'DELAYED') delayedCount++;
+
+      symbols[sym] = {
+        feedStatus: quote.feedStatus,
+        provider: quote.provider || 'NONE',
+        ageMs,
+        sequence: quote.sequence || 0,
+        bid: quote.bid,
+        ask: quote.ask,
+        spreadPips: quote.spreadPips,
+      };
+    }
+
+    let overallStatus: MarketGatewayHealth['overallStatus'] = 'DISCONNECTED';
+    if (!isFxOpen && liveCount === 0) {
+      overallStatus = 'WEEKEND_CLOSED';
+    } else if (liveCount >= 3) {
+      overallStatus = delayedCount > 0 ? 'DEGRADED' : 'LIVE';
+    } else if (liveCount > 0 || delayedCount > 0) {
+      overallStatus = delayedCount > 0 && liveCount === 0 ? 'DELAYED' : 'DEGRADED';
+    }
+
+    return {
+      overallStatus,
+      cryptoWsConnected: this.isCryptoWsConnected,
+      cryptoLiveConnected: this.isCryptoLiveConnected,
+      brokerLiveConnected: this.brokerLiveFeedConnected,
+      lastCryptoTickAt: this.lastCryptoTickMs,
+      lastForexTickAt: this.lastForexFetchMs,
+      rejectedTicksCount: this.rejectedTicksCount,
+      deduplicatedTicksCount: this.deduplicatedTicksCount,
+      reconnectAttempts: this.binanceWsReconnectAttempts,
+      freshnessThresholdsMs: { ...FRESHNESS_THRESHOLDS_MS },
+      symbols,
+    };
   }
 
   public getQuote(symbol: string, mode: DataMode = 'LIVE'): MarketQuote | undefined {

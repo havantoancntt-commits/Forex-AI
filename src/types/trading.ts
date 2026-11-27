@@ -62,6 +62,13 @@ export interface ForexPairQuote {
   isPriceSpike: boolean;
   session: 'London' | 'New York' | 'Tokyo' | 'Sydney' | 'London/NY Overlap' | 'Asian Session';
   lastUpdated: number;
+  receivedAt?: number;
+  sequence?: number;
+  feedStatus?: 'LIVE' | 'DELAYED' | 'STALE' | 'DISCONNECTED' | 'INVALID' | 'DEMO' | 'SIMULATED' | 'DATA_UNAVAILABLE' | 'WEEKEND_CLOSED';
+  connectionStatus?: 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED' | 'DEGRADED';
+  dataSource?: string;
+  provider?: string;
+  normalizedSymbol?: string;
   tickDirection?: 'up' | 'down' | 'neutral';
   orderBook?: {
     bids: OrderBookLevel[];
@@ -375,6 +382,8 @@ export interface BrokerConfig {
 
 export interface SystemHealth {
   marketDataStatus: 'CONNECTED' | 'RECONNECTING' | 'ERROR';
+  transportKind?: 'WEBSOCKET' | 'SSE' | 'POLLING' | 'DISCONNECTED';
+  feedOverallStatus?: 'LIVE' | 'DELAYED' | 'DEGRADED' | 'DISCONNECTED' | 'WEEKEND_CLOSED';
   aiEngineStatus: 'ACTIVE' | 'PROCESSING' | 'PAUSED';
   brokerStatus: 'CONNECTED' | 'STANDBY' | 'DISCONNECTED';
   riskEngineStatus: 'ACTIVE' | 'TRADING HALTED';
@@ -382,6 +391,8 @@ export interface SystemHealth {
   accountMode: AccountMode;
   latencyMs: number;
   lastHeartbeat: number;
+  lastMarketUpdate?: number;
+  lastAccountUpdate?: number;
 }
 
 export interface CopilotMessage {

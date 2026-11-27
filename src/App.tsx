@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, Suspense, lazy } from 'react';
 import { TradingProvider, useTrading } from './context/TradingContext';
 import { AuthAndPaymentProvider } from './context/AuthAndPaymentContext';
 import { Header } from './components/common/Header';
@@ -18,26 +18,43 @@ import { LanguageSelectorModal } from './components/common/LanguageSelectorModal
 import { DataVaultModal } from './components/common/DataVaultModal';
 import { GlobalShareViralModal } from './components/common/GlobalShareViralModal';
 import { GlobalAppInstallModal } from './components/common/GlobalAppInstallModal';
+import { SystemDiagnosticsModal } from './components/common/SystemDiagnosticsModal';
 import { SmartOrderExecutionModal } from './components/trading/SmartOrderExecutionModal';
 import { InstitutionalFooter } from './components/common/InstitutionalFooter';
 
-// Tabs
+// Core Immediate Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
 import { MarketsTab } from './components/markets/MarketsTab';
 import { SignalsTab } from './components/signals/SignalsTab';
 import { AutoTradeTab } from './components/autotrade/AutoTradeTab';
 import { PositionsTab } from './components/positions/PositionsTab';
-import { SMCLiquidityRadarTab } from './components/smc/SMCLiquidityRadarTab';
-import { CopyTradingMarketplaceTab } from './components/copytrading/CopyTradingMarketplaceTab';
-import { BacktestTab } from './components/backtest/BacktestTab';
 import { CopilotTab } from './components/copilot/CopilotTab';
-import { StrategyLabTab } from './components/strategies/StrategyLabTab';
-import { PortfolioTab } from './components/portfolio/PortfolioTab';
 import { JournalTab } from './components/journal/JournalTab';
-import { NewsTab } from './components/news/NewsTab';
 import { RiskSettingsTab } from './components/risk/RiskSettingsTab';
 import { BrokerTab } from './components/broker/BrokerTab';
-import { AgentWorkspace3DTab } from './components/agents/AgentWorkspace3DTab';
+
+// Code-Split Heavy / Secondary Tabs
+const SMCLiquidityRadarTab = lazy(() =>
+  import('./components/smc/SMCLiquidityRadarTab').then(m => ({ default: m.SMCLiquidityRadarTab }))
+);
+const CopyTradingMarketplaceTab = lazy(() =>
+  import('./components/copytrading/CopyTradingMarketplaceTab').then(m => ({ default: m.CopyTradingMarketplaceTab }))
+);
+const BacktestTab = lazy(() =>
+  import('./components/backtest/BacktestTab').then(m => ({ default: m.BacktestTab }))
+);
+const StrategyLabTab = lazy(() =>
+  import('./components/strategies/StrategyLabTab').then(m => ({ default: m.StrategyLabTab }))
+);
+const PortfolioTab = lazy(() =>
+  import('./components/portfolio/PortfolioTab').then(m => ({ default: m.PortfolioTab }))
+);
+const NewsTab = lazy(() =>
+  import('./components/news/NewsTab').then(m => ({ default: m.NewsTab }))
+);
+const AgentWorkspace3DTab = lazy(() =>
+  import('./components/agents/AgentWorkspace3DTab').then(m => ({ default: m.AgentWorkspace3DTab }))
+);
 
 const MainContent: React.FC = () => {
   const {
@@ -50,6 +67,8 @@ const MainContent: React.FC = () => {
     setIsGlobalShareModalOpen,
     isAppInstallModalOpen,
     setIsAppInstallModalOpen,
+    isDiagnosticsModalOpen,
+    setIsDiagnosticsModalOpen,
     isOrderModalOpen,
     closeOrderModal,
     orderModalConfig,
@@ -114,7 +133,16 @@ const MainContent: React.FC = () => {
             : 'flex-1 w-full max-w-7xl mx-auto pb-8 transition-all'
         }
       >
-        {renderActiveTab()}
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-20 text-xs font-mono text-white/50">
+              <div className="w-5 h-5 border-2 border-[#00FF88] border-t-transparent rounded-full animate-spin mr-3" />
+              Loading module...
+            </div>
+          }
+        >
+          {renderActiveTab()}
+        </Suspense>
       </main>
 
       {/* 5. Institutional Prestigious Global Footer */}
@@ -151,6 +179,10 @@ const MainContent: React.FC = () => {
       <GlobalAppInstallModal
         isOpen={isAppInstallModalOpen}
         onClose={() => setIsAppInstallModalOpen(false)}
+      />
+      <SystemDiagnosticsModal
+        isOpen={isDiagnosticsModalOpen}
+        onClose={() => setIsDiagnosticsModalOpen(false)}
       />
       <SmartOrderExecutionModal
         isOpen={isOrderModalOpen}

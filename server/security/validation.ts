@@ -3,20 +3,23 @@ import { Request, Response, NextFunction } from 'express';
 
 // Trading Order Schema
 export const SubmitOrderSchema = z.object({
+  idempotencyKey: z.string().min(4).max(128).optional(),
   symbol: z.string().min(3).max(10).toUpperCase(),
   type: z.enum(['BUY', 'SELL']),
-  lots: z.number().positive().min(0.01).max(100),
+  lots: z.number().finite().positive().min(0.01).max(100),
   orderType: z.enum(['MARKET', 'LIMIT', 'STOP']).default('MARKET'),
-  price: z.number().positive().optional(),
-  stopLoss: z.number().positive().optional(),
-  takeProfit: z.number().positive().optional(),
-  takeProfit2: z.number().positive().optional(),
-  takeProfit3: z.number().positive().optional(),
+  price: z.number().finite().positive().optional(),
+  stopLoss: z.number().finite().positive().optional(),
+  takeProfit: z.number().finite().positive().optional(),
+  takeProfit2: z.number().finite().positive().optional(),
+  takeProfit3: z.number().finite().positive().optional(),
   trailingStopActive: z.boolean().optional(),
-  trailingStopPips: z.number().min(5).max(500).optional(),
+  trailingStopPips: z.number().finite().min(5).max(500).optional(),
   accountMode: z.enum(['paper', 'demo', 'live']).default('paper'),
+  accountId: z.string().max(128).optional(),
   strategyName: z.string().max(100).optional(),
   signalId: z.string().max(100).optional(),
+  liveConfirmation: z.boolean().optional(),
 });
 
 // Close / Modify Position Schema

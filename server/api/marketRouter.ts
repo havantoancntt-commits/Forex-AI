@@ -10,8 +10,13 @@ import { DataMode } from '../domain/market/types';
 
 export const marketRouter = Router();
 
-// Set of active SSE connection streams
-const sseClients = new Set<Response>();
+interface SseClient {
+  res: Response;
+  mode: DataMode;
+}
+
+// Set of active SSE connection streams (market data only — never broadcasts unscoped user account/positions)
+const sseClients = new Set<SseClient>();
 let lastSseBroadcastMs = 0;
 let pendingSseFlushTimer: NodeJS.Timeout | null = null;
 const SSE_COALESCE_WINDOW_MS = 120;
@@ -23,19 +28,37 @@ function flushSseQuoteBroadcast() {
   const now = Date.now();
   lastSseBroadcastMs = now;
 
-  const payload = JSON.stringify({
-    quotes: marketDataProvider.getAllQuotes('LIVE'),
-    demoQuotes: marketDataProvider.getAllQuotes('DEMO'),
-    strengths: calculateCurrencyStrengths('LIVE'),
-    sessions: calculateMarketSessions(),
-    account: tradingDb.getAccount(),
-    positions: tradingDb.getOpenPositions(),
+  const liveQuotes = marketDataProvider.getAllQuotes('LIVE');
+  const demoQuotes = marketDataProvider.getAllQuotes('DEMO');
+  const liveStrengths = calculateCurrencyStrengths('LIVE');
+  const demoStrengths = calculateCurrencyStrengths('DEMO');
+  const sessions = calculateMarketSessions();
+  const feedHealth = marketDataProvider.getGatewayHealth();
+
+  const livePayload = JSON.stringify({
+    dataMode: 'LIVE',
+    quotes: liveQuotes,
+    demoQuotes,
+    strengths: liveStrengths,
+    sessions,
+    feedHealth,
+    timestamp: now,
+  });
+
+  const demoPayload = JSON.stringify({
+    dataMode: 'DEMO',
+    quotes: demoQuotes,
+    demoQuotes,
+    strengths: demoStrengths,
+    sessions,
+    feedHealth,
     timestamp: now,
   });
 
   for (const client of sseClients) {
     try {
-      client.write(`event: quote\ndata: ${payload}\n\n`);
+      const payload = client.mode === 'DEMO' ? demoPayload : livePayload;
+      client.res.write(`event: quote\ndata: ${payload}\n\n`);
     } catch {
       sseClients.delete(client);
     }
@@ -65,11 +88,12 @@ if (!process.env.VITEST) {
     if (Date.now() - lastSseBroadcastMs < 4500) return;
     const heartbeat = JSON.stringify({
       sessions: calculateMarketSessions(),
+      feedHealth: marketDataProvider.getGatewayHealth(),
       timestamp: Date.now(),
     });
     for (const client of sseClients) {
       try {
-        client.write(`event: heartbeat\ndata: ${heartbeat}\n\n`);
+        client.res.write(`event: heartbeat\ndata: ${heartbeat}\n\n`);
       } catch {
         sseClients.delete(client);
       }
@@ -79,9 +103,34 @@ if (!process.env.VITEST) {
 }
 
 /**
- * GET /api/v1/market/stream (Real-time SSE Feed)
+ * GET /api/v1/market/gateway-health
+ */
+marketRouter.get('/gateway-health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.json({
+    gateway: marketDataProvider.getGatewayHealth(),
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * POST /api/v1/market/refresh
+ */
+marketRouter.post('/refresh', async (_req: Request, res: Response) => {
+  await marketDataProvider.forceRefresh();
+  res.json({
+    success: true,
+    gateway: marketDataProvider.getGatewayHealth(),
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * GET /api/v1/market/stream (Real-time SSE Market Data Fallback)
  */
 marketRouter.get('/stream', (req: Request, res: Response) => {
+  const mode: DataMode = String(req.query.mode || '').toUpperCase() === 'DEMO' ? 'DEMO' : 'LIVE';
+
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -91,28 +140,29 @@ marketRouter.get('/stream', (req: Request, res: Response) => {
   }
 
   const initialPayload = JSON.stringify({
-    quotes: marketDataProvider.getAllQuotes('LIVE'),
+    dataMode: mode,
+    quotes: marketDataProvider.getAllQuotes(mode),
     demoQuotes: marketDataProvider.getAllQuotes('DEMO'),
-    signals: signalService.generateSignals('LIVE'),
-    strengths: calculateCurrencyStrengths('LIVE'),
+    signals: signalService.generateSignals(mode),
+    strengths: calculateCurrencyStrengths(mode),
     sessions: calculateMarketSessions(),
-    account: tradingDb.getAccount(),
-    positions: tradingDb.getOpenPositions(),
-    journalLogs: tradingDb.getJournalLogs(),
     news: economicCalendarService.getAllEvents(),
+    feedHealth: marketDataProvider.getGatewayHealth(),
     timestamp: Date.now(),
   });
 
+  const client: SseClient = { res, mode };
   res.write(`event: snapshot\ndata: ${initialPayload}\n\n`);
-  sseClients.add(res);
+  sseClients.add(client);
 
   req.on('close', () => {
-    sseClients.delete(res);
+    sseClients.delete(client);
   });
 });
 
 /**
  * GET /api/v1/market/unified-feed
+ * Public market feed snapshot (scoped private account state must be fetched via authenticated /api/trading/account)
  */
 marketRouter.get('/unified-feed', (req: Request, res: Response) => {
   const mode: DataMode = (req.query.mode as DataMode) === 'DEMO' ? 'DEMO' : 'LIVE';
@@ -122,10 +172,8 @@ marketRouter.get('/unified-feed', (req: Request, res: Response) => {
     signals: signalService.generateSignals(mode),
     strengths: calculateCurrencyStrengths(mode),
     sessions: calculateMarketSessions(),
-    account: tradingDb.getAccount(),
-    positions: tradingDb.getOpenPositions(),
-    journalLogs: tradingDb.getJournalLogs(),
     news: economicCalendarService.getAllEvents(),
+    feedHealth: marketDataProvider.getGatewayHealth(),
     dataMode: mode,
     timestamp: Date.now(),
   };
@@ -447,7 +495,7 @@ marketRouter.post('/smc/trigger-webhook', handleSmcTriggerWebhook);
 /**
  * GET /api/v1/market/news
  */
-marketRouter.get('/news', (req: Request, res: Response) => {
+marketRouter.get('/news', (_req: Request, res: Response) => {
   res.json({
     news: economicCalendarService.getAllEvents(),
     status: economicCalendarService.getCalendarStatus(),
@@ -461,7 +509,7 @@ marketRouter.get('/news', (req: Request, res: Response) => {
 marketRouter.get('/quotes', (req: Request, res: Response) => {
   const mode: DataMode = (req.query.mode as DataMode) === 'DEMO' ? 'DEMO' : 'LIVE';
   const quotes = marketDataProvider.getAllQuotes(mode);
-  res.json({ quotes, dataMode: mode, timestamp: Date.now() });
+  res.json({ quotes, dataMode: mode, feedHealth: marketDataProvider.getGatewayHealth(), timestamp: Date.now() });
 });
 
 /**
@@ -481,7 +529,7 @@ marketRouter.get('/quotes/:symbol', (req: Request, res: Response) => {
 /**
  * GET /api/v1/market/sessions
  */
-marketRouter.get('/sessions', (req: Request, res: Response) => {
+marketRouter.get('/sessions', (_req: Request, res: Response) => {
   res.json({ sessions: calculateMarketSessions(), timestamp: Date.now() });
 });
 

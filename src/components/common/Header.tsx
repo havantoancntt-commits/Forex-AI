@@ -30,6 +30,8 @@ import {
   Share2,
   Smartphone,
   Download,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getLanguageInfo } from '../../i18n/languages';
 
@@ -58,6 +60,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
     setIsMarketClockModalOpen,
     setIsEmergencyModalOpen,
     setIsOnboardingOpen,
+    setIsDiagnosticsModalOpen,
+    pwaLifecycle,
     theme,
     toggleTheme,
     audioAlertsEnabled,
@@ -134,13 +138,37 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
             </span>
           </div>
 
-          {/* Latency / Ping Indicator */}
-          <div className="hidden lg:flex items-center gap-1.5 text-[10px] text-white/50 font-mono bg-[#16171A] px-2 py-0.5 rounded-md border border-white/5 whitespace-nowrap">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88]"></span>
-            <span className="text-[#00FF88] font-bold">{systemHealth.latencyMs}ms</span>
+          {/* Real-Time Transport / Latency & Diagnostics Trigger */}
+          <button
+            type="button"
+            id="header-diagnostics-btn"
+            onClick={() => setIsDiagnosticsModalOpen(true)}
+            className="hidden lg:flex items-center gap-1.5 text-[10px] text-white/60 font-mono bg-[#16171A] hover:bg-white/10 px-2 py-0.5 rounded-md border border-white/10 whitespace-nowrap cursor-pointer transition-all"
+            title="Open System Truth & Diagnostics"
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                !pwaLifecycle.isOnline
+                  ? 'bg-[#FF3B3B]'
+                  : systemHealth.marketDataStatus === 'CONNECTED'
+                  ? 'bg-[#00FF88]'
+                  : 'bg-amber-400 animate-pulse'
+              }`}
+            />
+            <span className={!pwaLifecycle.isOnline ? 'text-[#FF3B3B] font-bold' : 'text-[#00FF88] font-bold'}>
+              {!pwaLifecycle.isOnline ? 'OFFLINE' : `${systemHealth.latencyMs}ms`}
+            </span>
             <span className="text-white/30">•</span>
-            <span className="text-white/60">LD4 ECN</span>
-          </div>
+            <span className="text-white/75 font-bold">
+              {!pwaLifecycle.isOnline
+                ? 'NET DOWN'
+                : systemHealth.transportKind === 'WEBSOCKET'
+                ? 'WS LIVE'
+                : systemHealth.transportKind === 'SSE'
+                ? 'SSE'
+                : 'SYNC'}
+            </span>
+          </button>
         </div>
 
         {/* Center: System Status Monitors */}
@@ -154,14 +182,34 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
             </span>
           </div>
 
-          {/* Broker Bridge Status */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#14161A] border border-white/5 text-[#E4E3E0] hover:border-white/15 transition-all">
-            <Server className="w-3 h-3 text-[#38bdf8]" />
+          {/* Broker Bridge Status (Truthful) */}
+          <button
+            type="button"
+            onClick={() => setIsDiagnosticsModalOpen(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#14161A] border border-white/5 text-[#E4E3E0] hover:border-white/15 transition-all cursor-pointer"
+          >
+            <Server
+              className={`w-3 h-3 ${
+                systemHealth.brokerStatus === 'CONNECTED'
+                  ? 'text-[#00FF88]'
+                  : systemHealth.brokerStatus === 'STANDBY'
+                  ? 'text-amber-300'
+                  : 'text-white/40'
+              }`}
+            />
             <span className="text-[9px] uppercase text-white/40">{t.common.broker}:</span>
-            <span className="text-[#38bdf8] font-bold">
+            <span
+              className={`font-bold ${
+                systemHealth.brokerStatus === 'CONNECTED'
+                  ? 'text-[#00FF88]'
+                  : systemHealth.brokerStatus === 'STANDBY'
+                  ? 'text-amber-300'
+                  : 'text-white/50'
+              }`}
+            >
               {systemHealth.brokerStatus === 'CONNECTED' ? t.common.connected : systemHealth.brokerStatus}
             </span>
-          </div>
+          </button>
 
           {/* Risk Guardian Status */}
           <div
@@ -432,6 +480,50 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
           >
             {t.common.manage} →
           </button>
+        </div>
+      )}
+
+      {/* Offline Network Recovery Notice */}
+      {!pwaLifecycle.isOnline && (
+        <div
+          id="pwa-offline-banner"
+          className="mt-2 bg-amber-500/15 border border-amber-400/40 text-amber-200 px-3.5 py-1.5 rounded-lg text-xs flex items-center justify-between font-mono"
+        >
+          <div className="flex items-center gap-2">
+            <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>
+              Chế độ ngoại tuyến (Offline) — Đã tạm khóa gửi lệnh mới, dữ liệu đang được bảo vệ cục bộ.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Non-Disruptive Service Worker Update Prompt */}
+      {pwaLifecycle.needRefresh && (
+        <div
+          id="pwa-update-banner"
+          className="mt-2 bg-[#00FF88]/10 border border-[#00FF88]/40 text-[#00FF88] px-3.5 py-1.5 rounded-lg text-xs flex items-center justify-between font-mono"
+        >
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+            <span>Phiên bản PWA mới sẵn sàng (v{pwaLifecycle.pwaVersion}).</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => pwaLifecycle.applyUpdate()}
+              className="px-2.5 py-0.5 rounded bg-[#00FF88] text-[#0A0B0D] font-black text-[10px] uppercase cursor-pointer"
+            >
+              Cập nhật
+            </button>
+            <button
+              type="button"
+              onClick={() => pwaLifecycle.dismissUpdate()}
+              className="px-2 py-0.5 rounded bg-white/10 text-white/70 hover:text-white text-[10px] cursor-pointer"
+            >
+              Để sau
+            </button>
+          </div>
         </div>
       )}
     </header>
