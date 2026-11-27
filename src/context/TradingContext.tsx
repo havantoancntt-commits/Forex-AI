@@ -32,13 +32,6 @@ import {
 } from '../utils/dataVaultManager';
 import { Language, TranslationDict, translations } from '../i18n/translations';
 import { getPipValuePerLotUSD } from '../utils/tradingMath';
-import {
-  INITIAL_QUOTES,
-  INITIAL_CURRENCY_STRENGTHS,
-  INITIAL_MARKET_SESSIONS,
-  INITIAL_SIGNALS,
-  INITIAL_ECONOMIC_NEWS,
-} from '../data/initialMarketData';
 import { usePwaLifecycle, PwaLifecycleState } from '../pwa/usePwaLifecycle';
 import { MarketStreamClient, MarketTransportKind } from '../services/marketStreamClient';
 
@@ -585,16 +578,57 @@ function normalizeSignalItem(s: any): AISignal {
   };
 }
 
+function createDefaultMarketSessionsFallback(): GlobalForexMarketStatus {
+  const now = new Date();
+  const utcDay = now.getUTCDay();
+  const utcHour = now.getUTCHours();
+  const isWeekend =
+    utcDay === 6 ||
+    (utcDay === 5 && utcHour >= 22) ||
+    (utcDay === 0 && utcHour < 22);
+
+  return {
+    isMarketOpen: !isWeekend,
+    statusText: isWeekend ? 'Market Closed (Weekend)' : 'Synchronizing Sessions',
+    utcTime: now.toISOString().substring(11, 19) + ' UTC',
+    utcTimestamp: now.getTime(),
+    isLondonNewYorkOverlap: !isWeekend && utcHour >= 13 && utcHour < 17,
+    activeSessionName: isWeekend ? 'Weekend Closed' : 'Synchronizing',
+    activeSessionsCount: 0,
+    totalMarketVolatilityScore: 0,
+    marketPhase: isWeekend ? 'WEEKEND_CLOSED' : 'MEDIUM_LIQUIDITY',
+    marketPhaseLabel: isWeekend ? 'Weekend Market Closed' : 'Syncing Global Sessions',
+    weekendCountdown: {
+      isWeekend,
+      secondsRemaining: 0,
+      formattedTime: '--:--:--',
+      eventLabel: isWeekend ? 'Market Opens In' : 'Weekend Close In',
+      targetUtcTime: isWeekend ? 'Sun 22:00 UTC' : 'Fri 22:00 UTC',
+    },
+    nextSessionEvent: {
+      sessionName: 'Global Session',
+      action: isWeekend ? 'OPENS' : 'CLOSES',
+      secondsRemaining: 0,
+      formattedCountdown: '--:--:--',
+      label: 'Syncing session timer',
+      city: 'UTC',
+    },
+    sessions: [],
+    worldClocks: [],
+  };
+}
+
 function normalizeMarketSessions(data: any): GlobalForexMarketStatus {
-  if (!data) return INITIAL_MARKET_SESSIONS;
+  const fallback = createDefaultMarketSessionsFallback();
+  if (!data) return fallback;
 
   const rawObj = data.sessions && !Array.isArray(data.sessions) ? data.sessions : data;
   const sessionsArray = Array.isArray(rawObj.sessions)
     ? rawObj.sessions
-    : (Array.isArray(data) ? data : (Array.isArray(rawObj) ? rawObj : INITIAL_MARKET_SESSIONS.sessions));
+    : (Array.isArray(data) ? data : (Array.isArray(rawObj) ? rawObj : []));
 
-  const fallbackWeekend = INITIAL_MARKET_SESSIONS.weekendCountdown;
-  const fallbackNext = INITIAL_MARKET_SESSIONS.nextSessionEvent;
+  const fallbackWeekend = fallback.weekendCountdown;
+  const fallbackNext = fallback.nextSessionEvent;
 
   const weekendCountdown = rawObj.weekendCountdown
     ? {
@@ -617,28 +651,25 @@ function normalizeMarketSessions(data: any): GlobalForexMarketStatus {
       }
     : fallbackNext;
 
-  const sessions = (sessionsArray || []).map((s: any, idx: number) => {
-    const fb = INITIAL_MARKET_SESSIONS.sessions[idx] || INITIAL_MARKET_SESSIONS.sessions[0];
-    return {
-      name: s.name || fb.name,
-      city: s.city || fb.city,
-      country: s.country || fb.country,
-      openUtc: typeof s.openUtc === 'number' ? s.openUtc : (typeof s.utcOpen === 'number' ? s.utcOpen : fb.openUtc),
-      closeUtc: typeof s.closeUtc === 'number' ? s.closeUtc : (typeof s.utcClose === 'number' ? s.utcClose : fb.closeUtc),
-      isOpen: typeof s.isOpen === 'boolean' ? s.isOpen : (typeof s.isActive === 'boolean' ? s.isActive : fb.isOpen),
-      progressPercent: typeof s.progressPercent === 'number' ? s.progressPercent : fb.progressPercent,
-      volatilityMultiplier: typeof s.volatilityMultiplier === 'number' ? s.volatilityMultiplier : fb.volatilityMultiplier,
-      status: s.status || fb.status,
-      secondsRemaining: typeof s.secondsRemaining === 'number' ? s.secondsRemaining : fb.secondsRemaining,
-      formattedCountdown: s.formattedCountdown || fb.formattedCountdown,
-      nextEvent: s.nextEvent || fb.nextEvent,
-      optimalPairs: Array.isArray(s.optimalPairs) ? s.optimalPairs : fb.optimalPairs,
-      bestStrategies: Array.isArray(s.bestStrategies) ? s.bestStrategies : fb.bestStrategies,
-      localTime: s.localTime || fb.localTime,
-      localTimezone: s.localTimezone || fb.localTimezone,
-      characteristic: s.characteristic || fb.characteristic,
-    };
-  });
+  const sessions: MarketSessionInfo[] = (sessionsArray || []).map((s: any) => ({
+    name: s.name || 'Session',
+    city: s.city || 'Global',
+    country: s.country || '',
+    openUtc: typeof s.openUtc === 'number' ? s.openUtc : (typeof s.utcOpen === 'number' ? s.utcOpen : 0),
+    closeUtc: typeof s.closeUtc === 'number' ? s.closeUtc : (typeof s.utcClose === 'number' ? s.utcClose : 0),
+    isOpen: typeof s.isOpen === 'boolean' ? s.isOpen : Boolean(s.isActive),
+    progressPercent: typeof s.progressPercent === 'number' ? s.progressPercent : 0,
+    volatilityMultiplier: typeof s.volatilityMultiplier === 'number' ? s.volatilityMultiplier : 1,
+    status: s.status || 'CLOSED',
+    secondsRemaining: typeof s.secondsRemaining === 'number' ? s.secondsRemaining : 0,
+    formattedCountdown: s.formattedCountdown || '--:--:--',
+    nextEvent: s.nextEvent || 'OPENS',
+    optimalPairs: Array.isArray(s.optimalPairs) ? s.optimalPairs : [],
+    bestStrategies: Array.isArray(s.bestStrategies) ? s.bestStrategies : [],
+    localTime: s.localTime || '',
+    localTimezone: s.localTimezone || 'UTC',
+    characteristic: s.characteristic || '',
+  }));
 
   return {
     isMarketOpen: typeof rawObj.isMarketOpen === 'boolean' ? rawObj.isMarketOpen : !weekendCountdown.isWeekend,
@@ -653,8 +684,8 @@ function normalizeMarketSessions(data: any): GlobalForexMarketStatus {
     marketPhaseLabel: rawObj.marketPhaseLabel || 'Active Institutional Market Phase',
     weekendCountdown,
     nextSessionEvent,
-    sessions: sessions.length > 0 ? sessions : INITIAL_MARKET_SESSIONS.sessions,
-    worldClocks: Array.isArray(rawObj.worldClocks) && rawObj.worldClocks.length > 0 ? rawObj.worldClocks : INITIAL_MARKET_SESSIONS.worldClocks,
+    sessions,
+    worldClocks: Array.isArray(rawObj.worldClocks) ? rawObj.worldClocks : [],
   };
 }
 
@@ -700,13 +731,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const t = translations[language] || translations.en;
 
-  const [quotes, setQuotes] = useState<ForexPairQuote[]>(INITIAL_QUOTES);
-  const [currencyStrengths, setCurrencyStrengths] = useState<CurrencyStrength[]>(INITIAL_CURRENCY_STRENGTHS);
-  const [marketSessions, setMarketSessions] = useState<GlobalForexMarketStatus | null>(INITIAL_MARKET_SESSIONS);
+  const [quotes, setQuotes] = useState<ForexPairQuote[]>([]);
+  const [currencyStrengths, setCurrencyStrengths] = useState<CurrencyStrength[]>([]);
+  const [marketSessions, setMarketSessions] = useState<GlobalForexMarketStatus | null>(() => createDefaultMarketSessionsFallback());
   const [isMarketClockModalOpen, setIsMarketClockModalOpen] = useState<boolean>(false);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('EURUSD');
   const [timeframe, setTimeframe] = useState<Timeframe>('H1');
-  const [signals, setSignals] = useState<AISignal[]>(INITIAL_SIGNALS);
+  const [signals, setSignals] = useState<AISignal[]>([]);
   const [positions, setPositions] = useState<Position[]>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -740,7 +771,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [systemHealth, setSystemHealth] = useState<SystemHealth>(defaultHealth);
   const [executionMode, setExecutionModeState] = useState<ExecutionMode>('manual');
   const [accountMode, setAccountModeState] = useState<AccountMode>('paper');
-  const [economicNews, setEconomicNews] = useState<EconomicNewsEvent[]>(INITIAL_ECONOMIC_NEWS);
+  const [economicNews, setEconomicNews] = useState<EconomicNewsEvent[]>([]);
   const [journalLogs, setJournalLogs] = useState<JournalEntry[]>(() => {
     if (typeof window !== 'undefined') {
       try {

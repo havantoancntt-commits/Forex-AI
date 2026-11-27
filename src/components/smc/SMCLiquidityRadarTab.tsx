@@ -9,13 +9,6 @@ import {
   SMCLiquidityHeatmapPair,
 } from '../../types/smc';
 import {
-  INITIAL_SMC_KILLZONES,
-  INITIAL_FVG_LIST,
-  INITIAL_LIQUIDITY_SWEEPS,
-  INITIAL_SMC_SETUPS,
-  INITIAL_HEATMAP_PAIRS,
-} from '../../data/smcInitialData';
-import {
   Radar,
   Zap,
   Target,
@@ -54,11 +47,11 @@ export const SMCLiquidityRadarTab: React.FC = () => {
   const [activeSubTab, setActiveSubTab] = useState<'setups' | 'fvg' | 'sweeps' | 'heatmap' | 'killzones' | 'telegram'>('setups');
   
   // Data states (hydrated from real server SMC engine on /api/market/smc)
-  const [killzones, setKillzones] = useState<SessionKillzone[]>(INITIAL_SMC_KILLZONES);
-  const [fvgList, setFvgList] = useState<FairValueGap[]>(INITIAL_FVG_LIST);
-  const [sweeps, setSweeps] = useState<LiquiditySweepEvent[]>(INITIAL_LIQUIDITY_SWEEPS);
-  const [setups, setSetups] = useState<SMCConfluenceSetup[]>(INITIAL_SMC_SETUPS);
-  const [heatmapPairs, setHeatmapPairs] = useState<SMCLiquidityHeatmapPair[]>(INITIAL_HEATMAP_PAIRS);
+  const [killzones, setKillzones] = useState<SessionKillzone[]>([]);
+  const [fvgList, setFvgList] = useState<FairValueGap[]>([]);
+  const [sweeps, setSweeps] = useState<LiquiditySweepEvent[]>([]);
+  const [setups, setSetups] = useState<SMCConfluenceSetup[]>([]);
+  const [heatmapPairs, setHeatmapPairs] = useState<SMCLiquidityHeatmapPair[]>([]);
   const [smcComputeMs, setSmcComputeMs] = useState<number | null>(null);
   const [isRefreshingSmc, setIsRefreshingSmc] = useState<boolean>(false);
 
