@@ -176,7 +176,8 @@ CREATE TABLE IF NOT EXISTS orders (
     status VARCHAR(32) NOT NULL CHECK (status IN (
         'CREATED', 'VALIDATING', 'RISK_CHECK', 'SUBMITTING', 'SUBMITTED',
         'ACKNOWLEDGED', 'PARTIALLY_FILLED', 'FILLED', 'REJECTED',
-        'CANCEL_PENDING', 'CANCELLED', 'CLOSING', 'CLOSED', 'FAILED'
+        'CANCEL_PENDING', 'CANCELLED', 'CLOSING', 'CLOSED', 'EXPIRED',
+        'FAILED', 'UNKNOWN', 'PENDING_RECONCILIATION'
     )),
     rejection_code VARCHAR(64),
     rejection_reason TEXT,
@@ -282,13 +283,32 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     account_id VARCHAR(128),
     operation VARCHAR(64) NOT NULL,
     request_hash VARCHAR(128),
-    status VARCHAR(32) NOT NULL CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED')),
+    status VARCHAR(32) NOT NULL CHECK (status IN ('PENDING', 'IN_PROGRESS', 'COMPLETED', 'SUCCEEDED', 'FAILED', 'UNKNOWN', 'PENDING_RECONCILIATION')),
     response JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at);
 CREATE INDEX IF NOT EXISTS idx_idempotency_keys_user ON idempotency_keys(user_id, operation);
+
+-- 7c. DURABLE EXECUTION ATTEMPTS FOR BROKER RECONCILIATION
+CREATE TABLE IF NOT EXISTS execution_attempts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    idempotency_key VARCHAR(128) NOT NULL,
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    account_id VARCHAR(128) NOT NULL,
+    symbol VARCHAR(32) NOT NULL,
+    side VARCHAR(8) NOT NULL CHECK (side IN ('BUY', 'SELL')),
+    lots NUMERIC(10, 2) NOT NULL,
+    status VARCHAR(32) NOT NULL CHECK (status IN ('INITIATED', 'SUBMITTING', 'ACKNOWLEDGED', 'FILLED', 'REJECTED', 'UNKNOWN', 'PENDING_RECONCILIATION', 'FAILED')),
+    broker_order_id VARCHAR(128),
+    error_message TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_execution_attempts_order ON execution_attempts(order_id);
+CREATE INDEX IF NOT EXISTS idx_execution_attempts_status ON execution_attempts(status);
 
 CREATE TABLE IF NOT EXISTS kill_switch_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

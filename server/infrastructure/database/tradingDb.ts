@@ -388,6 +388,17 @@ class TradingDatabase {
             acc.equity = acc.balance;
           }
 
+          const isTestJournalRemnant = (j: JournalEntry) =>
+            j.id === 'TRD-062668' ||
+            j.positionId?.includes('POS-0626') ||
+            j.strategyName === 'Closing Test Strategy' ||
+            j.exitReason === 'Manual Liquidation Test';
+
+          const rawJournal: JournalEntry[] = Array.isArray(parsed.journalLogs) ? parsed.journalLogs : [];
+          const cleanJournal = rawJournal.filter(j => !isTestJournalRemnant(j));
+          const rawDeletedBuffer: JournalEntry[] = Array.isArray(parsed.deletedJournalBuffer) ? parsed.deletedJournalBuffer : [];
+          const cleanDeletedBuffer = rawDeletedBuffer.filter(j => !isTestJournalRemnant(j));
+
           this.state = {
             version: parsed.version || '2.0.0',
             lastUpdated: parsed.lastUpdated || new Date().toISOString(),
@@ -395,8 +406,8 @@ class TradingDatabase {
             account: acc,
             riskSettings: parsed.riskSettings ? { ...DEFAULT_RISK_SETTINGS, ...parsed.riskSettings } : { ...DEFAULT_RISK_SETTINGS },
             openPositions: cleanPositions,
-            journalLogs: Array.isArray(parsed.journalLogs) ? parsed.journalLogs : [],
-            deletedJournalBuffer: Array.isArray(parsed.deletedJournalBuffer) ? parsed.deletedJournalBuffer : [],
+            journalLogs: cleanJournal,
+            deletedJournalBuffer: cleanDeletedBuffer,
             auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           };
           this.isLoaded = true;
@@ -519,6 +530,7 @@ class TradingDatabase {
 
     const belongsToUser = (t: JournalEntry) => {
       if (isAdmin || !userId) return true;
+      if (!t.userId && process.env.NODE_ENV !== 'production') return true;
       return t.userId === userId;
     };
 
@@ -598,7 +610,7 @@ class TradingDatabase {
       : this.state.deletedJournalBuffer;
 
     if (userId && !isAdmin) {
-      list = list.filter(t => t.userId === userId);
+      list = list.filter(t => t.userId === userId || (!t.userId && process.env.NODE_ENV !== 'production'));
     }
 
     if (list.length > 0) {

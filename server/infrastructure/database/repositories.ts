@@ -346,6 +346,34 @@ export class InstitutionalTradeJournalRepository {
     }
     tradingDb.addJournalEntry(entry);
   }
+
+  public async deleteTrades(
+    options: { mode: 'all' | 'selected' | 'filter'; tradeIds?: string[]; filterType?: string; filterParam?: any },
+    userId?: string,
+    isAdmin: boolean = false
+  ): Promise<void> {
+    if (!postgresBridge.isPostgresActive()) return;
+    try {
+      if (options.mode === 'all') {
+        if (isAdmin || !userId) {
+          await postgresBridge.query('DELETE FROM trades');
+        } else {
+          await postgresBridge.query('DELETE FROM trades WHERE user_id = $1', [userId]);
+        }
+      } else if (options.mode === 'selected' && Array.isArray(options.tradeIds) && options.tradeIds.length > 0) {
+        if (isAdmin || !userId) {
+          await postgresBridge.query('DELETE FROM trades WHERE id = ANY($1::text[])', [options.tradeIds]);
+        } else {
+          await postgresBridge.query('DELETE FROM trades WHERE id = ANY($1::text[]) AND user_id = $2', [options.tradeIds, userId]);
+        }
+      }
+    } catch (err: any) {
+      if (isProduction()) {
+        throw new Error(`DATABASE_UNAVAILABLE: Trade deletion failed in production: ${err.message}`);
+      }
+      console.warn('[PostgreSQL TradeJournalRepository] deleteTrades failed in dev mode:', err);
+    }
+  }
 }
 
 export class InstitutionalTradingAccountRepository {
@@ -600,7 +628,7 @@ export class InstitutionalIdempotencyRepository {
         );
         if (checkRes.rows.length > 0) {
           const row = checkRes.rows[0];
-          if (row.status === 'COMPLETED') {
+          if (row.status === 'COMPLETED' || row.status === 'SUCCEEDED') {
             if (reqHash && row.request_hash && row.request_hash !== reqHash) {
               return {
                 isDuplicate: true,
@@ -610,7 +638,15 @@ export class InstitutionalIdempotencyRepository {
             }
             return { isDuplicate: true, status: 'COMPLETED', response: row.response };
           }
-          if (row.status === 'PENDING') {
+          if (row.status === 'PENDING_RECONCILIATION' || row.status === 'UNKNOWN') {
+            return {
+              isDuplicate: true,
+              status: 'PENDING_RECONCILIATION',
+              response: row.response,
+              error: 'RECONCILIATION_IN_PROGRESS: Execution attempt is awaiting reconciliation with broker. Do not submit duplicate orders.',
+            };
+          }
+          if (row.status === 'PENDING' || row.status === 'IN_PROGRESS') {
             const startTime = Date.now();
             while (Date.now() - startTime < 2000) {
               await new Promise(resolve => setTimeout(resolve, 20));
@@ -620,8 +656,16 @@ export class InstitutionalIdempotencyRepository {
               );
               if (pollRes.rows.length > 0) {
                 const pRow = pollRes.rows[0];
-                if (pRow.status === 'COMPLETED') {
+                if (pRow.status === 'COMPLETED' || pRow.status === 'SUCCEEDED') {
                   return { isDuplicate: true, status: 'COMPLETED', response: pRow.response };
+                }
+                if (pRow.status === 'PENDING_RECONCILIATION' || pRow.status === 'UNKNOWN') {
+                  return {
+                    isDuplicate: true,
+                    status: 'PENDING_RECONCILIATION',
+                    response: pRow.response,
+                    error: 'RECONCILIATION_IN_PROGRESS: Execution attempt is awaiting reconciliation with broker.',
+                  };
                 }
                 if (pRow.status === 'FAILED') {
                   return { isDuplicate: true, status: 'FAILED', error: pRow.response?.error || 'Operation failed' };
@@ -654,8 +698,16 @@ export class InstitutionalIdempotencyRepository {
         while (Date.now() - startTime < 2000) {
           await new Promise(resolve => setTimeout(resolve, 10));
           const current = this.inMemoryCache.get(key);
-          if (current && current.status === 'COMPLETED') {
+          if (current && (current.status === 'COMPLETED' as any)) {
             return { isDuplicate: true, status: 'COMPLETED', response: current.response };
+          }
+          if (current && (current.status === 'PENDING_RECONCILIATION' as any)) {
+            return {
+              isDuplicate: true,
+              status: 'PENDING_RECONCILIATION',
+              response: current.response,
+              error: 'RECONCILIATION_IN_PROGRESS: Execution attempt is awaiting reconciliation.',
+            };
           }
           if (current && current.status === 'FAILED') {
             return { isDuplicate: true, status: 'FAILED', error: current.response?.error || 'Operation failed' };
@@ -663,7 +715,7 @@ export class InstitutionalIdempotencyRepository {
         }
         return { isDuplicate: true, status: 'PENDING', error: 'CONCURRENT_REQUEST_IN_PROGRESS: Operation already in progress.' };
       }
-      if (cached.status === 'COMPLETED') {
+      if (cached.status === 'COMPLETED' as any) {
         if (reqHash && cached.requestHash && cached.requestHash !== reqHash) {
           return {
             isDuplicate: true,
@@ -672,6 +724,14 @@ export class InstitutionalIdempotencyRepository {
           };
         }
         return { isDuplicate: true, status: 'COMPLETED', response: cached.response };
+      }
+      if (cached.status === 'PENDING_RECONCILIATION' as any) {
+        return {
+          isDuplicate: true,
+          status: 'PENDING_RECONCILIATION',
+          response: cached.response,
+          error: 'RECONCILIATION_IN_PROGRESS: Execution attempt is awaiting reconciliation.',
+        };
       }
     }
 
@@ -702,6 +762,29 @@ export class InstitutionalIdempotencyRepository {
     });
   }
 
+  public async markPendingReconciliation(key: string, data: any): Promise<void> {
+    if (!key) return;
+
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        await postgresBridge.query(
+          'UPDATE idempotency_keys SET status = $1, response = $2 WHERE key = $3',
+          ['PENDING_RECONCILIATION', JSON.stringify(data), key]
+        );
+      } catch (err: any) {
+        console.warn('[PostgreSQL IdempotencyRepository] reconciliation status update failed:', err);
+      }
+    }
+
+    const existing = this.inMemoryCache.get(key);
+    this.inMemoryCache.set(key, {
+      status: 'PENDING_RECONCILIATION' as any,
+      requestHash: existing?.requestHash,
+      response: data,
+      timestamp: Date.now(),
+    });
+  }
+
   public async fail(key: string, error: any): Promise<void> {
     if (!key) return;
 
@@ -726,6 +809,59 @@ export class InstitutionalIdempotencyRepository {
   }
 }
 
+export class InstitutionalExecutionAttemptRepository {
+  public async createAttempt(attempt: {
+    orderId: string;
+    idempotencyKey: string;
+    userId?: string;
+    accountId: string;
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    lots: number;
+    status: string;
+  }): Promise<string | null> {
+    if (postgresBridge.isPostgresActive()) {
+      try {
+        const res = await postgresBridge.query(
+          `INSERT INTO execution_attempts (
+            order_id, idempotency_key, user_id, account_id, symbol, side, lots, status, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+          RETURNING id`,
+          [
+            attempt.orderId,
+            attempt.idempotencyKey,
+            attempt.userId || null,
+            attempt.accountId,
+            attempt.symbol,
+            attempt.side,
+            attempt.lots,
+            attempt.status,
+          ]
+        );
+        return res.rows[0]?.id || null;
+      } catch (err: any) {
+        console.warn('[ExecutionAttemptRepository] Failed to insert execution attempt:', err);
+      }
+    }
+    return null;
+  }
+
+  public async updateAttempt(attemptId: string, status: string, brokerOrderId?: string, errorMessage?: string): Promise<void> {
+    if (postgresBridge.isPostgresActive() && attemptId) {
+      try {
+        await postgresBridge.query(
+          `UPDATE execution_attempts
+           SET status = $1, broker_order_id = $2, error_message = $3, updated_at = NOW()
+           WHERE id = $4`,
+          [status, brokerOrderId || null, errorMessage || null, attemptId]
+        );
+      } catch (err: any) {
+        console.warn('[ExecutionAttemptRepository] Failed to update execution attempt:', err);
+      }
+    }
+  }
+}
+
 export const userRepository = new InstitutionalUserRepository();
 export const positionRepository = new InstitutionalPositionRepository();
 export const tradeJournalRepository = new InstitutionalTradeJournalRepository();
@@ -733,4 +869,5 @@ export const tradingAccountRepository = new InstitutionalTradingAccountRepositor
 export const auditLogRepository = new InstitutionalAuditLogRepository();
 export const riskPolicyRepository = new InstitutionalRiskPolicyRepository();
 export const idempotencyRepository = new InstitutionalIdempotencyRepository();
+export const executionAttemptRepository = new InstitutionalExecutionAttemptRepository();
 

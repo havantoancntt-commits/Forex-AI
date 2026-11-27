@@ -1,5 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo } from 'react';
 import { useTrading } from '../../context/TradingContext';
+import {
+  useSyncedSecondNow,
+  computeLiveMarketClockState,
+} from '../../utils/countdownClock';
 import {
   Clock,
   Globe,
@@ -34,33 +38,14 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
     setIsMarketClockModalOpen,
   } = useTrading();
 
-  // Local second-by-second ticker for ultra-smooth live countdown
-  const [localSecondsOffset, setLocalSecondsOffset] = useState<number>(0);
+  // Wall-clock boundary-synchronized 1Hz UTC ticker (zero drift, auto-syncs on tab wake)
+  const nowMs = useSyncedSecondNow();
+  const liveMarket = useMemo(
+    () => computeLiveMarketClockState(marketSessions, nowMs),
+    [marketSessions, nowMs]
+  );
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setLocalSecondsOffset(prev => prev + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Format seconds to HH:MM:SS or DDd HH:MM:SS
-  const formatSeconds = (totalSec?: number) => {
-    if (typeof totalSec !== 'number' || isNaN(totalSec)) return '00:00:00';
-    const sec = Math.max(0, totalSec - localSecondsOffset);
-    const days = Math.floor(sec / 86400);
-    const hours = Math.floor((sec % 86400) / 3600);
-    const minutes = Math.floor((sec % 3600) / 60);
-    const seconds = Math.floor(sec % 60);
-    const pad = (n: number) => n.toString().padStart(2, '0');
-
-    if (days > 0) {
-      return `${days}d ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
-    }
-    return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
-  };
-
-  if (!marketSessions) {
+  if (!liveMarket) {
     return (
       <div className="bg-[#0E1013] border border-white/10 rounded-lg p-4 animate-pulse flex items-center justify-center text-xs font-mono text-white/40">
         <Clock className="w-4 h-4 mr-2 animate-spin text-[#00FF88]" />
@@ -80,10 +65,10 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
     weekendCountdown = { isWeekend: false, secondsRemaining: 0, formattedTime: '00:00:00', eventLabel: '', targetUtcTime: '' },
     nextSessionEvent = { sessionName: '', action: 'OPENS', secondsRemaining: 0, formattedCountdown: '00:00:00', label: '', city: '' },
     sessions = [],
-  } = marketSessions;
+  } = liveMarket;
 
   // Calculate current UTC progress in 24h for the visual timeline (0-100%)
-  const now = new Date();
+  const now = new Date(nowMs);
   const utcHoursDecimal = now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
   const currentUtcPositionPct = (utcHoursDecimal / 24) * 100;
 
@@ -174,7 +159,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
               <div className="text-[9px] uppercase font-mono text-white/40 leading-none">
                 {language === 'vi' ? 'Giờ Chuẩn UTC' : 'Global UTC Time'}
               </div>
-              <div className="text-xs font-mono font-black text-white tracking-widest leading-tight mt-0.5">
+              <div className="text-xs font-mono font-black text-white tracking-widest leading-tight mt-0.5 tabular-nums">
                 {utcTime}
               </div>
             </div>
@@ -193,8 +178,8 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                   ? 'Mở cửa tuần mới sau'
                   : 'Market Reopen In'}
               </div>
-              <div className="text-xs font-mono font-black text-[#00FF88] tracking-wider leading-tight mt-0.5">
-                {formatSeconds(weekendCountdown?.secondsRemaining)}
+              <div className="text-xs font-mono font-black text-[#00FF88] tracking-wider leading-tight mt-0.5 tabular-nums">
+                {weekendCountdown?.formattedTime || '00:00:00'}
               </div>
             </div>
           </div>
@@ -229,18 +214,18 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
             <span className="text-[10px] text-white/50 uppercase">
               {language === 'vi' ? 'Thời gian' : 'Current'}:
             </span>
-            <strong className="text-white font-bold font-mono tracking-wider">
-              {now.toISOString().slice(11, 19)} UTC
+            <strong className="text-white font-bold font-mono tracking-wider tabular-nums">
+              {utcTime}
             </strong>
           </div>
         </div>
 
         {/* 24h Dual-Lane Visual Gantt Container */}
         <div className="relative w-full bg-[#121418] rounded-lg border border-white/10 p-1.5 space-y-1.5 select-none overflow-hidden">
-          {/* Overlap Liquidity Zone Highlight across all tracks (12:00 - 16:00 UTC) */}
+          {/* Overlap Liquidity Zone Highlight across all tracks (13:00 - 16:00 UTC) */}
           <div
             className="absolute top-0 bottom-0 bg-gradient-to-b from-[#00FF88]/15 via-[#00D4FF]/10 to-[#00FF88]/15 border-x border-[#00FF88]/50 shadow-[0_0_15px_rgba(0,255,136,0.15)] pointer-events-none z-0"
-            style={{ left: `${(12 / 24) * 100}%`, width: `${(4 / 24) * 100}%` }}
+            style={{ left: `${(13 / 24) * 100}%`, width: `${(3 / 24) * 100}%` }}
           >
             <div className="absolute top-0.5 inset-x-0 flex justify-center">
               <span className="text-[7.5px] font-mono font-black text-[#00FF88] bg-[#0E1013]/90 px-1 rounded border border-[#00FF88]/40 uppercase tracking-tighter shadow-sm">
@@ -249,29 +234,29 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
             </div>
           </div>
 
-          {/* Track 1: Sydney & London (Never overlap each other: Syd 21-06, Lon 07-16) */}
+          {/* Track 1: Sydney & London (Syd 21-06, Lon 08-16) */}
           <div className="relative h-6 w-full bg-black/20 rounded z-10">
             {/* Sydney Split A: 00:00 - 06:00 (left 0%, width 25%) */}
             <div
               className="absolute top-0.5 bottom-0.5 bg-gradient-to-r from-amber-500/25 to-amber-600/30 border border-amber-500/50 rounded flex items-center px-1.5 overflow-hidden transition-all hover:bg-amber-500/40"
               style={{ left: '0%', width: `${(6 / 24) * 100}%` }}
-              title="Sydney Session (00:00 - 06:00 UTC)"
+              title="Sydney Session (21:00 - 06:00 UTC)"
             >
               <span className="text-[9px] font-mono font-bold text-amber-300 truncate">
                 Sydney (ASX)
               </span>
             </div>
 
-            {/* London: 07:00 - 16:00 (left 29.17%, width 37.5%) */}
+            {/* London: 08:00 - 16:00 (left 33.33%, width 33.33%) */}
             <div
               className="absolute top-0.5 bottom-0.5 bg-gradient-to-r from-cyan-500/25 to-blue-600/30 border border-cyan-400/50 rounded flex items-center justify-between px-2 overflow-hidden transition-all hover:bg-cyan-500/40"
-              style={{ left: `${(7 / 24) * 100}%`, width: `${(9 / 24) * 100}%` }}
-              title="London Session (07:00 - 16:00 UTC)"
+              style={{ left: `${(8 / 24) * 100}%`, width: `${(8 / 24) * 100}%` }}
+              title="London Session (08:00 - 16:00 UTC)"
             >
               <span className="text-[9px] font-mono font-bold text-cyan-200 truncate">
                 London (LSE)
               </span>
-              <span className="text-[8px] font-mono text-cyan-300/70 hidden sm:inline">07-16h</span>
+              <span className="text-[8px] font-mono text-cyan-300/70 hidden sm:inline">08-16h</span>
             </div>
 
             {/* Sydney Split B: 21:00 - 24:00 (left 87.5%, width 12.5%) */}
@@ -286,7 +271,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
             </div>
           </div>
 
-          {/* Track 2: Tokyo & New York (Never overlap each other: Tokyo 00-09, NY 12-21) */}
+          {/* Track 2: Tokyo & New York (Tokyo 00-09, NY 13-22) */}
           <div className="relative h-6 w-full bg-black/20 rounded z-10">
             {/* Tokyo: 00:00 - 09:00 (left 0%, width 37.5%) */}
             <div
@@ -300,16 +285,16 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
               <span className="text-[8px] font-mono text-rose-300/70 hidden sm:inline">00-09h</span>
             </div>
 
-            {/* New York: 12:00 - 21:00 (left 50%, width 37.5%) */}
+            {/* New York: 13:00 - 22:00 (left 54.17%, width 37.5%) */}
             <div
               className="absolute top-0.5 bottom-0.5 bg-gradient-to-r from-emerald-500/25 to-teal-600/30 border border-emerald-400/50 rounded flex items-center justify-between px-2 overflow-hidden transition-all hover:bg-emerald-500/40"
-              style={{ left: `${(12 / 24) * 100}%`, width: `${(9 / 24) * 100}%` }}
-              title="New York Session (12:00 - 21:00 UTC)"
+              style={{ left: `${(13 / 24) * 100}%`, width: `${(9 / 24) * 100}%` }}
+              title="New York Session (13:00 - 22:00 UTC)"
             >
               <span className="text-[9px] font-mono font-bold text-emerald-200 truncate">
                 New York (NYSE)
               </span>
-              <span className="text-[8px] font-mono text-emerald-300/70 hidden sm:inline">12-21h</span>
+              <span className="text-[8px] font-mono text-emerald-300/70 hidden sm:inline">13-22h</span>
             </div>
           </div>
 
@@ -367,14 +352,14 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
               <span className="w-2 h-2 rounded-sm bg-rose-500/80" /> Tokyo (00-09)
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-sm bg-cyan-500/80" /> London (07-16)
+              <span className="w-2 h-2 rounded-sm bg-cyan-500/80" /> London (08-16)
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-sm bg-emerald-500/80" /> New York (12-21)
+              <span className="w-2 h-2 rounded-sm bg-emerald-500/80" /> New York (13-22)
             </span>
           </div>
           <span className="inline-flex items-center gap-1 text-[#00FF88] font-bold bg-[#00FF88]/10 px-1.5 py-0.5 rounded border border-[#00FF88]/20">
-            <Zap className="w-2.5 h-2.5" /> Overlap: 12:00 - 16:00 UTC
+            <Zap className="w-2.5 h-2.5" /> Overlap: 13:00 - 16:00 UTC
           </span>
         </div>
       </div>
@@ -443,7 +428,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                 </div>
 
                 <div
-                  className={`text-sm sm:text-base font-mono font-black tracking-widest transition-all ${
+                  className={`text-sm sm:text-base font-mono font-black tracking-widest tabular-nums transition-all ${
                     isSessionOpen
                       ? isClosingSoon
                         ? 'text-amber-400'
@@ -453,7 +438,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                       : 'text-white/60'
                   }`}
                 >
-                  {formatSeconds(sess?.secondsRemaining)}
+                  {sess?.formattedCountdown || '00:00:00'}
                 </div>
 
                 {/* Progress bar if open */}
@@ -465,7 +450,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
                         style={{ width: `${sess.progressPercent}%` }}
                       />
                     </div>
-                    <div className="flex justify-between text-[8.5px] font-mono text-white/40">
+                    <div className="flex justify-between text-[8.5px] font-mono text-white/40 tabular-nums">
                       <span>{language === 'vi' ? 'Tiến độ' : 'Progress'}: {sess.progressPercent}%</span>
                       <span>{language === 'vi' ? 'Hệ số thanh khoản' : 'Liquidity'}: {sess.volatilityMultiplier}x</span>
                     </div>
@@ -475,7 +460,7 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
 
               {/* Bottom: Recommended Pairs & Local Hub Time */}
               <div className="pt-2 mt-1 border-t border-white/5 flex items-center justify-between text-[9px] font-mono">
-                <span className="text-white/40">
+                <span className="text-white/40 tabular-nums">
                   {sess.localTimezone}: <strong className="text-white">{sess.localTime}</strong>
                 </span>
                 <span className="text-[#00FF88] font-bold truncate max-w-[120px]">
@@ -495,8 +480,8 @@ export const MarketClockRadarWidget: React.FC<MarketClockRadarWidgetProps> = ({
             {language === 'vi' ? 'Sự kiện phiên kế tiếp' : 'Next Session Event'}:{' '}
             <strong className="text-white font-bold">{nextSessionEvent?.label || 'Session Update'}</strong>
           </span>
-          <span className="px-1.5 py-0.2 rounded bg-[#00FF88]/15 text-[#00FF88] font-bold text-[11px]">
-            {formatSeconds(nextSessionEvent?.secondsRemaining)}
+          <span className="px-1.5 py-0.2 rounded bg-[#00FF88]/15 text-[#00FF88] font-bold text-[11px] tabular-nums">
+            {nextSessionEvent?.formattedCountdown || '00:00:00'}
           </span>
         </div>
 

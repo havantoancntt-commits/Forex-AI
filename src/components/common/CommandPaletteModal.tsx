@@ -23,6 +23,7 @@ import {
   ArrowRight,
   Sparkles,
   Scale,
+  Cpu,
 } from 'lucide-react';
 
 interface CommandPaletteModalProps {
@@ -85,6 +86,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen
     { id: 'signals', label: t.nav.signals, icon: Radio, category: 'Navigation' },
     { id: 'autotrade', label: t.nav.autotrade, icon: Zap, category: 'Navigation' },
     { id: 'positions', label: t.nav.positions, icon: Briefcase, category: 'Navigation' },
+    { id: 'agents', label: t.nav.agents, icon: Cpu, category: 'Quantitative Tools' },
     { id: 'strategies', label: t.nav.strategies, icon: Sliders, category: 'Quantitative Tools' },
     { id: 'backtest', label: t.nav.backtest, icon: FlaskConical, category: 'Quantitative Tools' },
     { id: 'portfolio', label: t.nav.portfolio, icon: PieChart, category: 'Risk & Analytics' },

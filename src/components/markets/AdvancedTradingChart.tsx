@@ -2,7 +2,12 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { Timeframe } from '../../types/trading';
 import { ChartType, SubChartType } from '../../types/chart';
-import { enrichCandleData, detectSmartMoneyConcepts, generateInstantCandles } from '../../utils/technicalIndicators';
+import { enrichCandleData, detectSmartMoneyConcepts } from '../../utils/technicalIndicators';
+import {
+  useSyncedSecondNow,
+  getNextCandleCloseRemainingSec,
+  formatCandleCountdown,
+} from '../../utils/countdownClock';
 import {
   Maximize2,
   Minimize2,
@@ -25,13 +30,17 @@ import {
 interface AdvancedTradingChartProps {
   candles: any[];
   isLoading?: boolean;
+  candleSource?: string;
   onInstantTrade?: (type: 'BUY' | 'SELL') => void;
+  onCandleClose?: () => void;
 }
 
 export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   candles: rawCandles,
   isLoading = false,
+  candleSource = 'LIVE_OHLCV',
   onInstantTrade,
+  onCandleClose,
 }) => {
   const {
     selectedSymbol,
@@ -40,6 +49,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     setTimeframe,
     signals,
     positions,
+    systemHealth,
     t,
   } = useTrading();
 
@@ -63,28 +73,41 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   // Mouse Hover / Crosshair HUD State
   const [hoveredCandleIndex, setHoveredCandleIndex] = useState<number | null>(null);
   const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
-  const [timeRemainingSec, setTimeRemainingSec] = useState<number>(180);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastClosedCandleBucketRef = useRef<string>('');
   const digits = selectedQuote?.digits || 5;
 
   const timeframes: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
 
-  // Countdown timer for next candle close
+  // Wall-clock synchronized UTC bar close countdown
+  const nowMs = useSyncedSecondNow();
+  const timeRemainingSec = getNextCandleCloseRemainingSec(timeframe, nowMs);
+  const formattedCandleCountdown = formatCandleCountdown(timeRemainingSec, timeframe);
+
+  // Trigger fresh OHLCV bar sync right as each candle closes
   useEffect(() => {
-    const timer = setInterval(() => {
-      setTimeRemainingSec(prev => (prev > 1 ? prev - 1 : 180));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [timeframe]);
+    if (!onCandleClose) return;
+    if (timeRemainingSec <= 1) {
+      const bucketKey = `${selectedSymbol}_${timeframe}_${Math.floor(nowMs / 10000)}`;
+      if (lastClosedCandleBucketRef.current !== bucketKey) {
+        lastClosedCandleBucketRef.current = bucketKey;
+        const tId = setTimeout(() => {
+          onCandleClose();
+        }, 1200);
+        return () => clearTimeout(tId);
+      }
+    }
+  }, [timeRemainingSec, selectedSymbol, timeframe, nowMs, onCandleClose]);
 
-  // Enrich candles with full technical calculations (with 0ms instant fallback & live tick attachment)
+  // Enrich real server candles with full technical calculations + live quote attachment
   const allEnrichedCandles = useMemo(() => {
-    let sourceCandles = rawCandles && rawCandles.length > 0
-      ? rawCandles
-      : generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, digits);
+    if (!rawCandles || rawCandles.length === 0) {
+      return [];
+    }
 
-    if (sourceCandles && sourceCandles.length > 0 && selectedQuote && typeof selectedQuote.bid === 'number') {
+    let sourceCandles = rawCandles;
+    if (selectedQuote && typeof selectedQuote.bid === 'number' && selectedQuote.bid > 0) {
       const liveCandles = [...sourceCandles];
       const lastIndex = liveCandles.length - 1;
       const last = { ...liveCandles[lastIndex] };
@@ -96,7 +119,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     }
 
     return enrichCandleData(sourceCandles, digits);
-  }, [rawCandles, digits, selectedSymbol, timeframe, selectedQuote?.bid]);
+  }, [rawCandles, digits, selectedQuote?.bid]);
 
   // Sliced candles based on zoom/pan
   const displayCandles = useMemo(() => {
@@ -123,7 +146,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   // Balanced Price Range calculation for pristine candlestick auto-framing
   const priceRange = useMemo(() => {
     if (displayCandles.length === 0) {
-      const base = selectedQuote ? selectedQuote.bid : 1.08500;
+      const base = selectedQuote && selectedQuote.bid > 0 ? selectedQuote.bid : 1.08500;
       return { min: base * 0.998, max: base * 1.002, range: base * 0.004, candleMin: base, candleMax: base };
     }
 
@@ -198,13 +221,6 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     ? displayCandles[hoveredCandleIndex]
     : displayCandles[displayCandles.length - 1];
 
-  // Format timer
-  const formatTimer = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-  };
-
   // Handle Mouse Move over Chart Area for Crosshair HUD
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!containerRef.current || displayCandles.length === 0) return;
@@ -264,7 +280,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
               {selectedQuote?.displayName || selectedSymbol}
             </h2>
             <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/50 font-mono">
-              ECN Prime
+              {candleSource === 'LOADING' || isLoading ? 'SYNCING FEED...' : candleSource.replace(/_/g, ' ')}
             </span>
           </div>
 
@@ -306,9 +322,12 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           ))}
 
           {/* Candle Close Countdown */}
-          <div className="hidden md:flex items-center gap-1 px-2 py-0.5 text-[10px] text-[#00F090] border-l border-white/10 ml-0.5">
-            <Clock className="w-3 h-3 animate-spin" />
-            <span>{formatTimer(timeRemainingSec)}</span>
+          <div
+            className="hidden md:flex items-center gap-1 px-2 py-0.5 text-[10px] text-[#00F090] border-l border-white/10 ml-0.5 tabular-nums"
+            title={`Time until ${timeframe} UTC bar closes`}
+          >
+            <Clock className="w-3 h-3 text-[#00F090]" />
+            <span>{formattedCandleCountdown}</span>
           </div>
         </div>
 
@@ -510,13 +529,13 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
       <div className="px-3 py-1 bg-[#08090C] border-b border-white/5 flex flex-wrap items-center justify-between text-[11px] font-mono text-white/70">
         <div className="flex items-center gap-3 overflow-x-auto py-0.5">
           <span className="text-white/40 font-semibold">{activeHoverCandle?.time || 'Live'}</span>
-          <span>O: <strong className="text-white">{activeHoverCandle?.open.toFixed(digits)}</strong></span>
-          <span>H: <strong className="text-[#00F090]">{activeHoverCandle?.high.toFixed(digits)}</strong></span>
-          <span>L: <strong className="text-[#FF3366]">{activeHoverCandle?.low.toFixed(digits)}</strong></span>
-          <span>C: <strong className={activeHoverCandle?.close >= activeHoverCandle?.open ? 'text-[#00F090]' : 'text-[#FF3366]'}>
-            {activeHoverCandle?.close.toFixed(digits)}
+          <span>O: <strong className="text-white">{activeHoverCandle ? activeHoverCandle.open.toFixed(digits) : '--'}</strong></span>
+          <span>H: <strong className="text-[#00F090]">{activeHoverCandle ? activeHoverCandle.high.toFixed(digits) : '--'}</strong></span>
+          <span>L: <strong className="text-[#FF3366]">{activeHoverCandle ? activeHoverCandle.low.toFixed(digits) : '--'}</strong></span>
+          <span>C: <strong className={activeHoverCandle && activeHoverCandle.close >= activeHoverCandle.open ? 'text-[#00F090]' : 'text-[#FF3366]'}>
+            {activeHoverCandle ? activeHoverCandle.close.toFixed(digits) : '--'}
           </strong></span>
-          <span>Vol: <strong className="text-white/90">{activeHoverCandle?.volume?.toLocaleString()}</strong></span>
+          <span>Vol: <strong className="text-white/90">{activeHoverCandle?.volume?.toLocaleString() || '--'}</strong></span>
 
           {showEMA && activeHoverCandle?.ema20 && (
             <span className="text-[#00D2FF] hidden md:inline">EMA20: {activeHoverCandle.ema20.toFixed(digits)}</span>
@@ -544,6 +563,23 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           <div className="absolute top-2.5 right-20 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#00F090]/10 border border-[#00F090]/30 text-[10px] text-[#00F090] font-mono shadow-md backdrop-blur-xs pointer-events-none">
             <div className="w-2 h-2 rounded-full border border-[#00F090] border-t-transparent animate-spin"></div>
             <span>LIVE SYNC</span>
+          </div>
+        )}
+
+        {displayCandles.length === 0 && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#08090C]/85 backdrop-blur-xs pointer-events-none gap-2 font-mono">
+            {isLoading ? (
+              <>
+                <div className="w-6 h-6 rounded-full border-2 border-[#00F090] border-t-transparent animate-spin"></div>
+                <span className="text-xs font-bold text-[#00F090] tracking-wider uppercase">
+                  Fetching Real {selectedSymbol} {timeframe} OHLCV Stream...
+                </span>
+              </>
+            ) : (
+              <span className="text-xs font-bold text-amber-400 tracking-wider uppercase">
+                Live OHLCV Feed Unavailable — Waiting for Upstream Bar Sync
+              </span>
+            )}
           </div>
         )}
 
@@ -1394,13 +1430,29 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 tabular-nums">
           <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#00F090] shadow-[0_0_6px_#00F090]"></span>
-            <span>Latency: <strong className="text-white">0.8ms</strong></span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                systemHealth.marketDataStatus === 'CONNECTED'
+                  ? 'bg-[#00F090] shadow-[0_0_6px_#00F090]'
+                  : 'bg-amber-400 animate-pulse'
+              }`}
+            ></span>
+            <span>
+              RTT:{' '}
+              <strong className={systemHealth.latencyMs <= 120 ? 'text-white' : 'text-amber-400'}>
+                {systemHealth.latencyMs}ms
+              </strong>
+            </span>
           </div>
           <span>•</span>
-          <span>Feed: <strong className="text-[#00F090]">ECN Tier-1 Direct</strong></span>
+          <span>
+            Feed:{' '}
+            <strong className="text-[#00F090]">
+              {candleSource === 'LOADING' || isLoading ? 'SYNCING...' : candleSource.replace(/_/g, ' ')}
+            </strong>
+          </span>
         </div>
       </div>
     </div>

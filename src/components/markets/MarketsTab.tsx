@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { Timeframe } from '../../types/trading';
-import { generateInstantCandles } from '../../utils/technicalIndicators';
+import { enrichCandleData, detectSmartMoneyConcepts } from '../../utils/technicalIndicators';
 import {
   Search,
   Sliders,
@@ -48,12 +48,12 @@ export const MarketsTab: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<'ALL' | 'MAJORS' | 'MINORS' | 'METALS'>('ALL');
   
-  // Instant Memory Cache Matrix for Zero-Latency Chart Rendering
-  const candleCacheRef = useRef<Map<string, any[]>>(new Map());
-  const [candles, setCandles] = useState<any[]>(() => {
-    return generateInstantCandles(selectedSymbol, timeframe, selectedQuote?.bid, selectedQuote?.digits || 5);
-  });
-  const [isLoadingCandles, setIsLoadingCandles] = useState(false);
+  // Real Server OHLCV Cache Matrix
+  const candleCacheRef = useRef<Map<string, { candles: any[]; source: string }>>(new Map());
+  const loadCandlesFnRef = useRef<(() => void) | null>(null);
+  const [candles, setCandles] = useState<any[]>([]);
+  const [candleSource, setCandleSource] = useState<string>('LOADING');
+  const [isLoadingCandles, setIsLoadingCandles] = useState(true);
   const [showOrderBook, setShowOrderBook] = useState(true);
   const [showStrengthMeter, setShowStrengthMeter] = useState(true);
 
@@ -65,63 +65,59 @@ export const MarketsTab: React.FC = () => {
   const [customTpPips, setCustomTpPips] = useState<number>(75);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Fetch & Synchronize candles with zero-delay fallback
+  // Fetch & Synchronize REAL OHLCV candles from Binance / Yahoo Finance
   useEffect(() => {
     const cacheKey = `${selectedSymbol}_${timeframe}`;
     const cached = candleCacheRef.current.get(cacheKey);
 
-    if (cached && cached.length > 0) {
-      setCandles(cached);
+    if (cached && cached.candles.length > 0) {
+      setCandles(cached.candles);
+      setCandleSource(cached.source);
+      setIsLoadingCandles(false);
     } else {
-      // Instantly generate high-fidelity chart data so user never waits
-      const instant = generateInstantCandles(
-        selectedSymbol,
-        timeframe,
-        selectedQuote?.bid,
-        selectedQuote?.digits || 5
-      );
-      candleCacheRef.current.set(cacheKey, instant);
-      setCandles(instant);
+      setCandles([]);
+      setIsLoadingCandles(true);
     }
 
     let isMounted = true;
     const controller = new AbortController();
 
-    fetch(`/api/market/candles?symbol=${selectedSymbol}&timeframe=${timeframe}`, {
-      signal: controller.signal,
-    })
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (isMounted && data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
-          candleCacheRef.current.set(cacheKey, data.candles);
-          setCandles(data.candles);
-          setIsLoadingCandles(false);
-        }
+    const loadCandles = (signal?: AbortSignal) => {
+      fetch(`/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&timeframe=${encodeURIComponent(timeframe)}`, {
+        signal,
+        cache: 'no-store',
       })
-      .catch(() => {
-        if (isMounted) setIsLoadingCandles(false);
-      });
-
-    // Background incremental sync every 5 seconds to lock closed bars
-    const syncInterval = setInterval(() => {
-      if (!isMounted) return;
-      fetch(`/api/market/candles?symbol=${selectedSymbol}&timeframe=${timeframe}`)
         .then(r => (r.ok ? r.json() : null))
         .then(data => {
-          if (isMounted && data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
-            candleCacheRef.current.set(cacheKey, data.candles);
+          if (!isMounted) return;
+          if (data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
+            const src = data.source || 'LIVE_OHLCV';
+            candleCacheRef.current.set(cacheKey, { candles: data.candles, source: src });
             setCandles(data.candles);
+            setCandleSource(src);
           }
+          setIsLoadingCandles(false);
         })
-        .catch(() => {});
-    }, 5000);
+        .catch(() => {
+          if (isMounted) setIsLoadingCandles(false);
+        });
+    };
+
+    loadCandlesFnRef.current = () => loadCandles();
+    loadCandles(controller.signal);
+
+    // Background sync every 6 seconds to keep closed & forming bars tight with exchange feed
+    const syncInterval = setInterval(() => {
+      if (isMounted && !document.hidden) loadCandles();
+    }, 6000);
 
     return () => {
       isMounted = false;
+      loadCandlesFnRef.current = null;
       clearInterval(syncInterval);
       controller.abort();
     };
-  }, [selectedSymbol, timeframe, selectedQuote?.digits]);
+  }, [selectedSymbol, timeframe]);
 
   // Live Real-Time Tick Vibration on the active candle
   useEffect(() => {
@@ -265,7 +261,9 @@ export const MarketsTab: React.FC = () => {
       <AdvancedTradingChart
         candles={candles}
         isLoading={isLoadingCandles}
+        candleSource={candleSource}
         onInstantTrade={handleInstantTrade}
+        onCandleClose={() => loadCandlesFnRef.current?.()}
       />
 
       {/* 4. Currency Strength Heatmap & Order Book Depth Row */}
@@ -363,51 +361,89 @@ export const MarketsTab: React.FC = () => {
                 ))}
               </div>
             </div>
+          ) : selectedQuote ? (
+            <div className="space-y-2 text-[11px] font-mono">
+              <div className="flex justify-between items-center p-2.5 rounded bg-[#00FF88]/5 border border-[#00FF88]/15">
+                <span className="text-white/60">Best Bid (Live Spot)</span>
+                <span className="text-[#00FF88] font-bold">{selectedQuote.bid.toFixed(selectedQuote.digits)}</span>
+              </div>
+              <div className="flex justify-between items-center p-2.5 rounded bg-[#FF3B3B]/5 border border-[#FF3B3B]/15">
+                <span className="text-white/60">Best Ask (Live Spot)</span>
+                <span className="text-[#FF3B3B] font-bold">{selectedQuote.ask.toFixed(selectedQuote.digits)}</span>
+              </div>
+              <div className="text-[10px] text-white/40 pt-1">
+                Top-of-Book thực tế. Độ sâu L2 chi tiết khả dụng cho các cặp Crypto Spot (Binance Depth).
+              </div>
+            </div>
           ) : (
             <div className="text-center py-4 text-xs font-mono text-white/30">
-              Aggregating interbank book depth...
+              Waiting for live quote feed...
             </div>
           )}
         </div>
       </div>
 
-      {/* 5. Multi-Timeframe Confluence Matrix for Selected Pair */}
-      <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-[#00FF88]" />
-            <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
-              {t.markets.multiTfStructure} ({selectedSymbol})
-            </h2>
-          </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 font-bold">
-            Confluence: 88/100
-          </span>
-        </div>
+      {/* 5. Real-Time Multi-Factor Structure Matrix for Selected Pair */}
+      {(() => {
+        const enriched = candles.length > 0 ? enrichCandleData(candles, selectedQuote?.digits || 5) : [];
+        const latest = enriched[enriched.length - 1];
+        const smc = candles.length > 10 ? detectSmartMoneyConcepts(enriched, timeframe) : null;
+        const rsiVal = latest?.rsi ? Math.round(latest.rsi) : null;
+        const emaAligned = latest?.ema20 && latest?.ema50 ? (latest.ema20 > latest.ema50 ? 'Bullish' : 'Bearish') : (selectedQuote?.primaryTrend || 'Neutral');
+        const activeObs = smc?.orderBlocks?.length || 0;
+        const activeFvgs = smc?.fvgList?.length || 0;
+        const latestBos = smc?.structures?.[smc.structures.length - 1];
+        const confluenceScore = Math.min(98, Math.max(40,
+          50 + (emaAligned === selectedQuote?.primaryTrend ? 18 : 0) + (activeObs > 0 ? 12 : 0) + (activeFvgs > 0 ? 10 : 0) + (rsiVal && rsiVal > 45 && rsiVal < 70 ? 8 : 0)
+        ));
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px] font-mono">
-          <div className="bg-[#16171A] p-3 rounded border border-white/5">
-            <span className="text-white/40 block text-[9px] uppercase">H4 Structure</span>
-            <span className="text-[#00FF88] font-bold">BOS Confirmed</span>
-            <span className="text-[10px] text-white/50 block mt-0.5">Bullish Highs</span>
+        return (
+          <div className="bg-[#0E1013] border border-white/10 rounded-lg p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#00FF88]" />
+                <h2 className="text-[10px] uppercase tracking-[0.2em] opacity-40 font-bold">
+                  {t.markets.multiTfStructure} ({selectedSymbol} • {timeframe})
+                </h2>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 font-bold">
+                Technical Confluence: {candles.length > 0 ? `${confluenceScore}/100` : '--'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px] font-mono">
+              <div className="bg-[#16171A] p-3 rounded border border-white/5">
+                <span className="text-white/40 block text-[9px] uppercase">EMA 20/50 Trend</span>
+                <span className={`font-bold ${emaAligned === 'Bullish' ? 'text-[#00FF88]' : emaAligned === 'Bearish' ? 'text-[#FF3B3B]' : 'text-white/70'}`}>
+                  {emaAligned}
+                </span>
+                <span className="text-[10px] text-white/50 block mt-0.5">{candleSource}</span>
+              </div>
+              <div className="bg-[#16171A] p-3 rounded border border-white/5">
+                <span className="text-white/40 block text-[9px] uppercase">Order Blocks & FVGs</span>
+                <span className="text-white font-bold">{activeObs} OB / {activeFvgs} FVG</span>
+                <span className="text-[10px] text-white/50 block mt-0.5">Detected on {candles.length} bars</span>
+              </div>
+              <div className="bg-[#16171A] p-3 rounded border border-white/5">
+                <span className="text-white/40 block text-[9px] uppercase">RSI (14) Momentum</span>
+                <span className={`font-bold ${rsiVal !== null && rsiVal >= 50 ? 'text-[#00FF88]' : 'text-[#FF3B3B]'}`}>
+                  {rsiVal !== null ? `RSI ${rsiVal}` : 'Calculating...'}
+                </span>
+                <span className="text-[10px] text-white/50 block mt-0.5">
+                  {rsiVal === null ? 'Pending bars' : rsiVal > 70 ? 'Overbought' : rsiVal < 30 ? 'Oversold' : 'Active Momentum'}
+                </span>
+              </div>
+              <div className="bg-[#16171A] p-3 rounded border border-white/5">
+                <span className="text-white/40 block text-[9px] uppercase">Latest Structure</span>
+                <span className="text-[#00FF88] font-bold">{latestBos ? latestBos.label : (selectedQuote?.regime || 'Scanning')}</span>
+                <span className="text-[10px] text-white/50 block mt-0.5">
+                  {latestBos ? `@ ${latestBos.price.toFixed(selectedQuote?.digits || 5)}` : `${selectedQuote?.volatilityPips || 0}p 24h range`}
+                </span>
+              </div>
+            </div>
           </div>
-          <div className="bg-[#16171A] p-3 rounded border border-white/5">
-            <span className="text-white/40 block text-[9px] uppercase">H1 Order Block</span>
-            <span className="text-white font-bold">Demand Zone</span>
-            <span className="text-[10px] text-white/50 block mt-0.5">Mitigated & Held</span>
-          </div>
-          <div className="bg-[#16171A] p-3 rounded border border-white/5">
-            <span className="text-white/40 block text-[9px] uppercase">M15 Momentum</span>
-            <span className="text-[#00FF88] font-bold">RSI 62 Expansion</span>
-            <span className="text-[10px] text-white/50 block mt-0.5">Healthy Velocity</span>
-          </div>
-          <div className="bg-[#16171A] p-3 rounded border border-white/5">
-            <span className="text-white/40 block text-[9px] uppercase">M5 Entry Trigger</span>
-            <span className="text-[#00FF88] font-bold">CHoCH Breakout</span>
-            <span className="text-[10px] text-white/50 block mt-0.5">Tight Liquidity</span>
-          </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* 6. Execution Order Pad with Risk Calculator */}
       <div className="bg-[#0E1013] border border-white/10 rounded-xl p-5 space-y-4 shadow-xl">

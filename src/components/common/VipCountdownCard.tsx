@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo } from 'react';
 import { useAuthAndPayment } from '../../context/AuthAndPaymentContext';
+import { useSyncedSecondNow, pad2 } from '../../utils/countdownClock';
 import { Clock, Crown, Sparkles, RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck } from 'lucide-react';
 
 interface VipCountdownCardProps {
@@ -9,92 +10,68 @@ interface VipCountdownCardProps {
 
 export const VipCountdownCard: React.FC<VipCountdownCardProps> = ({ compact = false, onRenewClick }) => {
   const { user, isVip, setIsPaymentModalOpen } = useAuthAndPayment();
-  const [timeLeft, setTimeLeft] = useState<{
-    days: number;
-    hours: number;
-    minutes: number;
-    seconds: number;
-    isExpired: boolean;
-    percentRemaining: number;
-    formattedExpiry: string;
-  }>({
-    days: 0,
-    hours: 0,
-    minutes: 0,
-    seconds: 0,
-    isExpired: false,
-    percentRemaining: 100,
-    formattedExpiry: '',
-  });
+  const nowMs = useSyncedSecondNow();
 
-  useEffect(() => {
-    const calculateTime = () => {
-      if (!user?.vipExpiresAt) {
-        setTimeLeft({
-          days: 0,
-          hours: 0,
-          minutes: 0,
-          seconds: 0,
-          isExpired: true,
-          percentRemaining: 0,
-          formattedExpiry: 'Chưa kích hoạt',
-        });
-        return;
-      }
+  const timeLeft = useMemo(() => {
+    if (!user?.vipExpiresAt) {
+      return {
+        days: 0,
+        hours: 0,
+        minutes: 0,
+        seconds: 0,
+        isExpired: true,
+        percentRemaining: 0,
+        formattedExpiry: 'Chưa kích hoạt',
+      };
+    }
 
-      const expiryTime = new Date(user.vipExpiresAt).getTime();
-      const startTime = user.vipStartDate
-        ? new Date(user.vipStartDate).getTime()
-        : expiryTime - 30 * 24 * 60 * 60 * 1000;
-      const now = Date.now();
-      const diff = expiryTime - now;
+    const expiryTime = new Date(user.vipExpiresAt).getTime();
+    const startTime = user.vipStartDate
+      ? new Date(user.vipStartDate).getTime()
+      : expiryTime - 30 * 24 * 60 * 60 * 1000;
+    const diff = expiryTime - nowMs;
 
-      const totalDuration = Math.max(expiryTime - startTime, 1);
-      const elapsed = Math.max(now - startTime, 0);
-      const percent = Math.max(0, Math.min(100, 100 - (elapsed / totalDuration) * 100));
+    const totalDuration = Math.max(expiryTime - startTime, 1);
+    const elapsed = Math.max(nowMs - startTime, 0);
+    const percent = Math.max(0, Math.min(100, 100 - (elapsed / totalDuration) * 100));
 
-      const expiryDateObj = new Date(expiryTime);
-      const formattedExpiry = expiryDateObj.toLocaleString('vi-VN', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
+    const expiryDateObj = new Date(expiryTime);
+    const formattedExpiry = expiryDateObj.toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
 
-      if (diff <= 0) {
-        setTimeLeft({
-          days: 0,
-          hours: 0,
-          minutes: 0,
-          seconds: 0,
-          isExpired: true,
-          percentRemaining: 0,
-          formattedExpiry,
-        });
-      } else {
-        const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-        const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-        const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+    if (diff <= 0) {
+      return {
+        days: 0,
+        hours: 0,
+        minutes: 0,
+        seconds: 0,
+        isExpired: true,
+        percentRemaining: 0,
+        formattedExpiry,
+      };
+    }
 
-        setTimeLeft({
-          days,
-          hours,
-          minutes,
-          seconds,
-          isExpired: false,
-          percentRemaining: percent,
-          formattedExpiry,
-        });
-      }
+    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+    const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+
+    return {
+      days,
+      hours,
+      minutes,
+      seconds,
+      isExpired: false,
+      percentRemaining: percent,
+      formattedExpiry,
     };
-
-    calculateTime();
-    const interval = setInterval(calculateTime, 1000);
-    return () => clearInterval(interval);
-  }, [user?.vipExpiresAt, user?.vipStartDate]);
+  }, [user?.vipExpiresAt, user?.vipStartDate, nowMs]);
 
   const handleRenew = () => {
     if (onRenewClick) {
@@ -130,8 +107,8 @@ export const VipCountdownCard: React.FC<VipCountdownCardProps> = ({ compact = fa
       <div className="inline-flex items-center gap-2 bg-[#12151D] border border-[#00FF88]/30 px-2.5 py-1 rounded-lg font-mono text-[11px]">
         <Crown className="w-3.5 h-3.5 text-[#00FF88]" />
         <span className="text-white/60">VIP còn:</span>
-        <span className="text-[#00FF88] font-bold">
-          {timeLeft.days}d {String(timeLeft.hours).padStart(2, '0')}h {String(timeLeft.minutes).padStart(2, '0')}m
+        <span className="text-[#00FF88] font-bold tabular-nums">
+          {timeLeft.days}d {pad2(timeLeft.hours)}h {pad2(timeLeft.minutes)}m {pad2(timeLeft.seconds)}s
         </span>
       </div>
     );
@@ -159,11 +136,11 @@ export const VipCountdownCard: React.FC<VipCountdownCardProps> = ({ compact = fa
       </div>
 
       {/* Futuristic Real-Time Countdown Segment Display */}
-      <div className="grid grid-cols-4 gap-1.5 text-center">
+      <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums">
         {/* Days */}
         <div className="bg-black/50 border border-white/10 rounded-lg p-2 flex flex-col justify-center">
           <span className="text-lg sm:text-xl font-black text-[#00FF88] leading-none">
-            {String(timeLeft.days).padStart(2, '0')}
+            {pad2(timeLeft.days)}
           </span>
           <span className="text-[9px] text-white/40 uppercase mt-1 font-sans">NGÀY</span>
         </div>
@@ -171,7 +148,7 @@ export const VipCountdownCard: React.FC<VipCountdownCardProps> = ({ compact = fa
         {/* Hours */}
         <div className="bg-black/50 border border-white/10 rounded-lg p-2 flex flex-col justify-center">
           <span className="text-lg sm:text-xl font-black text-cyan-300 leading-none">
-            {String(timeLeft.hours).padStart(2, '0')}
+            {pad2(timeLeft.hours)}
           </span>
           <span className="text-[9px] text-white/40 uppercase mt-1 font-sans">GIỜ</span>
         </div>
@@ -179,7 +156,7 @@ export const VipCountdownCard: React.FC<VipCountdownCardProps> = ({ compact = fa
         {/* Minutes */}
         <div className="bg-black/50 border border-white/10 rounded-lg p-2 flex flex-col justify-center">
           <span className="text-lg sm:text-xl font-black text-amber-300 leading-none">
-            {String(timeLeft.minutes).padStart(2, '0')}
+            {pad2(timeLeft.minutes)}
           </span>
           <span className="text-[9px] text-white/40 uppercase mt-1 font-sans">PHÚT</span>
         </div>
@@ -187,7 +164,7 @@ export const VipCountdownCard: React.FC<VipCountdownCardProps> = ({ compact = fa
         {/* Seconds */}
         <div className="bg-black/50 border border-white/10 rounded-lg p-2 flex flex-col justify-center">
           <span className="text-lg sm:text-xl font-black text-emerald-400 leading-none">
-            {String(timeLeft.seconds).padStart(2, '0')}
+            {pad2(timeLeft.seconds)}
           </span>
           <span className="text-[9px] text-white/40 uppercase mt-1 font-sans">GIÂY</span>
         </div>

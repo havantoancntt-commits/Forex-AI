@@ -111,6 +111,12 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
       const saved = localStorage.getItem('forexai_current_user');
       if (saved) {
         const parsed = JSON.parse(saved);
+        if (!parsed || parsed.isDemo === true || parsed.role === 'demo_trader') {
+          localStorage.removeItem('forexai_current_user');
+          return null;
+        }
+        parsed.name = parsed.name || parsed.fullName || parsed.email?.split('@')[0] || 'Trader';
+        parsed.avatar = parsed.avatar || '';
         if (!parsed.vipExpiresAt) {
           parsed.vipExpiresAt = new Date(Date.now() + THIRTY_DAYS_MS).toISOString();
           parsed.vipStartDate = new Date().toISOString();

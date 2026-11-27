@@ -77,7 +77,36 @@ export const ECONOMIC_NEWS_CALENDAR: EconomicNewsItem[] = [
   { id: 'N5', time: '08:30 UTC', currency: 'GBP', event: 'CPI YoY', impact: 'HIGH', forecast: '2.2%', previous: '2.0%' },
 ];
 
+function isUtcMarketOpenAt(tsMs: number): boolean {
+  const d = new Date(tsMs);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  if (day === 5 && hour >= 22) return false;
+  if (day === 6) return false;
+  if (day === 0 && hour < 21) return false;
+  return true;
+}
+
+function nextSessionBoundaryMs(openUtc: number, closeUtc: number, nowMs: number, currentlyOpen: boolean): number {
+  const now = new Date(nowMs);
+  const baseMidnightUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0);
+
+  if (currentlyOpen) {
+    for (let dayOffset = 0; dayOffset <= 2; dayOffset++) {
+      const candidate = baseMidnightUtc + dayOffset * 86400000 + closeUtc * 3600000;
+      if (candidate > nowMs) return candidate;
+    }
+  } else {
+    for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
+      const candidate = baseMidnightUtc + dayOffset * 86400000 + openUtc * 3600000;
+      if (candidate > nowMs && isUtcMarketOpenAt(candidate)) return candidate;
+    }
+  }
+  return nowMs;
+}
+
 export function calculateMarketSessions(now = new Date()): GlobalForexMarketStatus {
+  const nowMs = now.getTime();
   const utcDay = now.getUTCDay(); // 0 = Sun, 1 = Mon, ... 5 = Fri, 6 = Sat
   const utcHour = now.getUTCHours();
   const utcMinute = now.getUTCMinutes();
@@ -85,57 +114,26 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
   const currentHourUTC = utcHour + utcMinute / 60 + utcSecond / 3600;
 
   // Forex is open from Sunday 21:00 UTC to Friday 22:00 UTC
-  // Weekend is Friday 22:00 UTC to Sunday 21:00 UTC
-  let isWeekend = false;
-  let secondsToWeekendEvent = 0;
-  let weekendEventLabel = 'Weekend Market Close in';
-  let targetUtcTime = 'Friday 22:00 UTC';
+  const isWeekend =
+    (utcDay === 5 && utcHour >= 22) ||
+    utcDay === 6 ||
+    (utcDay === 0 && utcHour < 21);
 
-  if (utcDay === 6) {
-    // Saturday
-    isWeekend = true;
-    weekendEventLabel = 'Market Reopen in';
-    targetUtcTime = 'Sunday 21:00 UTC';
-    const secSatLeft = (24 - utcHour - 1) * 3600 + (60 - utcMinute - 1) * 60 + (60 - utcSecond);
-    secondsToWeekendEvent = secSatLeft + 21 * 3600;
-  } else if (utcDay === 0) {
-    // Sunday
-    if (utcHour < 21) {
-      isWeekend = true;
-      weekendEventLabel = 'Market Reopen in';
-      targetUtcTime = 'Sunday 21:00 UTC';
-      secondsToWeekendEvent = (21 - utcHour - 1) * 3600 + (60 - utcMinute - 1) * 60 + (60 - utcSecond);
-    } else {
-      isWeekend = false;
-      weekendEventLabel = 'Weekend Market Close in';
-      targetUtcTime = 'Friday 22:00 UTC';
-      const secSundayLeft = (24 - utcHour - 1) * 3600 + (60 - utcMinute - 1) * 60 + (60 - utcSecond);
-      secondsToWeekendEvent = secSundayLeft + (4 * 24 + 22) * 3600;
-    }
-  } else if (utcDay === 5) {
-    // Friday
-    if (utcHour >= 22) {
-      isWeekend = true;
-      weekendEventLabel = 'Market Reopen in';
-      targetUtcTime = 'Sunday 21:00 UTC';
-      const secFriLeft = (24 - utcHour - 1) * 3600 + (60 - utcMinute - 1) * 60 + (60 - utcSecond);
-      secondsToWeekendEvent = secFriLeft + (24 + 21) * 3600;
-    } else {
-      isWeekend = false;
-      weekendEventLabel = 'Weekend Market Close in';
-      targetUtcTime = 'Friday 22:00 UTC';
-      secondsToWeekendEvent = (22 - utcHour - 1) * 3600 + (60 - utcMinute - 1) * 60 + (60 - utcSecond);
-    }
+  const baseMidnightUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0);
+  let targetWeekendMs = nowMs;
+  if (isWeekend) {
+    const daysUntilSun = (7 - utcDay) % 7;
+    targetWeekendMs = baseMidnightUtc + daysUntilSun * 86400000 + 21 * 3600000;
+    if (targetWeekendMs <= nowMs) targetWeekendMs += 7 * 86400000;
   } else {
-    // Mon (1), Tue (2), Wed (3), Thu (4)
-    isWeekend = false;
-    weekendEventLabel = 'Weekend Market Close in';
-    targetUtcTime = 'Friday 22:00 UTC';
-    const daysUntilFriday = 5 - utcDay;
-    const secTodayLeft = (24 - utcHour - 1) * 3600 + (60 - utcMinute - 1) * 60 + (60 - utcSecond);
-    secondsToWeekendEvent = secTodayLeft + (daysUntilFriday - 1) * 86400 + 22 * 3600;
+    const daysUntilFri = (5 - utcDay + 7) % 7;
+    targetWeekendMs = baseMidnightUtc + daysUntilFri * 86400000 + 22 * 3600000;
+    if (targetWeekendMs <= nowMs) targetWeekendMs += 7 * 86400000;
   }
 
+  const secondsToWeekendEvent = Math.max(0, Math.floor((targetWeekendMs - nowMs) / 1000));
+  const weekendEventLabel = isWeekend ? 'Market Reopen in' : 'Weekend Market Close in';
+  const targetUtcTime = isWeekend ? 'Sunday 21:00 UTC' : 'Friday 22:00 UTC';
   const isMarketOpen = !isWeekend;
 
   const pad = (n: number) => n.toString().padStart(2, '0');
@@ -207,46 +205,30 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
   let nextEventSession = {
     sessionName: 'London Session',
     action: 'OPENS' as 'OPENS' | 'CLOSES',
-    secondsRemaining: 86400,
+    secondsRemaining: Number.MAX_SAFE_INTEGER,
     formattedCountdown: '00:00:00',
     label: 'London Session Opens in',
     city: 'London',
   };
 
   for (const s of rawSessionsConfig) {
-    let isOpen = false;
-    let secRem = 0;
-    let nextEv: 'OPENS' | 'CLOSES' = 'OPENS';
+    const crossesMidnight = s.openUtc > s.closeUtc;
+    const isOpen = isMarketOpen && (
+      crossesMidnight
+        ? (currentHourUTC >= s.openUtc || currentHourUTC < s.closeUtc)
+        : (currentHourUTC >= s.openUtc && currentHourUTC < s.closeUtc)
+    );
 
-    if (s.openUtc < s.closeUtc) {
-      isOpen = currentHourUTC >= s.openUtc && currentHourUTC < s.closeUtc && isMarketOpen;
-      if (isOpen) {
-        nextEv = 'CLOSES';
-        secRem = Math.floor((s.closeUtc - currentHourUTC) * 3600);
-      } else {
-        nextEv = 'OPENS';
-        const hrUntil = currentHourUTC < s.openUtc ? s.openUtc - currentHourUTC : 24 - currentHourUTC + s.openUtc;
-        secRem = Math.floor(hrUntil * 3600);
-      }
-    } else {
-      // Crosses midnight (e.g. Sydney 21:00 -> 06:00)
-      isOpen = (currentHourUTC >= s.openUtc || currentHourUTC < s.closeUtc) && isMarketOpen;
-      if (isOpen) {
-        nextEv = 'CLOSES';
-        const hrUntil = currentHourUTC >= s.openUtc ? 24 - currentHourUTC + s.closeUtc : s.closeUtc - currentHourUTC;
-        secRem = Math.floor(hrUntil * 3600);
-      } else {
-        nextEv = 'OPENS';
-        secRem = Math.floor((s.openUtc - currentHourUTC) * 3600);
-      }
-    }
+    const nextEv: 'OPENS' | 'CLOSES' = isOpen ? 'CLOSES' : 'OPENS';
+    const boundaryMs = nextSessionBoundaryMs(s.openUtc, s.closeUtc, nowMs, isOpen);
+    const secRem = Math.max(0, Math.floor((boundaryMs - nowMs) / 1000));
 
     if (isOpen) {
       activeCount++;
       activeNames.push(s.name);
     }
 
-    const duration = s.openUtc < s.closeUtc ? s.closeUtc - s.openUtc : 24 - s.openUtc + s.closeUtc;
+    const duration = crossesMidnight ? 24 - s.openUtc + s.closeUtc : s.closeUtc - s.openUtc;
     const progressPercent = isOpen
       ? Math.min(100, Math.max(0, Math.round(((duration * 3600 - secRem) / (duration * 3600)) * 100)))
       : 0;
@@ -257,11 +239,11 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
 
     let localTimeStr = `${pad(utcHour)}:${pad(utcMinute)}`;
     try {
-      localTimeStr = new Intl.DateTimeFormat('en-US', {
+      localTimeStr = new Intl.DateTimeFormat('en-GB', {
         timeZone: s.localTimezone,
         hour: '2-digit',
         minute: '2-digit',
-        hour12: false,
+        hourCycle: 'h23',
       }).format(now);
     } catch {
       // fallback
@@ -291,7 +273,7 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
   }
 
   const isLondonNewYorkOverlap = isMarketOpen && currentHourUTC >= 13 && currentHourUTC < 16;
-  const isRollover = currentHourUTC >= 21 && currentHourUTC < 22;
+  const isRollover = isMarketOpen && currentHourUTC >= 21 && currentHourUTC < 22;
 
   let activeSessionName = isWeekend ? 'Weekend Closed' : activeNames.length > 0 ? activeNames.join(' & ') + ' Session' : 'Global Off-Peak';
   if (isLondonNewYorkOverlap) {
@@ -342,12 +324,12 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
     let dateStr = 'Today';
     let isDay = true;
     try {
-      timeStr = new Intl.DateTimeFormat('en-US', {
+      timeStr = new Intl.DateTimeFormat('en-GB', {
         timeZone: wc.timezone,
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
-        hour12: false,
+        hourCycle: 'h23',
       }).format(now);
 
       dateStr = new Intl.DateTimeFormat('en-US', {
@@ -357,10 +339,10 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
       }).format(now);
 
       const hourNum = parseInt(
-        new Intl.DateTimeFormat('en-US', {
+        new Intl.DateTimeFormat('en-GB', {
           timeZone: wc.timezone,
-          hour: 'numeric',
-          hour12: false,
+          hour: '2-digit',
+          hourCycle: 'h23',
         }).format(now),
         10
       );
@@ -383,7 +365,7 @@ export function calculateMarketSessions(now = new Date()): GlobalForexMarketStat
     isMarketOpen,
     statusText: isWeekend ? 'Weekend Closed' : isLondonNewYorkOverlap ? 'London & NY Overlap Active' : `${activeSessionName} Active`,
     utcTime: `${pad(utcHour)}:${pad(utcMinute)}:${pad(utcSecond)} UTC`,
-    utcTimestamp: now.getTime(),
+    utcTimestamp: nowMs,
     isLondonNewYorkOverlap,
     activeSessionName,
     activeSessionsCount: activeCount,

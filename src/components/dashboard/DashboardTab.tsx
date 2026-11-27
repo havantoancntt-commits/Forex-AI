@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { useAuthAndPayment } from '../../context/AuthAndPaymentContext';
+import { useSyncedSecondNow, formatNewsLiveCountdown } from '../../utils/countdownClock';
 import { MarketClockRadarWidget } from '../markets/MarketClockRadarWidget';
 import { InstitutionalQuantHub } from './InstitutionalQuantHub';
 import { VipSocialProofTicker } from '../common/VipSocialProofTicker';
@@ -48,17 +49,22 @@ export const DashboardTab: React.FC = () => {
     recentAuditLogs,
     riskSettings,
     openOrderModal,
+    systemHealth,
     language,
     t,
   } = useTrading();
 
   const { isVip, setIsPaymentModalOpen } = useAuthAndPayment();
+  const nowMs = useSyncedSecondNow();
 
   const activeSignalsList = signals.filter(s => s.action !== 'NO_TRADE');
   const highQualitySignals = activeSignalsList.filter(s => (s.confidenceScore ?? 0) >= 70).length > 0
     ? activeSignalsList.filter(s => (s.confidenceScore ?? 0) >= 70)
     : activeSignalsList;
-  const nextNewsEvent = economicNews.find(n => n.minutesUntil >= 0) || economicNews[0];
+  const nextNewsEvent = economicNews.find(n => (n.timestamp ? n.timestamp >= nowMs - 15 * 60000 : n.minutesUntil >= 0)) || economicNews[0];
+  const nextNewsLive = nextNewsEvent
+    ? formatNewsLiveCountdown(nextNewsEvent.timestamp, nextNewsEvent.minutesUntil, nowMs, nextNewsEvent.impact)
+    : null;
 
   const isVi = language === 'vi';
 
@@ -80,9 +86,14 @@ export const DashboardTab: React.FC = () => {
             <span>FIX 4.4 ECN / Level 2 DOM</span>
           </div>
 
-          <div className="hidden md:flex items-center gap-1.5 text-white/50 text-[11px]">
+          <div className="hidden md:flex items-center gap-1.5 text-white/50 text-[11px] tabular-nums">
             <Activity className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Latency: <strong className="text-emerald-400 font-bold">2.1ms</strong></span>
+            <span>
+              RTT:{' '}
+              <strong className={`${systemHealth.latencyMs <= 120 ? 'text-emerald-400' : 'text-amber-400'} font-bold`}>
+                {systemHealth.latencyMs}ms
+              </strong>
+            </span>
           </div>
 
           <div className="hidden lg:flex items-center gap-1.5 text-white/50 text-[11px]">
@@ -275,8 +286,16 @@ export const DashboardTab: React.FC = () => {
               <p className="text-[11px] text-white/60 line-clamp-1 mt-0.5">{nextNewsEvent.aiAnalysis}</p>
             </div>
           </div>
-          <div className="text-right font-mono text-[11px] text-[#F27D26] font-bold shrink-0 ml-3">
-            {nextNewsEvent.minutesUntil > 0 ? `in ${nextNewsEvent.minutesUntil}m` : 'Released'}
+          <div className="text-right font-mono text-[11px] font-bold shrink-0 ml-3 tabular-nums">
+            <span
+              className={
+                nextNewsLive?.isBlackout
+                  ? 'px-2 py-0.5 rounded bg-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/40 animate-pulse'
+                  : 'text-[#F27D26]'
+              }
+            >
+              {nextNewsLive?.label || 'Released'}
+            </span>
           </div>
         </div>
       )}

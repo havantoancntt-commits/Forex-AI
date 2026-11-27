@@ -54,6 +54,8 @@ export const ko: TranslationDict = {
     more: '확장 모듈',
     copilot: 'AI 코파일럿',
     copilotDesc: 'Gemini 2.5 Flash 기반 퀀트 분석 어시스턴트',
+    agents: '3D AI 에이전트단',
+    agentsDesc: '6개 자율 AI 에이전트 A-Z 전략 협업 및 3D 스마트 워크스페이스',
     strategies: '전략 매트릭스',
     strategiesDesc: '비주얼 룰 빌더 및 SMC 알고리즘',
     portfolio: '포트폴리오 리스크',

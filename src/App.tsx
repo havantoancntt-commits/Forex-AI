@@ -37,6 +37,7 @@ import { JournalTab } from './components/journal/JournalTab';
 import { NewsTab } from './components/news/NewsTab';
 import { RiskSettingsTab } from './components/risk/RiskSettingsTab';
 import { BrokerTab } from './components/broker/BrokerTab';
+import { AgentWorkspace3DTab } from './components/agents/AgentWorkspace3DTab';
 
 const MainContent: React.FC = () => {
   const {
@@ -73,6 +74,8 @@ const MainContent: React.FC = () => {
         return <PositionsTab />;
       case 'backtest':
         return <BacktestTab />;
+      case 'agents':
+        return <AgentWorkspace3DTab />;
       case 'copilot':
         return <CopilotTab />;
       case 'strategies':
@@ -103,8 +106,14 @@ const MainContent: React.FC = () => {
       {/* 3. Institutional Top Navigation Ribbon (Desktop/Tablet) */}
       <TopNavRibbon onOpenCommandPalette={() => setIsCommandPaletteOpen(true)} />
 
-      {/* 4. Active Tab Content with ample padding */}
-      <main className="flex-1 w-full max-w-7xl mx-auto pb-8 transition-all">
+      {/* 4. Active Tab Content */}
+      <main
+        className={
+          activeTab === 'agents'
+            ? 'flex-1 w-full transition-all'
+            : 'flex-1 w-full max-w-7xl mx-auto pb-8 transition-all'
+        }
+      >
         {renderActiveTab()}
       </main>
 

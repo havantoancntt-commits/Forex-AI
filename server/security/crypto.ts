@@ -59,7 +59,7 @@ export function revokeToken(jti: string, userId?: string, expiresAt?: number, re
 }
 
 export function isTokenRevoked(jti?: string): boolean {
-  if (!jti) return false;
+  if (!jti || typeof jti !== 'string' || jti.trim() === '') return true; // Fail-closed on missing jti
   if (memoryRevokedJtis.has(jti)) return true;
   try {
     const inDb = tradingDb.isTokenRevoked(jti);
@@ -67,8 +67,9 @@ export function isTokenRevoked(jti?: string): boolean {
       memoryRevokedJtis.add(jti);
       return true;
     }
-  } catch {
-    // Fallback to in-memory check
+  } catch (err) {
+    console.error('[Crypto] Error checking persistent token revocation store (Failing closed):', err);
+    return true; // Strict Fail-Closed: if revocation store is unavailable, treat token as revoked
   }
   return false;
 }
@@ -174,11 +175,14 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
       return null;
     }
 
-    // 2. Issuer & Audience claims
-    if (payload.iss && payload.iss !== 'forex-ai-auth') {
+    // 2. Strict Issuer & Audience claims (REQUIRED - missing or invalid claim strictly rejected)
+    if (!payload.iss || payload.iss !== 'forex-ai-auth') {
       return null;
     }
-    if (payload.aud && payload.aud !== 'forex-ai-api') {
+    if (!payload.aud || payload.aud !== 'forex-ai-api') {
+      return null;
+    }
+    if (!payload.jti || typeof payload.jti !== 'string' || payload.jti.trim() === '') {
       return null;
     }
 
@@ -191,8 +195,8 @@ export function verifyAuthToken(token: string): UserTokenPayload | null {
       return null; // Issued in future (clock skew tolerance 60s)
     }
 
-    // 4. Token Revocation Check
-    if (payload.jti && isTokenRevoked(payload.jti)) {
+    // 4. Token Revocation Check (Fail-closed)
+    if (isTokenRevoked(payload.jti)) {
       return null;
     }
 

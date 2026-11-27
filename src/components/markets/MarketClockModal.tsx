@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useTrading } from '../../context/TradingContext';
+import { useSyncedSecondNow, computeLiveMarketClockState } from '../../utils/countdownClock';
 import {
   X,
   Clock,
@@ -30,7 +31,13 @@ export const MarketClockModal: React.FC = () => {
     setAudioAlertsEnabled,
   } = useTrading();
 
-  if (!isMarketClockModalOpen || !marketSessions) return null;
+  const nowMs = useSyncedSecondNow(isMarketClockModalOpen);
+  const liveMarket = useMemo(
+    () => (isMarketClockModalOpen ? computeLiveMarketClockState(marketSessions, nowMs) : null),
+    [isMarketClockModalOpen, marketSessions, nowMs]
+  );
+
+  if (!isMarketClockModalOpen || !liveMarket) return null;
 
   const {
     isMarketOpen = true,
@@ -44,7 +51,7 @@ export const MarketClockModal: React.FC = () => {
     sessions = [],
     worldClocks = [],
     totalMarketVolatilityScore = 50,
-  } = marketSessions || {};
+  } = liveMarket;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn select-none">
@@ -126,11 +133,11 @@ export const MarketClockModal: React.FC = () => {
               <div className="text-[10px] uppercase font-mono text-white/40">
                 {weekendCountdown?.eventLabel || 'Market Status'}
               </div>
-              <div className="text-xl sm:text-2xl font-mono font-black text-[#00FF88] tracking-widest my-0.5">
+              <div className="text-xl sm:text-2xl font-mono font-black text-[#00FF88] tracking-widest my-0.5 tabular-nums">
                 {weekendCountdown?.formattedTime || '00:00:00'}
               </div>
               <div className="text-[9px] font-mono text-white/30 truncate">
-                Target: {weekendCountdown?.targetUtcTime || '22:00 UTC'}
+                Target: {weekendCountdown?.targetUtcTime || 'Friday 22:00 UTC'}
               </div>
             </div>
           </div>
@@ -142,7 +149,9 @@ export const MarketClockModal: React.FC = () => {
                 <Clock className="w-4 h-4 text-[#00FF88]" />
                 {language === 'vi' ? 'Đồng hồ các trung tâm tài chính thế giới' : 'Global Financial Hub Clocks'}
               </h3>
-              <span className="text-[10px] font-mono text-white/40">UTC Master Sync</span>
+              <span className="text-[10px] font-mono text-[#00FF88] tabular-nums font-bold">
+                UTC Master Sync • {utcTime}
+              </span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 font-mono">
@@ -159,10 +168,10 @@ export const MarketClockModal: React.FC = () => {
                       <Moon className="w-3.5 h-3.5 text-indigo-300" />
                     )}
                   </div>
-                  <div className="text-lg font-black text-white tracking-tight">{clk.time}</div>
+                  <div className="text-lg font-black text-white tracking-tight tabular-nums">{clk.time}</div>
                   <div className="flex items-center justify-between text-[9px] text-white/40">
-                    <span>{clk.timezone}</span>
-                    <span className="font-semibold text-white/60">{clk.code}</span>
+                    <span className="truncate max-w-[75%]">{clk.date} • {clk.code}</span>
+                    <span className="font-semibold text-white/60">{clk.isDay ? 'DAY' : 'NGT'}</span>
                   </div>
                 </div>
               ))}
@@ -215,8 +224,11 @@ export const MarketClockModal: React.FC = () => {
                       >
                         {sess.status}
                       </span>
-                      <div className="text-[11px] font-bold text-white mt-1">
-                        {sess.formattedCountdown}
+                      <div className="text-[11px] font-bold text-white mt-1 tabular-nums">
+                        {sess.nextEvent === 'CLOSES' ? 'Closes in ' : 'Opens in '}
+                        <span className={sess.isOpen ? 'text-[#00FF88]' : 'text-white/80'}>
+                          {sess.formattedCountdown}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -271,8 +283,8 @@ export const MarketClockModal: React.FC = () => {
         <div className="p-4 border-t border-white/10 flex items-center justify-between bg-[#0D0F12]">
           <div className="text-xs font-mono text-white/40">
             {language === 'vi'
-              ? 'Chu kỳ giao dịch Forex 24/5: Mở Chủ Nhật 21:00 UTC - Đóng Thứ Sáu 21:00 UTC'
-              : 'Standard 24/5 Schedule: Opens Sun 21:00 UTC - Closes Fri 21:00 UTC'}
+              ? 'Chu kỳ giao dịch Forex 24/5: Mở Chủ Nhật 21:00 UTC - Đóng Thứ Sáu 22:00 UTC'
+              : 'Standard 24/5 Schedule: Opens Sun 21:00 UTC - Closes Fri 22:00 UTC'}
           </div>
           <button
             onClick={() => setIsMarketClockModalOpen(false)}

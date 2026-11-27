@@ -54,6 +54,8 @@ export const en: TranslationDict = {
     more: 'More Modules',
     copilot: 'AI Copilot',
     copilotDesc: 'Gemini 2.5 Flash trading assistant',
+    agents: '3D Agent Syndicate',
+    agentsDesc: 'Spatial 3D command workspace with 6 autonomous A-Z strategy agents',
     strategies: 'Strategy Matrix',
     strategiesDesc: 'Visual rule builder & SMC setups',
     portfolio: 'Portfolio Risk',

@@ -54,6 +54,8 @@ export const es: TranslationDict = {
     more: 'Módulos Adicionales',
     copilot: 'Copiloto de IA',
     copilotDesc: 'Asistente de mercado basado en Gemini 2.5 Flash',
+    agents: 'Sindicato Agentes 3D',
+    agentsDesc: 'Espacio de trabajo 3D con 6 agentes autónomos de estrategia A-Z',
     strategies: 'Matriz de Estrategias',
     strategiesDesc: 'Constructor visual de reglas y SMC',
     portfolio: 'Riesgo de Cartera',

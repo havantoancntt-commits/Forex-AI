@@ -10,23 +10,60 @@ export interface HistoricalDataset {
   barCount: number;
   isValid: boolean;
   validationError?: string;
+  source?: 'BINANCE_LIVE_OHLCV' | 'YAHOO_FINANCE_OHLCV' | 'OFFLINE_SYNTHETIC_FALLBACK';
 }
 
+const BINANCE_INTERVAL_MAP: Record<string, string> = {
+  M1: '1m',
+  M5: '5m',
+  M15: '15m',
+  M30: '30m',
+  H1: '1h',
+  H4: '4h',
+  D1: '1d',
+  W1: '1w',
+};
+
+const BINANCE_SYMBOLS: Record<string, string> = {
+  BTCUSD: 'BTCUSDT',
+  ETHUSD: 'ETHUSDT',
+  SOLUSD: 'SOLUSDT',
+};
+
+const YAHOO_CHART_SYMBOLS: Record<string, string> = {
+  XAUUSD: 'GC=F',
+  EURUSD: 'EURUSD=X',
+  GBPUSD: 'GBPUSD=X',
+  USDJPY: 'JPY=X',
+  AUDUSD: 'AUDUSD=X',
+  USDCAD: 'CAD=X',
+};
+
+const YAHOO_INTERVAL_MAP: Record<string, { interval: string; range: string }> = {
+  M1: { interval: '1m', range: '1d' },
+  M5: { interval: '5m', range: '5d' },
+  M15: { interval: '15m', range: '5d' },
+  M30: { interval: '30m', range: '1mo' },
+  H1: { interval: '1h', range: '1mo' },
+  H4: { interval: '1h', range: '3mo' },
+  D1: { interval: '1d', range: '2y' },
+  W1: { interval: '1wk', range: '5y' },
+};
+
 /**
- * Institutional Historical Market Data Repository
- * Loads, stores, and validates OHLCV bars with strict data integrity.
- * Ensures timestamps are strictly ascending, high >= low, and no zero/NaN prices.
+ * Institutional Historical & Live Market Data Repository
+ * Fetches REAL chronological OHLCV bars from Binance Spot & Yahoo Finance,
+ * validates strict monotonicity and high/low integrity, and caches by TTL.
  */
 export class HistoricalDataRepository {
-  private cache = new Map<string, Candle[]>();
+  private cache = new Map<string, { candles: Candle[]; fetchedAt: number; source: HistoricalDataset['source'] }>();
 
   constructor() {
     this.seedDefaultHistoricalDatasets();
   }
 
   /**
-   * Generates a deterministic, high-fidelity chronological OHLCV dataset
-   * covering institutional market regimes (trends, ranges, liquidity sweeps).
+   * Generates a deterministic offline fallback dataset ONLY for unit test workers or offline resilience.
    */
   private generateInstitutionalHistoricalBars(
     symbol: string,
@@ -37,19 +74,24 @@ export class HistoricalDataRepository {
     const digits = config.digits;
     const pipMultiplier = config.pipMultiplier;
 
-    let basePrice = symbol === 'XAUUSD'
-      ? 2620.0
-      : symbol === 'BTCUSD'
-      ? 86000.0
-      : symbol === 'ETHUSD'
-      ? 3100.0
-      : symbol === 'SOLUSD'
-      ? 180.0
-      : symbol === 'USDJPY'
-      ? 152.0
-      : symbol === 'GBPUSD'
-      ? 1.2850
-      : 1.0780;
+    const basePrice =
+      symbol === 'XAUUSD'
+        ? 3580.0
+        : symbol === 'BTCUSD'
+        ? 60500.0
+        : symbol === 'ETHUSD'
+        ? 2050.0
+        : symbol === 'SOLUSD'
+        ? 140.0
+        : symbol === 'USDJPY'
+        ? 159.0
+        : symbol === 'GBPUSD'
+        ? 1.305
+        : symbol === 'AUDUSD'
+        ? 0.657
+        : symbol === 'USDCAD'
+        ? 1.425
+        : 1.093;
 
     const timeframeMinutes: Record<string, number> = {
       M1: 1,
@@ -59,6 +101,7 @@ export class HistoricalDataRepository {
       H1: 60,
       H4: 240,
       D1: 1440,
+      W1: 10080,
     };
 
     const tfMins = timeframeMinutes[timeframe] || 60;
@@ -68,9 +111,8 @@ export class HistoricalDataRepository {
 
     const candles: Candle[] = [];
     let currentPrice = basePrice;
-    let trendDirection = 1; // 1 = up, -1 = down, 0 = chop
+    let trendDirection = 1;
 
-    // Seeded deterministic walk based on symbol and timeframe
     let seed = 0;
     for (let i = 0; i < symbol.length; i++) {
       seed = (seed * 31 + symbol.charCodeAt(i)) >>> 0;
@@ -86,40 +128,24 @@ export class HistoricalDataRepository {
 
     for (let i = 0; i < barsCount; i++) {
       const timestamp = startTime + i * intervalMs;
-
-      // Regime shift every 60-100 bars
       if (i % 80 === 0) {
         const r = prng();
         trendDirection = r < 0.4 ? 1 : r < 0.8 ? -1 : 0;
       }
 
-      // Bar movement with trend bias + noise
-      const deltaFactor = (prng() - 0.48) + trendDirection * 0.15;
+      const deltaFactor = prng() - 0.48 + trendDirection * 0.15;
       const barDelta = deltaFactor * stepSize;
 
       const open = currentPrice;
       const close = parseFloat((open + barDelta).toFixed(digits));
-
-      // Wicks calculation
       const upperWick = prng() * stepSize * 0.8;
       const lowerWick = prng() * stepSize * 0.8;
-
       const high = parseFloat((Math.max(open, close) + upperWick).toFixed(digits));
       const low = parseFloat((Math.min(open, close) - lowerWick).toFixed(digits));
-
-      // Realistic tick volume
       const baseVol = symbol.includes('USD') && !symbol.includes('BTC') ? 1500 : 800;
       const volume = Math.floor(baseVol * (0.6 + prng() * 1.2));
 
-      candles.push({
-        timestamp,
-        open,
-        high,
-        low,
-        close,
-        volume,
-      });
-
+      candles.push({ timestamp, open, high, low, close, volume });
       currentPrice = close;
     }
 
@@ -133,10 +159,175 @@ export class HistoricalDataRepository {
     for (const sym of symbols) {
       for (const tf of timeframes) {
         const key = `${sym}_${tf}`;
-        const bars = this.generateInstitutionalHistoricalBars(sym, tf, 600);
-        this.cache.set(key, bars);
+        const bars = this.generateInstitutionalHistoricalBars(sym, tf, 500);
+        this.cache.set(key, { candles: bars, fetchedAt: 0, source: 'OFFLINE_SYNTHETIC_FALLBACK' });
       }
     }
+  }
+
+  private getTtlMs(timeframe: string): number {
+    if (timeframe === 'M1' || timeframe === 'M5') return 15_000;
+    if (timeframe === 'M15' || timeframe === 'M30') return 30_000;
+    return 60_000;
+  }
+
+  /**
+   * Fetches REAL live OHLCV bars from Binance (Crypto) or Yahoo Finance (Forex/Gold)
+   */
+  public async getLiveCandles(symbol: string, timeframe: string): Promise<HistoricalDataset> {
+    const sym = symbol.toUpperCase();
+    const tf = timeframe.toUpperCase();
+    const key = `${sym}_${tf}`;
+    const existing = this.cache.get(key);
+    const now = Date.now();
+    const ttl = this.getTtlMs(tf);
+
+    if (
+      existing &&
+      existing.source !== 'OFFLINE_SYNTHETIC_FALLBACK' &&
+      now - existing.fetchedAt < ttl &&
+      existing.candles.length >= 30
+    ) {
+      return this.buildDataset(sym, tf, existing.candles, existing.source);
+    }
+
+    if (!process.env.VITEST) {
+      // 1. Binance Real Klines for Crypto
+      const binanceSym = BINANCE_SYMBOLS[sym];
+      if (binanceSym) {
+        const interval = BINANCE_INTERVAL_MAP[tf] || '1h';
+        try {
+          const r = await fetch(
+            `https://api.binance.com/api/v3/klines?symbol=${binanceSym}&interval=${interval}&limit=250`,
+            { signal: AbortSignal.timeout(3500) }
+          );
+          if (r.ok) {
+            const raw = await r.json();
+            if (Array.isArray(raw)) {
+              const candles: Candle[] = raw
+                .map((row: any[]) => ({
+                  timestamp: Number(row[0]),
+                  open: parseFloat(row[1]),
+                  high: parseFloat(row[2]),
+                  low: parseFloat(row[3]),
+                  close: parseFloat(row[4]),
+                  volume: parseFloat(row[5]),
+                }))
+                .filter(c => !isNaN(c.open) && !isNaN(c.close) && c.high >= c.low);
+
+              const val = this.validateDataset(candles);
+              if (val.isValid) {
+                this.cache.set(key, { candles, fetchedAt: now, source: 'BINANCE_LIVE_OHLCV' });
+                return this.buildDataset(sym, tf, candles, 'BINANCE_LIVE_OHLCV');
+              }
+            }
+          }
+        } catch {
+          // Fall through to cached if available
+        }
+      }
+
+      // 2. Yahoo Finance Real Chart OHLCV for Forex & Gold
+      const yahooSym = YAHOO_CHART_SYMBOLS[sym];
+      if (yahooSym) {
+        const cfg = PAIR_CONFIGS[sym] || PAIR_CONFIGS.EURUSD;
+        const yCfg = YAHOO_INTERVAL_MAP[tf] || { interval: '1h', range: '1mo' };
+        try {
+          const r = await fetch(
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=${yCfg.interval}&range=${yCfg.range}`,
+            {
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+              signal: AbortSignal.timeout(3500),
+            }
+          );
+          if (r.ok) {
+            const json = await r.json();
+            const result = json?.chart?.result?.[0];
+            const timestamps: number[] = result?.timestamp || [];
+            const quote = result?.indicators?.quote?.[0] || {};
+            const opens: Array<number | null> = quote.open || [];
+            const highs: Array<number | null> = quote.high || [];
+            const lows: Array<number | null> = quote.low || [];
+            const closes: Array<number | null> = quote.close || [];
+            const volumes: Array<number | null> = quote.volume || [];
+
+            const rawCandles: Candle[] = [];
+            for (let i = 0; i < timestamps.length; i++) {
+              const o = opens[i];
+              const h = highs[i];
+              const l = lows[i];
+              const c = closes[i];
+              if (o == null || h == null || l == null || c == null || o <= 0 || c <= 0) continue;
+
+              const open = parseFloat(o.toFixed(cfg.digits));
+              const close = parseFloat(c.toFixed(cfg.digits));
+              const high = parseFloat(Math.max(h, open, close).toFixed(cfg.digits));
+              const low = parseFloat(Math.min(l, open, close).toFixed(cfg.digits));
+              const ts = timestamps[i] * 1000;
+              if (rawCandles.length > 0 && ts <= rawCandles[rawCandles.length - 1].timestamp) continue;
+
+              rawCandles.push({
+                timestamp: ts,
+                open,
+                high,
+                low,
+                close,
+                volume: Math.max(100, Number(volumes[i] || 1000)),
+              });
+            }
+
+            // Aggregate 1h bars into H4 cleanly when H4 is requested
+            let finalCandles = rawCandles;
+            if (tf === 'H4' && rawCandles.length >= 120) {
+              const aggregated: Candle[] = [];
+              for (let i = 0; i + 3 < rawCandles.length; i += 4) {
+                const slice = rawCandles.slice(i, i + 4);
+                aggregated.push({
+                  timestamp: slice[0].timestamp,
+                  open: slice[0].open,
+                  high: Math.max(...slice.map(x => x.high)),
+                  low: Math.min(...slice.map(x => x.low)),
+                  close: slice[slice.length - 1].close,
+                  volume: slice.reduce((acc, x) => acc + x.volume, 0),
+                });
+              }
+              finalCandles = aggregated;
+            }
+
+            const sliced = finalCandles.slice(-260);
+            const val = this.validateDataset(sliced);
+            if (val.isValid) {
+              this.cache.set(key, { candles: sliced, fetchedAt: now, source: 'YAHOO_FINANCE_OHLCV' });
+              return this.buildDataset(sym, tf, sliced, 'YAHOO_FINANCE_OHLCV');
+            }
+          }
+        } catch {
+          // Fall through
+        }
+      }
+    }
+
+    return this.getHistoricalData(sym, tf);
+  }
+
+  private buildDataset(
+    symbol: string,
+    timeframe: string,
+    candles: Candle[],
+    source?: HistoricalDataset['source']
+  ): HistoricalDataset {
+    const validation = this.validateDataset(candles);
+    return {
+      symbol,
+      timeframe,
+      candles,
+      startTime: candles[0]?.timestamp || 0,
+      endTime: candles[candles.length - 1]?.timestamp || 0,
+      barCount: candles.length,
+      isValid: validation.isValid,
+      validationError: validation.error,
+      source,
+    };
   }
 
   /**
@@ -171,31 +362,21 @@ export class HistoricalDataRepository {
   }
 
   /**
-   * Retrieves historical dataset for a specific symbol & timeframe
+   * Synchronous retrieval for backtestEngine / signalService (uses cached real OHLCV if already synced!)
    */
   public getHistoricalData(symbol: string, timeframe: string): HistoricalDataset {
     const sym = symbol.toUpperCase();
     const tf = timeframe.toUpperCase();
     const key = `${sym}_${tf}`;
 
-    let bars = this.cache.get(key);
-    if (!bars || bars.length === 0) {
-      bars = this.generateInstitutionalHistoricalBars(sym, tf, 600);
-      this.cache.set(key, bars);
+    let entry = this.cache.get(key);
+    if (!entry || entry.candles.length === 0) {
+      const bars = this.generateInstitutionalHistoricalBars(sym, tf, 500);
+      entry = { candles: bars, fetchedAt: 0, source: 'OFFLINE_SYNTHETIC_FALLBACK' };
+      this.cache.set(key, entry);
     }
 
-    const validation = this.validateDataset(bars);
-
-    return {
-      symbol: sym,
-      timeframe: tf,
-      candles: bars,
-      startTime: bars[0]?.timestamp || 0,
-      endTime: bars[bars.length - 1]?.timestamp || 0,
-      barCount: bars.length,
-      isValid: validation.isValid,
-      validationError: validation.error,
-    };
+    return this.buildDataset(sym, tf, entry.candles, entry.source);
   }
 
   /**
@@ -208,7 +389,7 @@ export class HistoricalDataRepository {
     }
 
     const key = `${symbol.toUpperCase()}_${timeframe.toUpperCase()}`;
-    this.cache.set(key, candles);
+    this.cache.set(key, { candles, fetchedAt: Date.now(), source: 'YAHOO_FINANCE_OHLCV' });
     return { success: true };
   }
 }

@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "lastUpdated": "2026-08-27T13:04:07.786Z",
+  "lastUpdated": "2026-11-27T01:01:19.802Z",
   "users": [
     {
       "id": "USR-DEFAULT-TRADER",
@@ -32,11 +32,11 @@
   ],
   "account": {
     "balance": 99937,
-    "equity": 99906.5,
-    "margin": 2453.75,
-    "freeMargin": 97452.75,
-    "marginLevel": 4071.58,
-    "floatingPnl": -30.5,
+    "equity": 99907.7,
+    "margin": 85.18,
+    "freeMargin": 99822.52,
+    "marginLevel": 117290.09,
+    "floatingPnl": -29.3,
     "dailyPnl": 1357.5,
     "dailyPnlPercent": 1.36,
     "currency": "USD",
@@ -58,81 +58,33 @@
   },
   "openPositions": [
     {
-      "id": "POS-062667-EVE",
-      "symbol": "EURUSD",
-      "type": "BUY",
-      "lots": 1,
-      "openPrice": 1.08456,
-      "currentPrice": 1.08446,
-      "stopLoss": 1.08254,
-      "takeProfit": 1.08954,
-      "trailingStopActive": false,
-      "trailingStopPips": 15,
-      "isBreakEven": false,
-      "openTime": 1787745062667,
-      "pnl": -17,
-      "pnlPips": -1,
-      "pnlPercentage": -0.02,
-      "commission": -7,
-      "swap": 0,
-      "accountMode": "paper",
-      "strategyName": "Closing Test Strategy"
-    },
-    {
-      "id": "POS-062651-JPE",
-      "symbol": "XAUUSD",
-      "type": "BUY",
+      "id": "2886b79d-6672-4ee8-8cd5-2a42ff2e26ab",
+      "userId": "usr_demo_8d9b71b2-02a7-43c1-876c-ff5ef8787316",
+      "accountId": "ACC-usr_demo_8d9b71b2-02a7-43c1-876c-ff5ef8787316",
+      "symbol": "ETHUSD",
+      "type": "SELL",
       "lots": 0.5,
-      "openPrice": 2738.61,
-      "currentPrice": 2738.41,
-      "stopLoss": 2730.59,
-      "takeProfit": 2758.59,
-      "trailingStopActive": false,
+      "openPrice": 1698.36,
+      "currentPrice": 1703.52,
+      "stopLoss": 1715.38,
+      "takeProfit": 1668.38,
+      "takeProfit2": 1655.88,
+      "takeProfit3": 1630.38,
+      "trailingStopActive": true,
       "trailingStopPips": 15,
       "isBreakEven": false,
-      "openTime": 1787745062651,
-      "pnl": -13.5,
-      "pnlPips": -2,
-      "pnlPercentage": -0.01,
+      "openTime": 1795740797778,
+      "pnl": -29.3,
+      "pnlPips": -51.6,
+      "pnlPercentage": -0.03,
       "commission": -3.5,
       "swap": 0,
       "accountMode": "paper",
-      "strategyName": "Unit Test Strategy"
+      "signalId": "SIG-ETHUSD-29929013",
+      "strategyName": "AI Confluence (HIGH QUALITY)"
     }
   ],
-  "journalLogs": [
-    {
-      "id": "TRD-062668",
-      "positionId": "POS-062667-EVE",
-      "symbol": "EURUSD",
-      "type": "BUY",
-      "entryPrice": 1.08456,
-      "exitPrice": 1.08446,
-      "stopLoss": 1.08254,
-      "takeProfit": 1.08954,
-      "openTime": 1787745062667,
-      "closeTime": 1787745062668,
-      "durationMs": 1,
-      "durationFormatted": "0m",
-      "lots": 1,
-      "commission": -7,
-      "swap": 0,
-      "grossPnl": -10,
-      "pnl": -17,
-      "pnlPips": -1,
-      "pnlPercent": -0.02,
-      "rMultiple": -0.05,
-      "exitReason": "Manual Liquidation Test",
-      "strategyName": "Closing Test Strategy",
-      "marketRegime": "Range / Consolidation",
-      "aiTradeScore": 68,
-      "aiReasoning": "Lệnh đóng để cắt giảm rủi ro theo tín hiệu thị trường.",
-      "aiPostMortem": "Đã bảo vệ tài khoản, hạn chế tổn thất theo nguyên tắc rủi ro.",
-      "mistakeTags": [
-        "Managed Risk"
-      ]
-    }
-  ],
+  "journalLogs": [],
   "deletedJournalBuffer": [
     {
       "id": "TRD-790092-UKW",
@@ -331,6 +283,12 @@
     }
   ],
   "auditLogs": [
+    {
+      "id": "1795740797779-vri0",
+      "time": "12:53:17 AM",
+      "message": "Khớp lệnh SELL 0.5 Lot ETHUSD @ 1698.36 [PAPER]. Commission: $3.5.",
+      "type": "info"
+    },
     {
       "id": "1787745062667-swtk",
       "time": "11:51:02 AM",

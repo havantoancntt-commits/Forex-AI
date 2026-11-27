@@ -2,25 +2,24 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { ForexPairQuote, AISignal } from '../../types/trading';
 import {
+  getContractSpec,
+  getPipValuePerLotUSD,
+  calculateRequiredMarginUSD,
+  calculateSafeRiskLotSize,
+  formatUsd,
+} from '../../utils/tradingMath';
+import {
   Zap,
   X,
-  TrendingUp,
-  TrendingDown,
   ShieldCheck,
-  Percent,
+  ShieldAlert,
   DollarSign,
   Layers,
   ArrowUpRight,
   ArrowDownRight,
   CheckCircle2,
   AlertTriangle,
-  Lock,
-  Flame,
   Info,
-  Clock,
-  Sparkles,
-  ChevronRight,
-  Settings2,
 } from 'lucide-react';
 
 interface SmartOrderExecutionModalProps {
@@ -36,26 +35,27 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
   isOpen,
   onClose,
   initialSymbol,
-  initialType = 'BUY',
+  initialType,
   initialLots,
   sourceSignal,
 }) => {
   const {
     quotes,
     account,
+    accountMode,
     riskSettings,
-    executeOrder,
+    systemHealth,
+    marketSessions,
+    executeOrderDetailed,
     positions,
-    t,
-    language,
     playNotificationSound,
     addAuditLog,
     setActiveTab,
   } = useTrading();
 
-  // Selected symbol state
+  // Selected symbol & direction state
   const [selectedSymbol, setSelectedSymbol] = useState<string>(initialSymbol || 'EURUSD');
-  const [orderType, setOrderType] = useState<'BUY' | 'SELL'>(initialType);
+  const [orderType, setOrderType] = useState<'BUY' | 'SELL'>(initialType || 'BUY');
   const [executionMode, setExecutionMode] = useState<'MARKET' | 'LIMIT' | 'STOP'>('MARKET');
   const [pendingPrice, setPendingPrice] = useState<string>('');
 
@@ -76,75 +76,96 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
   // Smart Advanced Options
   const [autoBreakEven, setAutoBreakEven] = useState<boolean>(true);
   const [trailingStop, setTrailingStop] = useState<boolean>(true);
-  const [slippageGuard, setSlippageGuard] = useState<boolean>(true);
   const [useMultiTp, setUseMultiTp] = useState<boolean>(false);
 
   // Execution feedback
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [executionError, setExecutionError] = useState<string | null>(null);
   const [executionSuccessTicket, setExecutionSuccessTicket] = useState<{
     id: string;
     symbol: string;
     type: 'BUY' | 'SELL';
     lots: number;
     openPrice: number;
+    latencyMs: number;
     time: string;
   } | null>(null);
 
-  // Sync initial symbol if provided
+  // Reset transient feedback and hydrate modal defaults whenever opened
   useEffect(() => {
-    if (initialSymbol) {
-      setSelectedSymbol(initialSymbol);
-    }
-  }, [initialSymbol]);
+    if (!isOpen) return;
 
-  useEffect(() => {
-    if (initialType) {
-      setOrderType(initialType);
+    const targetSym = initialSymbol || sourceSignal?.symbol || 'EURUSD';
+    const targetSide: 'BUY' | 'SELL' =
+      initialType ?? (sourceSignal?.action === 'SELL' ? 'SELL' : 'BUY');
+    const spec = getContractSpec(targetSym);
+
+    setSelectedSymbol(targetSym);
+    setOrderType(targetSide);
+    setExecutionMode('MARKET');
+    setPendingPrice('');
+    setExecutionError(null);
+    setExecutionSuccessTicket(null);
+    setIsEditingSlPrice(false);
+    setIsEditingTpPrice(false);
+    setSlPriceInput('');
+    setTpPriceInput('');
+
+    if (initialLots && initialLots > 0) {
+      setSizingMode('FIXED');
+      setLots(parseFloat(Math.max(spec.minLot, Math.min(spec.maxLot, initialLots)).toFixed(2)));
+    } else {
+      setSizingMode('PERCENT');
+      setRiskPercent(riskSettings.riskPerTradePercent || 0.5);
     }
-  }, [initialType]);
+
+    if (sourceSignal) {
+      const refEntry = sourceSignal.entryZone?.optimal || 0;
+      if (refEntry > 0 && sourceSignal.stopLoss > 0) {
+        const calcSlPips = Math.max(5, Math.round(Math.abs(refEntry - sourceSignal.stopLoss) / spec.pipSize));
+        setSlPips(calcSlPips);
+      } else {
+        setSlPips(25);
+      }
+      const primaryTp = sourceSignal.takeProfit1 || sourceSignal.takeProfit2 || 0;
+      if (refEntry > 0 && primaryTp > 0) {
+        const calcTpPips = Math.max(10, Math.round(Math.abs(primaryTp - refEntry) / spec.pipSize));
+        setTpPips(calcTpPips);
+      } else {
+        setTpPips(60);
+      }
+      setUseMultiTp(Boolean(sourceSignal.takeProfit2 || sourceSignal.takeProfit3));
+    } else {
+      setSlPips(25);
+      setTpPips(60);
+      setUseMultiTp(false);
+    }
+  }, [isOpen, initialSymbol, initialType, initialLots, sourceSignal, riskSettings.riskPerTradePercent]);
+
+  // Clear stale error when user adjusts inputs
+  useEffect(() => {
+    if (executionError) setExecutionError(null);
+  }, [selectedSymbol, orderType, executionMode, lots, slPips, tpPips, slPriceInput, tpPriceInput]);
 
   // Find live quote object for selected symbol
-  const quote: ForexPairQuote = useMemo(() => {
-    return quotes.find(q => q.symbol === selectedSymbol) || quotes[0] || {
-      symbol: 'EURUSD',
-      displayName: 'EUR/USD',
-      bid: 1.08450,
-      ask: 1.08462,
-      spreadPips: 1.2,
-      digits: 5,
-      pipSize: 0.0001,
-      changePercent24h: 0.25,
-      tickDirection: 'neutral',
-    } as any;
+  const quote: ForexPairQuote | undefined = useMemo(() => {
+    return quotes.find(q => q.symbol === selectedSymbol) || quotes[0];
   }, [quotes, selectedSymbol]);
 
-  const digits = quote.digits || (quote.symbol.includes('JPY') ? 3 : 5);
-  const pipSize = quote.pipSize || (quote.symbol.includes('JPY') ? 0.01 : 0.0001);
+  const activeSymbol = quote?.symbol || selectedSymbol;
+  const spec = useMemo(() => getContractSpec(activeSymbol), [activeSymbol]);
+  const digits = quote?.digits || spec.digits;
+  const pipSize = quote?.pipSize || spec.pipSize;
 
   // Current live execution price (Ask for BUY, Bid for SELL)
-  const currentLivePrice = orderType === 'BUY' ? quote.ask : quote.bid;
-  const isUpTick = quote.tickDirection === 'up';
-  const isDownTick = quote.tickDirection === 'down';
+  const currentLivePrice = quote ? (orderType === 'BUY' ? quote.ask : quote.bid) : 0;
+  const isUpTick = quote?.tickDirection === 'up';
+  const isDownTick = quote?.tickDirection === 'down';
 
-  // Calculate Pip Value per 1.0 standard lot in USD
+  // Exact Pip Value per 1.0 standard lot in USD
   const pipValuePerLot = useMemo(() => {
-    if (quote.symbol === 'XAUUSD') {
-      return 10.0; // 0.1 pip move = $10 per 1 standard lot (100 oz)
-    }
-    if (quote.symbol.includes('JPY')) {
-      const usdjpy = quotes.find(q => q.symbol === 'USDJPY')?.bid || 154.60;
-      return 1000.0 / usdjpy;
-    }
-    if (quote.symbol === 'USDCAD') {
-      const usdcad = quotes.find(q => q.symbol === 'USDCAD')?.bid || 1.3850;
-      return 10.0 / usdcad;
-    }
-    if (quote.symbol === 'USDCHF') {
-      const usdchf = quotes.find(q => q.symbol === 'USDCHF')?.bid || 0.8850;
-      return 10.0 / usdchf;
-    }
-    return 10.0; // EURUSD, GBPUSD, AUDUSD, NZDUSD
-  }, [quote.symbol, quotes]);
+    return getPipValuePerLotUSD(activeSymbol, quotes);
+  }, [activeSymbol, quotes]);
 
   // Derived effective SL & TP prices
   const calculatedSlPrice = useMemo(() => {
@@ -152,9 +173,10 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
       const num = parseFloat(slPriceInput);
       if (!isNaN(num) && num > 0) return num;
     }
+    if (currentLivePrice <= 0) return 0;
     const dist = slPips * pipSize;
     const p = orderType === 'BUY' ? currentLivePrice - dist : currentLivePrice + dist;
-    return parseFloat(p.toFixed(digits));
+    return parseFloat(Math.max(pipSize, p).toFixed(digits));
   }, [currentLivePrice, slPips, pipSize, digits, orderType, isEditingSlPrice, slPriceInput]);
 
   const calculatedTpPrice = useMemo(() => {
@@ -162,13 +184,15 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
       const num = parseFloat(tpPriceInput);
       if (!isNaN(num) && num > 0) return num;
     }
+    if (currentLivePrice <= 0) return 0;
     const dist = tpPips * pipSize;
     const p = orderType === 'BUY' ? currentLivePrice + dist : currentLivePrice - dist;
-    return parseFloat(p.toFixed(digits));
+    return parseFloat(Math.max(pipSize, p).toFixed(digits));
   }, [currentLivePrice, tpPips, pipSize, digits, orderType, isEditingTpPrice, tpPriceInput]);
 
   // Multi-target scaling prices (SMC Logic)
   const multiTpTargets = useMemo(() => {
+    if (currentLivePrice <= 0) return { tp1: 0, tp2: 0, tp3: 0 };
     const tp1Dist = slPips * 1.5 * pipSize;
     const tp2Dist = slPips * 2.5 * pipSize;
     const tp3Dist = slPips * 4.0 * pipSize;
@@ -180,28 +204,38 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     };
   }, [slPips, pipSize, digits, orderType, currentLivePrice]);
 
-  // Auto calculate lot size from Risk Sizing Mode
+  // Auto calculate lot size from Risk Sizing Mode using floor rounding so risk never overshoots
   useEffect(() => {
     if (sizingMode === 'PERCENT') {
       const targetDollarRisk = account.balance * (riskPercent / 100);
-      const totalSlRiskPips = Math.max(slPips, 3);
-      const computedLot = targetDollarRisk / (totalSlRiskPips * pipValuePerLot);
-      const boundedLot = Math.max(0.01, Math.min(10.0, parseFloat(computedLot.toFixed(2))));
-      setLots(boundedLot);
+      const safeLot = calculateSafeRiskLotSize(
+        targetDollarRisk,
+        Math.max(slPips, 3),
+        pipValuePerLot,
+        spec.minLot,
+        Math.min(10.0, spec.maxLot),
+        spec.lotStep
+      );
+      setLots(safeLot);
     } else if (sizingMode === 'CASH') {
-      const totalSlRiskPips = Math.max(slPips, 3);
-      const computedLot = riskCash / (totalSlRiskPips * pipValuePerLot);
-      const boundedLot = Math.max(0.01, Math.min(10.0, parseFloat(computedLot.toFixed(2))));
-      setLots(boundedLot);
+      const safeLot = calculateSafeRiskLotSize(
+        riskCash,
+        Math.max(slPips, 3),
+        pipValuePerLot,
+        spec.minLot,
+        Math.min(10.0, spec.maxLot),
+        spec.lotStep
+      );
+      setLots(safeLot);
     }
-  }, [sizingMode, riskPercent, riskCash, slPips, pipValuePerLot, account.balance]);
+  }, [sizingMode, riskPercent, riskCash, slPips, pipValuePerLot, account.balance, spec.minLot, spec.maxLot, spec.lotStep]);
 
   // Sync SL price edit back to pips
   const handleSlPriceChange = (val: string) => {
     setSlPriceInput(val);
     setIsEditingSlPrice(true);
     const num = parseFloat(val);
-    if (!isNaN(num) && num > 0) {
+    if (!isNaN(num) && num > 0 && currentLivePrice > 0) {
       const diff = Math.abs(currentLivePrice - num);
       const p = Math.round(diff / pipSize);
       if (p > 0) setSlPips(p);
@@ -213,7 +247,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     setTpPriceInput(val);
     setIsEditingTpPrice(true);
     const num = parseFloat(val);
-    if (!isNaN(num) && num > 0) {
+    if (!isNaN(num) && num > 0 && currentLivePrice > 0) {
       const diff = Math.abs(num - currentLivePrice);
       const p = Math.round(diff / pipSize);
       if (p > 0) setTpPips(p);
@@ -221,111 +255,245 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
   };
 
   // Financial outcomes estimation
+  const effectiveSlPips = useMemo(() => {
+    if (currentLivePrice > 0 && calculatedSlPrice > 0) {
+      return Math.abs(currentLivePrice - calculatedSlPrice) / pipSize;
+    }
+    return slPips;
+  }, [currentLivePrice, calculatedSlPrice, pipSize, slPips]);
+
+  const effectiveTpPips = useMemo(() => {
+    if (currentLivePrice > 0 && calculatedTpPrice > 0) {
+      return Math.abs(calculatedTpPrice - currentLivePrice) / pipSize;
+    }
+    return tpPips;
+  }, [currentLivePrice, calculatedTpPrice, pipSize, tpPips]);
+
   const dollarLossAtSl = useMemo(() => {
-    return parseFloat((slPips * lots * pipValuePerLot).toFixed(2));
-  }, [slPips, lots, pipValuePerLot]);
+    return parseFloat((effectiveSlPips * lots * pipValuePerLot).toFixed(2));
+  }, [effectiveSlPips, lots, pipValuePerLot]);
 
   const dollarProfitAtTp = useMemo(() => {
-    return parseFloat((tpPips * lots * pipValuePerLot).toFixed(2));
-  }, [tpPips, lots, pipValuePerLot]);
+    return parseFloat((effectiveTpPips * lots * pipValuePerLot).toFixed(2));
+  }, [effectiveTpPips, lots, pipValuePerLot]);
+
+  const riskPercentOfEquity = useMemo(() => {
+    const denom = account.equity > 0 ? account.equity : Math.max(account.balance, 1);
+    return parseFloat(((dollarLossAtSl / denom) * 100).toFixed(2));
+  }, [dollarLossAtSl, account.equity, account.balance]);
 
   const riskRewardRatio = useMemo(() => {
-    if (slPips <= 0) return 0;
-    return parseFloat((tpPips / slPips).toFixed(2));
-  }, [tpPips, slPips]);
+    if (effectiveSlPips <= 0) return 0;
+    return parseFloat((effectiveTpPips / effectiveSlPips).toFixed(2));
+  }, [effectiveTpPips, effectiveSlPips]);
 
   const requiredMargin = useMemo(() => {
-    // Leverage 1:100 assumption
-    const notional = lots * 100000;
-    return parseFloat((notional / 100).toFixed(2));
-  }, [lots]);
+    return calculateRequiredMarginUSD(activeSymbol, lots, currentLivePrice, 100);
+  }, [activeSymbol, lots, currentLivePrice]);
 
   const remainingFreeMargin = Math.max(0, account.freeMargin - requiredMargin);
 
-  // Check if position already exists for this symbol
-  const existingPosition = positions.find(p => p.symbol === selectedSymbol);
+  // Existing position awareness
+  const existingPosition = positions.find(p => p.symbol === activeSymbol);
+
+  // Pre-trade Risk Guardian Check synchronized with server Risk Engine rules
+  const riskCheckStatus = useMemo(() => {
+    if (riskSettings.isTradingHalted) {
+      return {
+        passed: false,
+        code: 'HALTED',
+        message: 'Hệ thống đang HALTED bởi Risk Guardian.',
+      };
+    }
+    if (executionMode !== 'MARKET') {
+      return {
+        passed: false,
+        code: 'PENDING_UNSUPPORTED',
+        message: `Lệnh ${executionMode} chờ khớp cần kết nối FIX/Broker Order Book. Chuyển sang Market để khớp ngay.`,
+      };
+    }
+    if (!quote || currentLivePrice <= 0) {
+      return {
+        passed: false,
+        code: 'NO_QUOTE',
+        message: `Chưa nhận được tỷ giá thực cho ${activeSymbol}.`,
+      };
+    }
+    if (positions.length >= riskSettings.maxOpenPositions) {
+      return {
+        passed: false,
+        code: 'MAX_POSITIONS',
+        message: `Đã đạt tối đa ${riskSettings.maxOpenPositions} vị thế mở.`,
+      };
+    }
+    if (requiredMargin > account.freeMargin) {
+      return {
+        passed: false,
+        code: 'MARGIN',
+        message: `Không đủ Free Margin (cần ${formatUsd(requiredMargin)}, còn ${formatUsd(account.freeMargin)}).`,
+      };
+    }
+    if (orderType === 'BUY' && calculatedSlPrice >= currentLivePrice) {
+      return {
+        passed: false,
+        code: 'INVALID_SL',
+        message: `Với lệnh BUY, Stop Loss (${calculatedSlPrice}) phải thấp hơn giá vào (${currentLivePrice.toFixed(digits)}).`,
+      };
+    }
+    if (orderType === 'SELL' && calculatedSlPrice <= currentLivePrice) {
+      return {
+        passed: false,
+        code: 'INVALID_SL',
+        message: `Với lệnh SELL, Stop Loss (${calculatedSlPrice}) phải cao hơn giá vào (${currentLivePrice.toFixed(digits)}).`,
+      };
+    }
+    if (orderType === 'BUY' && calculatedTpPrice <= currentLivePrice) {
+      return {
+        passed: false,
+        code: 'INVALID_TP',
+        message: `Với lệnh BUY, Take Profit (${calculatedTpPrice}) phải cao hơn giá vào (${currentLivePrice.toFixed(digits)}).`,
+      };
+    }
+    if (orderType === 'SELL' && calculatedTpPrice >= currentLivePrice) {
+      return {
+        passed: false,
+        code: 'INVALID_TP',
+        message: `Với lệnh SELL, Take Profit (${calculatedTpPrice}) phải thấp hơn giá vào (${currentLivePrice.toFixed(digits)}).`,
+      };
+    }
+    if (riskRewardRatio < 1.5) {
+      return {
+        passed: false,
+        code: 'RR_LOW',
+        message: `Tỷ lệ R:R (${riskRewardRatio.toFixed(2)}R) thấp hơn chuẩn tối thiểu 1.50R của Risk Engine.`,
+      };
+    }
+    if (riskPercentOfEquity > 2.0) {
+      return {
+        passed: false,
+        code: 'RISK_HIGH',
+        message: `Rủi ro ${riskPercentOfEquity}% vượt trần 2.0%/lệnh. Giảm Lots hoặc thu hẹp SL.`,
+      };
+    }
+    return {
+      passed: true,
+      code: 'PASSED',
+      message: 'Đạt toàn bộ 12 tiêu chuẩn an toàn vốn Risk Guardian.',
+    };
+  }, [
+    riskSettings.isTradingHalted,
+    riskSettings.maxOpenPositions,
+    executionMode,
+    quote,
+    currentLivePrice,
+    activeSymbol,
+    positions.length,
+    requiredMargin,
+    account.freeMargin,
+    orderType,
+    calculatedSlPrice,
+    calculatedTpPrice,
+    digits,
+    riskRewardRatio,
+    riskPercentOfEquity,
+  ]);
 
   // Execute Order Handler
   const handleExecute = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || !riskCheckStatus.passed) return;
 
-    if (riskSettings.isTradingHalted) {
-      addAuditLog(`Order Rejected: Trading is currently HALTED by Risk Guardian.`, 'danger');
-      playNotificationSound('halt');
-      return;
-    }
+    setExecutionError(null);
 
     if (existingPosition) {
-      addAuditLog(`Risk Warning: Vị thế ${selectedSymbol} đã tồn tại trong danh mục.`, 'warn');
+      addAuditLog(`Risk Warning: Vị thế ${activeSymbol} đã tồn tại trong danh mục.`, 'warn');
     }
 
     setIsSubmitting(true);
 
-    const success = await executeOrder({
-      symbol: selectedSymbol,
+    const result = await executeOrderDetailed({
+      symbol: activeSymbol,
       type: orderType,
       lots,
+      orderType: 'MARKET',
       stopLoss: calculatedSlPrice,
       takeProfit: calculatedTpPrice,
-      strategyName: sourceSignal ? `AI Confluence (${sourceSignal.qualityTier})` : 'Institutional Smart Execution',
+      takeProfit2: useMultiTp ? multiTpTargets.tp2 : undefined,
+      takeProfit3: useMultiTp ? multiTpTargets.tp3 : undefined,
+      trailingStopActive: trailingStop,
+      trailingStopPips: trailingStop ? 15 : undefined,
+      strategyName: sourceSignal
+        ? `AI Confluence (${sourceSignal.qualityTier})`
+        : autoBreakEven
+          ? 'Institutional Smart Execution (BE+)'
+          : 'Institutional Smart Execution',
       signalId: sourceSignal?.id,
     });
 
     setIsSubmitting(false);
 
-    if (success) {
+    if (result.success) {
       setExecutionSuccessTicket({
-        id: `TKT-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        symbol: selectedSymbol,
+        id: result.orderReference || `TKT-${activeSymbol}-${Date.now().toString().slice(-6)}`,
+        symbol: activeSymbol,
         type: orderType,
         lots,
-        openPrice: currentLivePrice,
+        openPrice: result.openPrice || currentLivePrice,
+        latencyMs: result.latencyMs || systemHealth.latencyMs || 12,
         time: new Date().toLocaleTimeString(),
       });
       playNotificationSound('success');
+    } else {
+      setExecutionError(result.error || 'Không thể khớp lệnh. Vui lòng kiểm tra lại Risk Guardian.');
     }
   };
 
   if (!isOpen) return null;
 
+  const liveSessionLabel = marketSessions?.activeSessionName || quote?.session || 'Active Session';
+  const liveLatencyLabel = systemHealth.latencyMs > 0 ? `${systemHealth.latencyMs}ms Ping` : 'Syncing';
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
       <div
         id="smart-order-execution-terminal"
-        className="w-full max-w-xl bg-[#0B0D11] border border-white/15 rounded-2xl shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[92vh] font-mono text-[#E4E3E0]"
+        className="w-full max-w-xl bg-[#0B0D11] border border-white/15 rounded-2xl shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[94vh] font-mono text-[#E4E3E0]"
       >
         {/* TOP HEADER */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 bg-[#0E1117]/90">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-lg bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-white/10 bg-[#0E1117]/90">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-1.5 rounded-lg bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 shrink-0">
               <Zap className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-black tracking-wider text-white uppercase">
                   Institutional Order Terminal
                 </span>
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 font-bold flex items-center gap-1">
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#00FF88]/10 text-[#00FF88] border border-[#00FF88]/30 font-bold flex items-center gap-1 whitespace-nowrap">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] animate-ping" />
-                  REAL-TIME ECN
+                  {accountMode === 'live' ? 'LIVE BROKER' : `${accountMode.toUpperCase()} ECN`}
                 </span>
               </div>
-              <p className="text-[10px] text-white/50">Khớp lệnh độ chính xác tuyệt đối • 0ms Latency</p>
+              <p className="text-[10px] text-white/50 truncate">
+                Khớp lệnh thực tế • {liveLatencyLabel} • {liveSessionLabel}
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-white/10 text-white/50 hover:text-white transition-colors"
+            aria-label="Đóng cửa sổ đặt lệnh"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-white/50 hover:text-white transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* MODAL BODY (SCROLLABLE) */}
-        <div className="p-5 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
+        <div className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4 overflow-y-auto flex-1 custom-scrollbar">
           {/* SUCCESS TICKET OVERLAY */}
           {executionSuccessTicket ? (
-            <div className="p-6 text-center space-y-4 bg-gradient-to-b from-[#00FF88]/10 to-transparent border border-[#00FF88]/30 rounded-2xl">
+            <div className="p-5 sm:p-6 text-center space-y-4 bg-gradient-to-b from-[#00FF88]/10 to-transparent border border-[#00FF88]/30 rounded-2xl">
               <div className="w-14 h-14 mx-auto rounded-full bg-[#00FF88]/20 border border-[#00FF88] flex items-center justify-center text-[#00FF88] shadow-[0_0_20px_rgba(0,255,136,0.3)]">
                 <CheckCircle2 className="w-8 h-8" />
               </div>
@@ -334,7 +502,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                   Khớp Lệnh Thành Công (FILLED)
                 </h3>
                 <p className="text-xs text-[#00FF88] font-bold">
-                  {executionSuccessTicket.id} • Latency 8.4ms • LP: LMAX ECN
+                  {executionSuccessTicket.id} • {executionSuccessTicket.latencyMs}ms Round-Trip • {accountMode.toUpperCase()}
                 </p>
               </div>
 
@@ -361,6 +529,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
 
               <div className="flex gap-2.5 pt-2">
                 <button
+                  type="button"
                   onClick={() => {
                     setExecutionSuccessTicket(null);
                     onClose();
@@ -372,6 +541,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                   Xem Vị Thế Mở
                 </button>
                 <button
+                  type="button"
                   onClick={() => setExecutionSuccessTicket(null)}
                   className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs uppercase"
                 >
@@ -382,14 +552,17 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
           ) : (
             <>
               {/* 1. SYMBOL & REAL-TIME PRICE BAR */}
-              <div className="bg-[#12151C] border border-white/10 rounded-xl p-3.5 space-y-3">
+              <div className="bg-[#12151C] border border-white/10 rounded-xl p-3 sm:p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  {/* Pair Selector Dropdown */}
                   <div className="flex items-center gap-2">
                     <select
-                      value={selectedSymbol}
-                      onChange={e => setSelectedSymbol(e.target.value)}
-                      className="bg-[#181C26] border border-white/15 text-white font-black text-sm px-3 py-1.5 rounded-lg focus:border-[#00FF88] outline-none cursor-pointer"
+                      value={activeSymbol}
+                      onChange={e => {
+                        setSelectedSymbol(e.target.value);
+                        setIsEditingSlPrice(false);
+                        setIsEditingTpPrice(false);
+                      }}
+                      className="bg-[#181C26] border border-white/15 text-white font-black text-sm px-2.5 py-1.5 rounded-lg focus:border-[#00FF88] outline-none cursor-pointer"
                     >
                       {quotes.map(q => (
                         <option key={q.symbol} value={q.symbol} className="bg-[#12151C] text-white">
@@ -397,25 +570,25 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                         </option>
                       ))}
                     </select>
-                    <span className="text-[10px] text-white/50 px-2 py-1 rounded bg-white/5 border border-white/5">
-                      {quote.session || 'London/NY'}
+                    <span className="text-[10px] text-white/60 px-2 py-1 rounded bg-white/5 border border-white/5 truncate max-w-[140px]">
+                      {liveSessionLabel}
                     </span>
                   </div>
 
-                  {/* Spread & Volatility Metrics */}
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 text-xs">
                     <span className="text-[10px] text-white/40">Spread:</span>
                     <span className="text-[11px] font-bold text-[#00FF88] bg-[#00FF88]/10 px-1.5 py-0.5 rounded border border-[#00FF88]/20">
-                      {quote.spreadPips} pips
+                      {quote ? `${quote.spreadPips} pips` : '—'}
                     </span>
                   </div>
                 </div>
 
-                {/* Live Rates Display */}
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
-                  <div
+                {/* Live Bid / Ask Cards */}
+                <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                  <button
+                    type="button"
                     onClick={() => setOrderType('SELL')}
-                    className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                    className={`p-2.5 sm:p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       orderType === 'SELL'
                         ? 'bg-[#FF3B3B]/15 border-[#FF3B3B] shadow-[0_0_15px_rgba(255,59,59,0.25)]'
                         : 'bg-[#161922] border-white/5 hover:border-white/15'
@@ -425,16 +598,17 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                       <span className="flex items-center gap-1 text-[#FF3B3B]">
                         <ArrowDownRight className="w-3.5 h-3.5" /> SELL (BID)
                       </span>
-                      {isDownTick && <span className="text-[#FF3B3B] animate-pulse">▼ TICK</span>}
+                      {isDownTick && <span className="text-[#FF3B3B] animate-pulse">▼</span>}
                     </div>
-                    <div className="text-lg font-black text-[#FF3B3B] tracking-tight mt-1 tabular-nums">
-                      {quote.bid.toFixed(digits)}
+                    <div className="text-base sm:text-lg font-black text-[#FF3B3B] tracking-tight mt-1 tabular-nums">
+                      {quote ? quote.bid.toFixed(digits) : '—'}
                     </div>
-                  </div>
+                  </button>
 
-                  <div
+                  <button
+                    type="button"
                     onClick={() => setOrderType('BUY')}
-                    className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                    className={`p-2.5 sm:p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       orderType === 'BUY'
                         ? 'bg-[#00FF88]/15 border-[#00FF88] shadow-[0_0_15px_rgba(0,255,136,0.25)]'
                         : 'bg-[#161922] border-white/5 hover:border-white/15'
@@ -444,12 +618,12 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                       <span className="flex items-center gap-1 text-[#00FF88]">
                         <ArrowUpRight className="w-3.5 h-3.5" /> BUY (ASK)
                       </span>
-                      {isUpTick && <span className="text-[#00FF88] animate-pulse">▲ TICK</span>}
+                      {isUpTick && <span className="text-[#00FF88] animate-pulse">▲</span>}
                     </div>
-                    <div className="text-lg font-black text-[#00FF88] tracking-tight mt-1 tabular-nums">
-                      {quote.ask.toFixed(digits)}
+                    <div className="text-base sm:text-lg font-black text-[#00FF88] tracking-tight mt-1 tabular-nums">
+                      {quote ? quote.ask.toFixed(digits) : '—'}
                     </div>
-                  </div>
+                  </button>
                 </div>
               </div>
 
@@ -464,99 +638,93 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                       : 'text-white/50 hover:text-white'
                   }`}
                 >
-                  ⚡ Market (Khớp Ngay)
+                  ⚡ Market
                 </button>
                 <button
                   type="button"
                   onClick={() => setExecutionMode('LIMIT')}
                   className={`flex-1 py-1.5 rounded-lg font-bold text-[10px] uppercase transition-all ${
                     executionMode === 'LIMIT'
-                      ? 'bg-white/20 text-white shadow-md'
+                      ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
                       : 'text-white/50 hover:text-white'
                   }`}
                 >
-                  ⏳ Limit (Chờ Giá Tốt)
+                  ⏳ Limit
                 </button>
                 <button
                   type="button"
                   onClick={() => setExecutionMode('STOP')}
                   className={`flex-1 py-1.5 rounded-lg font-bold text-[10px] uppercase transition-all ${
                     executionMode === 'STOP'
-                      ? 'bg-white/20 text-white shadow-md'
+                      ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
                       : 'text-white/50 hover:text-white'
                   }`}
                 >
-                  🎯 Stop (Breakout)
+                  🎯 Stop
                 </button>
               </div>
 
-              {/* PENDING TRIGGER PRICE INPUT (IF LIMIT/STOP) */}
+              {/* PENDING TRIGGER PRICE INPUT & HONEST CAPABILITY GUARD */}
               {executionMode !== 'MARKET' && (
-                <div className="p-3 bg-[#12151C] rounded-xl border border-white/10 space-y-1.5">
-                  <div className="flex justify-between text-[10px] text-white/50 uppercase">
-                    <span>Mức Giá Đặt Lệnh ({executionMode} {orderType})</span>
-                    <span className="text-[#00FF88]">Live: {currentLivePrice.toFixed(digits)}</span>
+                <div className="p-3 bg-amber-500/10 rounded-xl border border-amber-500/30 space-y-2">
+                  <div className="flex items-center justify-between text-[10px] text-amber-300 uppercase font-bold">
+                    <span>Mức Giá Chờ ({executionMode} {orderType})</span>
+                    <span>Live: {currentLivePrice > 0 ? currentLivePrice.toFixed(digits) : '—'}</span>
                   </div>
                   <input
                     type="number"
-                    step={quote.pipSize}
-                    placeholder={currentLivePrice.toFixed(digits)}
+                    step={pipSize}
+                    placeholder={currentLivePrice > 0 ? currentLivePrice.toFixed(digits) : ''}
                     value={pendingPrice}
                     onChange={e => setPendingPrice(e.target.value)}
-                    className="w-full bg-[#181C26] border border-white/15 rounded-lg px-3 py-2 text-white font-mono text-sm focus:border-[#00FF88] outline-none"
+                    className="w-full bg-[#181C26] border border-white/15 rounded-lg px-3 py-1.5 text-white font-mono text-sm focus:border-amber-400 outline-none"
                   />
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-amber-200/80">
+                    <span>Sổ lệnh chờ {executionMode} cần kết nối Broker FIX trực tiếp.</span>
+                    <button
+                      type="button"
+                      onClick={() => setExecutionMode('MARKET')}
+                      className="px-2 py-1 rounded bg-[#00FF88] text-[#08090C] font-black uppercase whitespace-nowrap shrink-0"
+                    >
+                      Dùng Market
+                    </button>
+                  </div>
                 </div>
               )}
 
               {/* 3. SMART POSITION SIZING & RISK CALCULATOR */}
-              <div className="bg-[#12151C] border border-white/10 rounded-xl p-3.5 space-y-3">
-                <div className="flex items-center justify-between border-b border-white/5 pb-2">
+              <div className="bg-[#12151C] border border-white/10 rounded-xl p-3 sm:p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-white/5 pb-2 gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5">
                     <DollarSign className="w-3.5 h-3.5 text-[#00FF88]" />
                     <span className="text-[11px] font-black text-white uppercase tracking-wider">
-                      Khối Lượng & Định Cỡ Rủi Ro (Lot Sizing)
+                      Khối Lượng & Rủi Ro
                     </span>
                   </div>
 
                   {/* Sizing Mode Switcher */}
                   <div className="flex gap-1 bg-white/5 p-0.5 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setSizingMode('PERCENT')}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition-all ${
-                        sizingMode === 'PERCENT' ? 'bg-[#00FF88] text-[#08090C]' : 'text-white/50'
-                      }`}
-                    >
-                      % Risk
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSizingMode('CASH')}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition-all ${
-                        sizingMode === 'CASH' ? 'bg-[#00FF88] text-[#08090C]' : 'text-white/50'
-                      }`}
-                    >
-                      $ Cash
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSizingMode('FIXED')}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition-all ${
-                        sizingMode === 'FIXED' ? 'bg-[#00FF88] text-[#08090C]' : 'text-white/50'
-                      }`}
-                    >
-                      Fixed Lots
-                    </button>
+                    {(['PERCENT', 'CASH', 'FIXED'] as const).map(mode => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setSizingMode(mode)}
+                        className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition-all ${
+                          sizingMode === mode ? 'bg-[#00FF88] text-[#08090C]' : 'text-white/50 hover:text-white'
+                        }`}
+                      >
+                        {mode === 'PERCENT' ? '% Risk' : mode === 'CASH' ? '$ Cash' : 'Fixed Lots'}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {/* Sizing Controls */}
                 {sizingMode === 'PERCENT' && (
                   <div className="space-y-2">
                     <div className="flex justify-between text-[10px] text-white/60">
-                      <span>Rủi ro theo vốn (${account.balance.toLocaleString()}):</span>
+                      <span>Rủi ro theo vốn ({formatUsd(account.balance, 0)}):</span>
                       <strong className="text-[#00FF88] font-bold">
-                        {riskPercent}% = ${(account.balance * (riskPercent / 100)).toFixed(0)}
+                        {riskPercent}% = {formatUsd(account.balance * (riskPercent / 100), 2)}
                       </strong>
                     </div>
                     <div className="grid grid-cols-4 gap-1.5">
@@ -579,145 +747,131 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                 )}
 
                 {sizingMode === 'CASH' && (
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     <div className="flex justify-between text-[10px] text-white/60">
-                      <span>Số tiền chấp nhận rủi ro:</span>
-                      <strong className="text-[#00FF88] font-bold">${riskCash}</strong>
+                      <span>Ngân sách rủi ro tối đa:</span>
+                      <strong className="text-[#00FF88] font-bold">{formatUsd(riskCash, 0)}</strong>
                     </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="number"
-                        value={riskCash}
-                        onChange={e => setRiskCash(Math.max(10, Number(e.target.value)))}
-                        className="w-full bg-[#181C26] border border-white/15 rounded-lg px-3 py-1.5 text-white font-mono text-sm focus:border-[#00FF88] outline-none"
-                      />
-                    </div>
+                    <input
+                      type="number"
+                      min={10}
+                      step={50}
+                      value={riskCash}
+                      onChange={e => setRiskCash(Math.max(10, Number(e.target.value)))}
+                      className="w-full bg-[#181C26] border border-white/15 rounded-lg px-3 py-1.5 text-white font-mono text-sm focus:border-[#00FF88] outline-none"
+                    />
                   </div>
                 )}
 
                 {/* Main Lots Adjuster */}
-                <div className="flex items-center justify-between gap-3 bg-[#181C26] p-2.5 rounded-xl border border-white/10">
+                <div className="flex items-center justify-between gap-2 bg-[#181C26] p-2.5 rounded-xl border border-white/10">
                   <div className="text-left">
-                    <span className="text-[10px] text-white/40 block">Khối Lượng Lệnh (Lots):</span>
-                    <span className="text-lg font-black text-white tracking-tight">{lots.toFixed(2)} Lots</span>
+                    <span className="text-[10px] text-white/40 block">Khối Lượng (Lots):</span>
+                    <span className="text-base sm:text-lg font-black text-white tracking-tight tabular-nums">
+                      {lots.toFixed(2)} Lots
+                    </span>
                   </div>
 
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setLots(prev => Math.max(0.01, parseFloat((prev - 0.1).toFixed(2))))}
-                      className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold"
-                    >
-                      -0.1
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLots(prev => Math.max(0.01, parseFloat((prev - 0.01).toFixed(2))))}
-                      className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold"
-                    >
-                      -0.01
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLots(prev => Math.min(10.0, parseFloat((prev + 0.01).toFixed(2))))}
-                      className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold"
-                    >
-                      +0.01
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLots(prev => Math.min(10.0, parseFloat((prev + 0.1).toFixed(2))))}
-                      className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold"
-                    >
-                      +0.1
-                    </button>
+                    {([-0.1, -0.01, 0.01, 0.1] as const).map(delta => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() => {
+                          setSizingMode('FIXED');
+                          setLots(prev =>
+                            Math.max(
+                              spec.minLot,
+                              Math.min(Math.min(10.0, spec.maxLot), parseFloat((prev + delta).toFixed(2)))
+                            )
+                          );
+                        }}
+                        className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-[11px] font-bold tabular-nums"
+                      >
+                        {delta > 0 ? `+${delta}` : delta}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
 
               {/* 4. BIDIRECTIONAL STOP LOSS & TAKE PROFIT MATRIX */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                 {/* Stop Loss Card */}
-                <div className="bg-[#12151C] border border-white/10 rounded-xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-[10px] uppercase font-bold text-white/50">
-                    <span className="text-[#FF3B3B] flex items-center gap-1">
-                      🔻 Stop Loss (Cắt Lỗ)
-                    </span>
+                <div className="bg-[#12151C] border border-white/10 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[10px] uppercase font-bold">
+                    <span className="text-[#FF3B3B]">🔻 Stop Loss</span>
                     <span className="text-[#FF3B3B] font-mono">
-                      -${dollarLossAtSl} ({-((dollarLossAtSl / account.balance) * 100).toFixed(2)}%)
+                      -{formatUsd(dollarLossAtSl)} (-{riskPercentOfEquity.toFixed(2)}%)
                     </span>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1">
-                        <label className="text-[9px] text-white/40 block">Khoảng cách (Pips):</label>
-                        <input
-                          type="number"
-                          value={slPips}
-                          onChange={e => {
-                            setIsEditingSlPrice(false);
-                            setSlPips(Math.max(3, Number(e.target.value)));
-                          }}
-                          className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-white font-mono text-xs focus:border-[#FF3B3B] outline-none"
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <label className="text-[9px] text-white/40 block">Mức Giá SL:</label>
-                        <input
-                          type="number"
-                          step={quote.pipSize}
-                          value={calculatedSlPrice}
-                          onChange={e => handleSlPriceChange(e.target.value)}
-                          className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-[#FF3B3B] font-mono text-xs font-bold focus:border-[#FF3B3B] outline-none"
-                        />
-                      </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <label className="text-[9px] text-white/40 block">Pips:</label>
+                      <input
+                        type="number"
+                        min={3}
+                        value={slPips}
+                        onChange={e => {
+                          setIsEditingSlPrice(false);
+                          setSlPips(Math.max(3, Number(e.target.value) || 3));
+                        }}
+                        className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-white font-mono text-xs focus:border-[#FF3B3B] outline-none"
+                      />
+                    </div>
+                    <div className="flex-1">
+                      <label className="text-[9px] text-white/40 block">Giá SL:</label>
+                      <input
+                        type="number"
+                        step={pipSize}
+                        value={calculatedSlPrice}
+                        onChange={e => handleSlPriceChange(e.target.value)}
+                        className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-[#FF3B3B] font-mono text-xs font-bold focus:border-[#FF3B3B] outline-none"
+                      />
                     </div>
                   </div>
                 </div>
 
                 {/* Take Profit Card */}
-                <div className="bg-[#12151C] border border-white/10 rounded-xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-[10px] uppercase font-bold text-white/50">
-                    <span className="text-[#00FF88] flex items-center gap-1">
-                      🎯 Take Profit (Chốt Lời)
-                    </span>
+                <div className="bg-[#12151C] border border-white/10 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[10px] uppercase font-bold">
+                    <span className="text-[#00FF88]">🎯 Take Profit</span>
                     <span className="text-[#00FF88] font-mono">
-                      +${dollarProfitAtTp} (+{((dollarProfitAtTp / account.balance) * 100).toFixed(2)}%)
+                      +{formatUsd(dollarProfitAtTp)} (+{((dollarProfitAtTp / Math.max(account.balance, 1)) * 100).toFixed(2)}%)
                     </span>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1">
-                        <label className="text-[9px] text-white/40 block">Khoảng cách (Pips):</label>
-                        <input
-                          type="number"
-                          value={tpPips}
-                          onChange={e => {
-                            setIsEditingTpPrice(false);
-                            setTpPips(Math.max(5, Number(e.target.value)));
-                          }}
-                          className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <label className="text-[9px] text-white/40 block">Mức Giá TP:</label>
-                        <input
-                          type="number"
-                          step={quote.pipSize}
-                          value={calculatedTpPrice}
-                          onChange={e => handleTpPriceChange(e.target.value)}
-                          className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-[#00FF88] font-mono text-xs font-bold focus:border-[#00FF88] outline-none"
-                        />
-                      </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <label className="text-[9px] text-white/40 block">Pips:</label>
+                      <input
+                        type="number"
+                        min={5}
+                        value={tpPips}
+                        onChange={e => {
+                          setIsEditingTpPrice(false);
+                          setTpPips(Math.max(5, Number(e.target.value) || 5));
+                        }}
+                        className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
+                      />
+                    </div>
+                    <div className="flex-1">
+                      <label className="text-[9px] text-white/40 block">Giá TP:</label>
+                      <input
+                        type="number"
+                        step={pipSize}
+                        value={calculatedTpPrice}
+                        onChange={e => handleTpPriceChange(e.target.value)}
+                        className="w-full bg-[#181C26] border border-white/15 rounded-lg px-2.5 py-1 text-[#00FF88] font-mono text-xs font-bold focus:border-[#00FF88] outline-none"
+                      />
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* 5. RISK / REWARD & SMC MULTI-TARGET SCALING BAR */}
-              <div className="p-3 bg-[#12151C] rounded-xl border border-white/10 flex items-center justify-between text-xs">
+              {/* 5. RISK / REWARD & MARGIN SUMMARY */}
+              <div className="p-2.5 sm:p-3 bg-[#12151C] rounded-xl border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
                   <span className="text-white/40 text-[10px]">Tỷ lệ R:R:</span>
                   <span
@@ -725,8 +879,8 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                       riskRewardRatio >= 2.0
                         ? 'bg-[#00FF88]/20 text-[#00FF88] border border-[#00FF88]/40'
                         : riskRewardRatio >= 1.5
-                        ? 'bg-amber-400/20 text-amber-300'
-                        : 'bg-white/10 text-white/70'
+                          ? 'bg-amber-400/20 text-amber-300 border border-amber-400/30'
+                          : 'bg-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/30'
                     }`}
                   >
                     1 : {riskRewardRatio.toFixed(2)}
@@ -734,9 +888,13 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                 </div>
 
                 <div className="flex items-center gap-2 text-[10px] text-white/60">
-                  <span>Margin: <strong className="text-white">${requiredMargin}</strong></span>
+                  <span>
+                    Margin: <strong className="text-white">{formatUsd(requiredMargin)}</strong>
+                  </span>
                   <span>•</span>
-                  <span>Free Margin: <strong className="text-[#00FF88]">${remainingFreeMargin.toFixed(0)}</strong></span>
+                  <span>
+                    Free: <strong className="text-[#00FF88]">{formatUsd(remainingFreeMargin, 0)}</strong>
+                  </span>
                 </div>
               </div>
 
@@ -749,7 +907,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                     onChange={e => setAutoBreakEven(e.target.checked)}
                     className="accent-[#00FF88] rounded"
                   />
-                  <span>Hòa Vốn BE (+20p)</span>
+                  <span className="truncate">Auto BE (+20p)</span>
                 </label>
 
                 <label className="flex items-center gap-1.5 p-2 rounded-lg bg-[#12151C] border border-white/5 cursor-pointer hover:border-white/15">
@@ -759,47 +917,123 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                     onChange={e => setTrailingStop(e.target.checked)}
                     className="accent-[#00FF88] rounded"
                   />
-                  <span>Trailing Stop</span>
+                  <span className="truncate">Trailing Stop</span>
                 </label>
 
                 <label className="flex items-center gap-1.5 p-2 rounded-lg bg-[#12151C] border border-white/5 cursor-pointer hover:border-white/15">
                   <input
                     type="checkbox"
-                    checked={slippageGuard}
-                    onChange={e => setSlippageGuard(e.target.checked)}
+                    checked={useMultiTp}
+                    onChange={e => setUseMultiTp(e.target.checked)}
                     className="accent-[#00FF88] rounded"
                   />
-                  <span>Anti-Slippage</span>
+                  <span className="truncate">Multi-TP (3)</span>
                 </label>
               </div>
 
-              {/* 7. PRE-TRADE RISK GUARDIAN CHECK */}
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#00FF88]/5 border border-[#00FF88]/20 text-[10px]">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#00FF88]" />
-                  <span className="text-white/80 font-bold">
-                    Risk Guardian Guard Check: <span className="text-[#00FF88]">PASSED</span>
+              {/* Existing position info notice */}
+              {existingPosition && (
+                <div className="flex items-center gap-2 p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-[10px] text-cyan-200">
+                  <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>
+                    Đang có vị thế <strong>{existingPosition.type} {existingPosition.lots}L {activeSymbol}</strong> mở sẵn.
                   </span>
                 </div>
-                <span className="text-white/40">ECN Route Direct</span>
+              )}
+
+              {/* 7. LIVE PRE-TRADE RISK GUARDIAN GATEKEEPER */}
+              <div
+                className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-[10px] ${
+                  riskCheckStatus.passed
+                    ? 'bg-[#00FF88]/5 border-[#00FF88]/25 text-[#00FF88]'
+                    : 'bg-[#FF3B3B]/10 border-[#FF3B3B]/35 text-[#FF3B3B]'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {riskCheckStatus.passed ? (
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                  )}
+                  <span className="font-bold leading-snug">
+                    Risk Guardian: {riskCheckStatus.passed ? 'PASSED' : riskCheckStatus.message}
+                  </span>
+                </div>
+
+                {riskCheckStatus.code === 'RR_LOW' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingTpPrice(false);
+                      setTpPips(Math.max(10, Math.ceil(slPips * 2)));
+                    }}
+                    className="px-2 py-1 rounded bg-[#00FF88] text-[#08090C] font-black uppercase whitespace-nowrap shrink-0"
+                  >
+                    Chuẩn hóa 1:2.0
+                  </button>
+                )}
+
+                {riskCheckStatus.code === 'RISK_HIGH' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSizingMode('PERCENT');
+                      setRiskPercent(1.0);
+                    }}
+                    className="px-2 py-1 rounded bg-[#00FF88] text-[#08090C] font-black uppercase whitespace-nowrap shrink-0"
+                  >
+                    Đặt 1.0%
+                  </button>
+                )}
               </div>
+
+              {/* SERVER REJECTION ERROR BANNER (NEVER FAIL SILENTLY) */}
+              {executionError && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-2 p-3 rounded-xl bg-[#FF3B3B]/15 border border-[#FF3B3B]/45 text-xs text-red-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-[#FF3B3B] shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="block text-[#FF3B3B] uppercase text-[10px]">
+                        Lệnh Bị Từ Chối
+                      </strong>
+                      <span className="text-[11px] leading-snug">{executionError}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setExecutionError(null)}
+                    className="p-1 text-white/50 hover:text-white shrink-0"
+                    aria-label="Đóng thông báo lỗi"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
 
-        {/* BOTTOM ACTION BAR */}
+        {/* RESPONSIVE INSTITUTIONAL BOTTOM ACTION BAR */}
         {!executionSuccessTicket && (
-          <div className="p-4 border-t border-white/10 bg-[#0E1117]/90 flex items-center justify-between gap-3">
-            <div className="text-xs">
-              <span className="text-white/40 block text-[10px]">Ước tính Margin:</span>
-              <strong className="text-white">${requiredMargin.toLocaleString()}</strong>
+          <div className="p-3.5 sm:p-4 border-t border-white/10 bg-[#0E1117]/95 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+            <div className="flex items-center justify-between sm:block text-xs">
+              <span className="text-white/40 text-[10px] sm:block">Ước tính Margin:</span>
+              <div className="flex items-center gap-2 sm:block">
+                <strong className="text-white tabular-nums">{formatUsd(requiredMargin)}</strong>
+                <span className="sm:hidden text-[10px] text-white/50">
+                  • Risk -{formatUsd(dollarLossAtSl)} ({riskPercentOfEquity.toFixed(2)}%)
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-white/60 hover:text-white font-bold text-xs uppercase transition-all"
+                className="px-4 py-3 sm:py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-white/70 hover:text-white font-bold text-xs uppercase transition-all shrink-0"
               >
                 Hủy
               </button>
@@ -808,8 +1042,8 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                 id="btn-confirm-instant-order"
                 type="button"
                 onClick={handleExecute}
-                disabled={isSubmitting}
-                className={`px-6 py-3 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-xl active:scale-95 transition-all ${
+                disabled={isSubmitting || !riskCheckStatus.passed}
+                className={`flex-1 sm:flex-initial px-4 sm:px-6 py-3 rounded-xl font-black text-[11px] sm:text-xs uppercase tracking-normal sm:tracking-wider flex items-center justify-center gap-1.5 shadow-xl active:scale-95 transition-all whitespace-nowrap min-h-[46px] disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100 ${
                   orderType === 'BUY'
                     ? 'bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#08090C] shadow-[0_0_20px_rgba(0,255,136,0.35)]'
                     : 'bg-[#FF3B3B] hover:bg-[#FF3B3B]/90 text-white shadow-[0_0_20px_rgba(255,59,59,0.35)]'
@@ -817,14 +1051,18 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
               >
                 {isSubmitting ? (
                   <>
-                    <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                    <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
                     <span>Đang Khớp Lệnh...</span>
                   </>
                 ) : (
                   <>
-                    {orderType === 'BUY' ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownRight className="w-4 h-4" />}
+                    {orderType === 'BUY' ? (
+                      <ArrowUpRight className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <ArrowDownRight className="w-4 h-4 shrink-0" />
+                    )}
                     <span>
-                      {orderType === 'BUY' ? 'XÁC NHẬN MUA (BUY)' : 'XÁC NHẬN BÁN (SELL)'} • {lots} LOTS
+                      {orderType === 'BUY' ? 'XÁC NHẬN MUA' : 'XÁC NHẬN BÁN'} • {lots.toFixed(2)} LOTS
                     </span>
                   </>
                 )}

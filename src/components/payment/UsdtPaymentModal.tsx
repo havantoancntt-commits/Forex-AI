@@ -9,6 +9,7 @@ import {
   PlanKey,
 } from '../../context/AuthAndPaymentContext';
 import { VipCountdownCard } from '../common/VipCountdownCard';
+import { useSyncedSecondNow, pad2 } from '../../utils/countdownClock';
 import {
   X,
   Copy,
@@ -58,29 +59,27 @@ export const UsdtPaymentModal: React.FC = () => {
   const [fromAddressInput, setFromAddressInput] = useState('');
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditMessage, setAuditMessage] = useState<{ type: 'success' | 'error' | 'warning' | 'info'; text: string } | null>(null);
-  const [timeLeftSeconds, setTimeLeftSeconds] = useState<number>(3600);
   const [showQrExpanded, setShowQrExpanded] = useState<boolean>(false);
 
   const pollingRef = useRef<NodeJS.Timeout | null>(null);
+  const expiredPolledOrderIdRef = useRef<string | null>(null);
 
-  // Expiration countdown timer
+  const isOrderActive = Boolean(
+    isPaymentModalOpen && activeOrder && activeOrder.status !== 'PAID' && activeOrder.status !== 'EXPIRED'
+  );
+  const nowMs = useSyncedSecondNow(isOrderActive);
+  const timeLeftSeconds = activeOrder
+    ? Math.max(0, Math.floor((activeOrder.expiresAt - nowMs) / 1000))
+    : 3600;
+
+  // Trigger status sync once when order reaches expiration boundary
   useEffect(() => {
-    if (!activeOrder || activeOrder.status === 'PAID' || activeOrder.status === 'EXPIRED') return;
-
-    const updateTimer = () => {
-      const remainingMs = Math.max(0, activeOrder.expiresAt - Date.now());
-      const remainingSec = Math.floor(remainingMs / 1000);
-      setTimeLeftSeconds(remainingSec);
-
-      if (remainingSec <= 0 && activeOrder.status === 'PENDING') {
-        pollOrderStatus(activeOrder.orderId);
-      }
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
-  }, [activeOrder, pollOrderStatus]);
+    if (!activeOrder || activeOrder.status !== 'PENDING') return;
+    if (timeLeftSeconds <= 0 && expiredPolledOrderIdRef.current !== activeOrder.orderId) {
+      expiredPolledOrderIdRef.current = activeOrder.orderId;
+      pollOrderStatus(activeOrder.orderId);
+    }
+  }, [activeOrder, timeLeftSeconds, pollOrderStatus]);
 
   // Real-time status polling when waiting on an active order
   useEffect(() => {
@@ -173,9 +172,10 @@ export const UsdtPaymentModal: React.FC = () => {
   };
 
   const formatMinutes = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
     const s = seconds % 60;
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    return h > 0 ? `${pad2(h)}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
   };
 
   // Subscription Tiers
@@ -547,7 +547,7 @@ export const UsdtPaymentModal: React.FC = () => {
                 </div>
 
                 {/* Expiration Timer */}
-                <div className="bg-black/50 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5 font-mono text-xs text-amber-400">
+                <div className="bg-black/50 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5 font-mono text-xs text-amber-400 tabular-nums">
                   <Clock className="w-3.5 h-3.5" />
                   <span>{formatMinutes(timeLeftSeconds)}</span>
                 </div>

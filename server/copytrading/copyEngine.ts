@@ -1,4 +1,6 @@
 import { copyTradingDb } from './db';
+import { marketDataProvider, PAIR_CONFIGS } from '../domain/market/marketDataProvider';
+import { currencyConversionService } from '../domain/market/currencyConversionService';
 import {
   SignalIngestPayload,
   LiveCopiedPosition,
@@ -98,19 +100,18 @@ export class CopyTradingEngine {
           calculatedLots = Math.max(0.01, Number((payload.lots * ratio).toFixed(2)));
         }
 
-        // Simulate ultra-low ECN latency slippage (0.1 to 0.4 pips)
-        const slippagePips = Number((0.1 + Math.random() * 0.3).toFixed(1));
+        // Determine real entry price & real spread delta from live market feed when available
+        const liveQuote = marketDataProvider.getQuote(payload.symbol, 'LIVE');
+        const cfg = PAIR_CONFIGS[payload.symbol];
+        const digits = cfg?.digits ?? (payload.symbol.includes('JPY') ? 3 : payload.symbol.includes('XAU') ? 2 : 5);
+        const pipMult = cfg?.pipMultiplier ?? (payload.symbol.includes('JPY') ? 100 : payload.symbol.includes('XAU') ? 10 : 10000);
+
+        const userEntryPrice = liveQuote && liveQuote.bid > 0 && liveQuote.ask > 0
+          ? (payload.type === 'BUY' ? liveQuote.ask : liveQuote.bid)
+          : payload.price;
+
+        const slippagePips = Number((Math.abs(userEntryPrice - payload.price) * pipMult).toFixed(1));
         totalSlippage += slippagePips;
-
-        const isJpy = payload.symbol.includes('JPY');
-        const isGold = payload.symbol.includes('XAU');
-        const pipValue = isJpy ? 0.01 : isGold ? 0.1 : 0.0001;
-        const slippagePriceDiff = slippagePips * pipValue;
-
-        const userEntryPrice =
-          payload.type === 'BUY'
-            ? payload.price + slippagePriceDiff
-            : payload.price - slippagePriceDiff;
 
         // Create Copied Position
         const copiedPos: LiveCopiedPosition = {
@@ -128,8 +129,8 @@ export class CopyTradingEngine {
           masterLots: payload.lots,
           userLots: calculatedLots,
           masterEntryPrice: payload.price,
-          userEntryPrice: Number(userEntryPrice.toFixed(isJpy ? 3 : isGold ? 2 : 5)),
-          currentPrice: payload.price,
+          userEntryPrice: Number(userEntryPrice.toFixed(digits)),
+          currentPrice: Number(userEntryPrice.toFixed(digits)),
           stopLoss: sub.copyStopLoss ? payload.stopLoss : undefined,
           takeProfit: sub.copyTakeProfit ? payload.takeProfit : undefined,
           pnlUSD: 0,
@@ -200,41 +201,40 @@ export class CopyTradingEngine {
   }
 
   /**
-   * Background price tick loop to calculate mark-to-market live PnL & enforce Stop Losses / Trailing DD
+   * Background price tick loop synchronized to real live quotes from marketDataProvider
    */
   private startPriceSyncLoop() {
-    if (this.isTickLoopRunning) return;
+    if (this.isTickLoopRunning || process.env.VITEST) return;
     this.isTickLoopRunning = true;
 
-    setInterval(() => {
+    const timer = setInterval(() => {
       try {
         const activePositions = copyTradingDb.getAllActiveCopiedPositions();
         if (activePositions.length === 0) return;
 
-        let stateChanged = false;
-
         for (const pos of activePositions) {
-          // Micro price fluctuation
-          const isJpy = pos.symbol.includes('JPY');
-          const isGold = pos.symbol.includes('XAU');
-          const pipSize = isJpy ? 0.01 : isGold ? 0.1 : 0.0001;
-          const deltaPips = (Math.random() - 0.48) * 0.4;
-          const newPrice = Number((pos.currentPrice + deltaPips * pipSize).toFixed(isJpy ? 3 : isGold ? 2 : 5));
+          const liveQuote = marketDataProvider.getQuote(pos.symbol, 'LIVE');
+          if (!liveQuote || liveQuote.bid <= 0 || liveQuote.ask <= 0) continue;
+
+          const cfg = PAIR_CONFIGS[pos.symbol];
+          const isBuy = pos.type === 'BUY';
+          const newPrice = isBuy ? liveQuote.bid : liveQuote.ask;
+          if (newPrice === pos.currentPrice) continue;
+
+          const pipMult = cfg?.pipMultiplier ?? (pos.symbol.includes('JPY') ? 100 : pos.symbol.includes('XAU') ? 10 : 10000);
+          const pipDelta = isBuy ? (newPrice - pos.userEntryPrice) * pipMult : (pos.userEntryPrice - newPrice) * pipMult;
 
           pos.currentPrice = newPrice;
-          const isBuy = pos.type === 'BUY';
-          const priceDiff = isBuy ? newPrice - pos.userEntryPrice : pos.userEntryPrice - newPrice;
-          const pipMult = isJpy ? 100 : isGold ? 10 : 10000;
-          pos.pnlPips = Number((priceDiff * pipMult).toFixed(1));
-          const lotContractSize = isGold ? 100 : 100000;
-          pos.pnlUSD = Number((priceDiff * pos.userLots * lotContractSize).toFixed(2));
+          pos.pnlPips = Number(pipDelta.toFixed(1));
+          const conv = currencyConversionService.getPipValue(pos.symbol, pos.userLots, 'USD', 'LIVE');
+          const pipVal = conv.pipValue > 0 ? conv.pipValue : pos.userLots * 10;
+          pos.pnlUSD = Number((pipDelta * pipVal).toFixed(2));
 
           // Check SL Hit
           if (pos.stopLoss) {
             const slHit = isBuy ? newPrice <= pos.stopLoss : newPrice >= pos.stopLoss;
             if (slHit) {
               copyTradingDb.closeCopiedPosition(pos.id, pos.stopLoss, 'STOP_LOSS_TRIGGERED');
-              stateChanged = true;
               continue;
             }
           }
@@ -244,17 +244,17 @@ export class CopyTradingEngine {
             const tpHit = isBuy ? newPrice >= pos.takeProfit : newPrice <= pos.takeProfit;
             if (tpHit) {
               copyTradingDb.closeCopiedPosition(pos.id, pos.takeProfit, 'TAKE_PROFIT_TRIGGERED');
-              stateChanged = true;
               continue;
             }
           }
 
           copyTradingDb.upsertCopiedPosition(pos);
         }
-      } catch (e) {
+      } catch {
         // silent
       }
-    }, 2000);
+    }, 1500);
+    if (typeof timer.unref === 'function') timer.unref();
   }
 }
 

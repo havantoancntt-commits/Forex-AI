@@ -314,7 +314,7 @@ export const SignalsTab: React.FC = () => {
                         <span>TÍN HIỆU THỂ CHẾ VÀNG / CONFLUENCE CAO ĐANG KHÓA</span>
                       </div>
                       <p className="text-xs text-white/70 font-sans leading-relaxed">
-                        Thuật toán Smart Money đã phát hiện điểm vào lệnh tối ưu với xác suất thắng <strong>96.4%</strong> trên cặp <strong>{sig.symbol}</strong>. Mục tiêu kỳ vọng: <strong>+78.0 Pips</strong> (Tỷ lệ R:R 1:3.68).
+                        Thuật toán Smart Money đã phát hiện điểm vào lệnh cho cặp <strong>{sig.symbol}</strong> với điểm hợp lưu <strong>{sig.confidenceScore ?? '--'}%</strong> (Tỷ lệ R:R 1:{sig.riskRewardRatio || '--'}).
                       </p>
                     </div>
 
@@ -323,23 +323,23 @@ export const SignalsTab: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Blurred mock price grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs bg-black/40 p-3 rounded-xl border border-white/5 filter blur-[2.5px] select-none pointer-events-none opacity-60">
+                  {/* Masked protected price grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs bg-black/40 p-3 rounded-xl border border-white/5 select-none pointer-events-none opacity-75">
                     <div>
                       <span className="text-[9px] text-white/40 block">ENTRY ZONE</span>
-                      <span className="font-bold text-white text-sm">2,747.70</span>
+                      <span className="font-bold text-white/60 text-sm">••••• (VIP)</span>
                     </div>
                     <div>
                       <span className="text-[9px] text-white/40 block">STOP LOSS</span>
-                      <span className="font-bold text-[#FF3B3B] text-sm">2,736.00</span>
+                      <span className="font-bold text-[#FF3B3B]/70 text-sm">••••• ({sig.stopLossPips || '--'}p)</span>
                     </div>
                     <div>
                       <span className="text-[9px] text-white/40 block">TAKE PROFIT 1/2</span>
-                      <span className="font-bold text-[#00FF88] text-sm">2,772.00 / 2,795.00</span>
+                      <span className="font-bold text-[#00FF88]/70 text-sm">••••• / •••••</span>
                     </div>
                     <div>
                       <span className="text-[9px] text-white/40 block">RISK:REWARD</span>
-                      <span className="font-bold text-white text-sm">1:3.68</span>
+                      <span className="font-bold text-white text-sm">1:{sig.riskRewardRatio || '--'}</span>
                     </div>
                   </div>
 

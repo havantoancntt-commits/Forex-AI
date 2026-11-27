@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import crypto from 'crypto';
 import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../infrastructure/database/tradingDb';
 import { postgresBridge } from '../../infrastructure/database/pgAdapter';
-import { idempotencyRepository } from '../../infrastructure/database/repositories';
+import { idempotencyRepository, executionAttemptRepository } from '../../infrastructure/database/repositories';
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { riskEngine, OrderRiskAssessment } from '../risk/riskEngine';
 import { brokerManager } from '../broker/brokerAdapter';
@@ -727,6 +727,110 @@ export class InstitutionalOrderService extends EventEmitter {
       success: true,
       realizedPnl: netPnl,
       journalEntry,
+    };
+  }
+
+  /**
+   * Modify an open position (SL/TP/Break-Even/Trailing Stop) with strict ownership verification and atomic DB persistence
+   */
+  public async modifyPosition(
+    positionId: string,
+    params: {
+      stopLoss?: number;
+      takeProfit?: number;
+      takeProfit2?: number;
+      takeProfit3?: number;
+      isBreakEven?: boolean;
+      trailingStopActive?: boolean;
+      trailingStopPips?: number;
+    },
+    requestingUserId?: string,
+    isAdmin: boolean = false
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    position?: StoredPosition;
+  }> {
+    const positions = tradingDb.getOpenPositions();
+    const posIndex = positions.findIndex(p => p.id === positionId);
+
+    if (posIndex === -1) {
+      return { success: false, error: `Position ${positionId} not found` };
+    }
+
+    const pos = positions[posIndex];
+
+    // Strict ownership verification
+    if (requestingUserId && pos.userId && pos.userId !== requestingUserId && !isAdmin) {
+      return {
+        success: false,
+        error: 'FORBIDDEN: Position ownership verification failed.',
+      };
+    }
+
+    const updatedStopLoss =
+      params.isBreakEven ? pos.openPrice : params.stopLoss !== undefined ? Number(params.stopLoss) : pos.stopLoss;
+    const updatedTakeProfit =
+      params.takeProfit !== undefined ? Number(params.takeProfit) : pos.takeProfit;
+    const updatedTrailing =
+      params.trailingStopActive !== undefined ? Boolean(params.trailingStopActive) : pos.trailingStopActive;
+    const updatedBreakEven =
+      params.isBreakEven !== undefined ? Boolean(params.isBreakEven) : pos.isBreakEven;
+
+    if (isProduction() && !postgresBridge.isPostgresActive()) {
+      return {
+        success: false,
+        error: 'DATABASE_UNAVAILABLE: Authoritative PostgreSQL database is not connected in production environment.',
+      };
+    }
+
+    const activeUserId = requestingUserId || pos.userId || 'USR-LOCAL-TEST';
+    if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
+      try {
+        await postgresBridge.withUserTransaction(activeUserId, async (client) => {
+          await client.query(
+            `UPDATE positions
+             SET stop_loss = $1, take_profit = $2, is_break_even = $3, trailing_stop_active = $4, updated_at = NOW()
+             WHERE id = $5`,
+            [updatedStopLoss || null, updatedTakeProfit || null, updatedBreakEven, updatedTrailing, positionId]
+          );
+          await client.query(
+            `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
+             VALUES (gen_random_uuid(), $1, 'POSITION_MODIFIED', 'POSITION', $2, 'INFO', $3, NOW())`,
+            [activeUserId, positionId, JSON.stringify({ stopLoss: updatedStopLoss, takeProfit: updatedTakeProfit, isBreakEven: updatedBreakEven })]
+          );
+        });
+      } catch (err: any) {
+        if (isProduction()) {
+          return {
+            success: false,
+            error: `DATABASE_TRANSACTION_FAILED: ${err.message}`,
+          };
+        }
+        console.warn('[PostgreSQL OrderService] Modify position error:', err);
+      }
+    }
+
+    pos.stopLoss = updatedStopLoss;
+    pos.takeProfit = updatedTakeProfit;
+    if (params.takeProfit2 !== undefined) pos.takeProfit2 = Number(params.takeProfit2);
+    if (params.takeProfit3 !== undefined) pos.takeProfit3 = Number(params.takeProfit3);
+    pos.isBreakEven = updatedBreakEven;
+    pos.trailingStopActive = updatedTrailing;
+    if (params.trailingStopPips !== undefined) pos.trailingStopPips = Number(params.trailingStopPips);
+
+    positions[posIndex] = pos;
+    tradingDb.setOpenPositions(positions);
+    tradingDb.addAuditLog(
+      `Điều chỉnh vị thế ${pos.symbol} (${positionId}): SL=${pos.stopLoss}, TP=${pos.takeProfit}${pos.isBreakEven ? ' [Break-Even]' : ''}`,
+      'info'
+    );
+
+    this.emit('position_modified', pos);
+
+    return {
+      success: true,
+      position: pos,
     };
   }
 

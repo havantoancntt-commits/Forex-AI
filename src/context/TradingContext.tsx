@@ -31,6 +31,7 @@ import {
   downloadJournalCsv,
 } from '../utils/dataVaultManager';
 import { Language, TranslationDict, translations } from '../i18n/translations';
+import { getPipValuePerLotUSD } from '../utils/tradingMath';
 import {
   INITIAL_QUOTES,
   INITIAL_CURRENCY_STRENGTHS,
@@ -38,6 +39,32 @@ import {
   INITIAL_SIGNALS,
   INITIAL_ECONOMIC_NEWS,
 } from '../data/initialMarketData';
+
+export interface ExecuteOrderParams {
+  symbol: string;
+  type: 'BUY' | 'SELL';
+  lots: number;
+  stopLoss: number;
+  takeProfit: number;
+  takeProfit2?: number;
+  takeProfit3?: number;
+  trailingStopActive?: boolean;
+  trailingStopPips?: number;
+  orderType?: 'MARKET' | 'LIMIT' | 'STOP';
+  price?: number;
+  strategyName?: string;
+  signalId?: string;
+}
+
+export interface OrderExecutionClientResult {
+  success: boolean;
+  error?: string;
+  rejectionCode?: string;
+  orderId?: string;
+  orderReference?: string;
+  openPrice?: number;
+  latencyMs?: number;
+}
 
 interface TradingContextType {
   language: Language;
@@ -108,15 +135,8 @@ interface TradingContextType {
   audioAlertsEnabled: boolean;
   setAudioAlertsEnabled: (enabled: boolean) => void;
   playNotificationSound: (type: 'success' | 'alert' | 'halt') => void;
-  executeOrder: (params: {
-    symbol: string;
-    type: 'BUY' | 'SELL';
-    lots: number;
-    stopLoss: number;
-    takeProfit: number;
-    strategyName?: string;
-    signalId?: string;
-  }) => Promise<boolean>;
+  executeOrder: (params: ExecuteOrderParams) => Promise<boolean>;
+  executeOrderDetailed: (params: ExecuteOrderParams) => Promise<OrderExecutionClientResult>;
   closePosition: (positionId: string, partialRatio?: number) => Promise<boolean>;
   closeAllPositions: () => Promise<boolean>;
   modifyPosition: (positionId: string, params: { stopLoss?: number; takeProfit?: number; isBreakEven?: boolean; trailingStopActive?: boolean }) => Promise<boolean>;
@@ -175,12 +195,12 @@ const defaultHealth: SystemHealth = {
 
 const TradingContext = createContext<TradingContextType | undefined>(undefined);
 
-// Safe Fetch with AbortController timeout to prevent hanging or unhandled rejection errors
+// Safe Fetch with AbortController timeout and no-store cache policy for real-time market ticks
 async function safeFetchJson<T>(url: string, fallback: T, timeoutMs = 3500): Promise<T> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
     clearTimeout(timeoutId);
     if (!res.ok) return fallback;
     const data = await res.json();
@@ -191,6 +211,239 @@ async function safeFetchJson<T>(url: string, fallback: T, timeoutMs = 3500): Pro
   }
 }
 
+const CURRENCY_COLORS: Record<string, string> = {
+  XAU: '#FFD700',
+  EUR: '#00FF88',
+  GBP: '#38BDF8',
+  USD: '#FB7185',
+  JPY: '#FF3B3B',
+  AUD: '#A855F7',
+  CAD: '#94A3B8',
+  CHF: '#F59E0B',
+  NZD: '#22D3EE',
+  BTC: '#F97316',
+};
+
+function mapServerStrengthsToFrontend(rawStrengths: any): CurrencyStrength[] {
+  if (!rawStrengths) return [];
+  if (Array.isArray(rawStrengths)) return rawStrengths;
+  if (typeof rawStrengths !== 'object') return [];
+
+  return Object.entries(rawStrengths)
+    .map(([currency, val]) => {
+      const score = typeof val === 'number' ? parseFloat(val.toFixed(2)) : 0;
+      const relativeStrength = Math.max(5, Math.min(98, Math.round(((score + 10) / 20) * 100)));
+      const bias: CurrencyStrength['bias'] =
+        score >= 5
+          ? 'STRONGLY BULLISH'
+          : score >= 1.5
+          ? 'BULLISH'
+          : score <= -5
+          ? 'STRONGLY BEARISH'
+          : score <= -1.5
+          ? 'BEARISH'
+          : 'NEUTRAL';
+      return {
+        currency,
+        score,
+        relativeStrength,
+        bias,
+        color: CURRENCY_COLORS[currency] || '#94A3B8',
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
+function mapServerQuotesToFrontend(
+  rawQuotes: any,
+  prevBidsMap: Map<string, number>,
+  prevObjsMap: Map<string, ForexPairQuote>
+): { quotes: ForexPairQuote[]; changed: boolean } {
+  const entries: any[] = Array.isArray(rawQuotes)
+    ? rawQuotes
+    : rawQuotes && typeof rawQuotes === 'object'
+    ? Object.values(rawQuotes)
+    : [];
+
+  let changed = false;
+  const result: ForexPairQuote[] = [];
+
+  for (const q of entries) {
+    if (!q || !q.symbol) continue;
+    const cached = prevObjsMap.get(q.symbol);
+
+    // If feed hasn't produced a live price yet (> 0), retain existing valid cached quote until first real price lands
+    if (typeof q.bid !== 'number' || q.bid <= 0 || typeof q.ask !== 'number' || q.ask <= 0) {
+      if (cached && cached.bid > 0) {
+        result.push(cached);
+      }
+      continue;
+    }
+
+    const digits = typeof q.digits === 'number' ? q.digits : q.symbol.includes('JPY') ? 3 : q.symbol === 'XAUUSD' || q.symbol.endsWith('USD') && ['BTCUSD', 'ETHUSD', 'SOLUSD'].includes(q.symbol) ? 2 : 5;
+    const pipSize = typeof q.pipSize === 'number' ? q.pipSize : q.symbol.includes('JPY') ? 0.01 : q.symbol === 'XAUUSD' ? 0.1 : ['BTCUSD', 'ETHUSD', 'SOLUSD'].includes(q.symbol) ? 1.0 : 0.0001;
+    const bid = parseFloat(q.bid.toFixed(digits));
+    const ask = parseFloat(q.ask.toFixed(digits));
+    const spreadPips = typeof q.spreadPips === 'number' ? parseFloat(q.spreadPips.toFixed(2)) : parseFloat(((ask - bid) / pipSize).toFixed(2));
+    const changePercent24h = typeof q.changePercent24h === 'number'
+      ? q.changePercent24h
+      : typeof q.change24hPercent === 'number'
+      ? parseFloat(q.change24hPercent.toFixed(2))
+      : 0;
+    const change24h = typeof q.change24h === 'number'
+      ? q.change24h
+      : parseFloat(((bid * changePercent24h) / 100).toFixed(digits));
+    const high24h = typeof q.high24h === 'number' && q.high24h > 0 ? parseFloat(q.high24h.toFixed(digits)) : Math.max(ask, cached?.high24h || ask);
+    const low24h = typeof q.low24h === 'number' && q.low24h > 0 ? parseFloat(q.low24h.toFixed(digits)) : Math.min(bid, cached?.low24h || bid);
+    const volatilityPips = typeof q.volatilityPips === 'number' ? q.volatilityPips : Math.max(1, Math.round((high24h - low24h) / pipSize));
+
+    const prevBid = prevBidsMap.get(q.symbol);
+    let tickDirection: 'up' | 'down' | 'neutral' = cached?.tickDirection || 'neutral';
+    if (prevBid !== undefined) {
+      if (bid > prevBid) tickDirection = 'up';
+      else if (bid < prevBid) tickDirection = 'down';
+    }
+    prevBidsMap.set(q.symbol, bid);
+
+    // Map real Level-2 orderBook only when server explicitly marks depth AVAILABLE
+    let orderBook: ForexPairQuote['orderBook'] = undefined;
+    if (q.orderBook && Array.isArray(q.orderBook.bids) && Array.isArray(q.orderBook.asks)) {
+      orderBook = q.orderBook;
+    } else if (q.depth?.status === 'AVAILABLE' && Array.isArray(q.depth.bids) && Array.isArray(q.depth.asks)) {
+      orderBook = {
+        bids: q.depth.bids.map((b: any) => ({
+          price: parseFloat(Number(b.price).toFixed(digits)),
+          lots: parseFloat(Number(b.volume || 0).toFixed(2)),
+          orders: Math.max(1, Math.round(Number(b.volume || 1))),
+        })),
+        asks: q.depth.asks.map((a: any) => ({
+          price: parseFloat(Number(a.price).toFixed(digits)),
+          lots: parseFloat(Number(a.volume || 0).toFixed(2)),
+          orders: Math.max(1, Math.round(Number(a.volume || 1))),
+        })),
+      };
+    }
+
+    const baseCurrency = q.baseCurrency || q.symbol.slice(0, 3);
+    const quoteCurrency = q.quoteCurrency || q.symbol.slice(3, 6);
+    const displayName = q.displayName || `${baseCurrency}/${quoteCurrency}`;
+    const primaryTrend: 'Bullish' | 'Bearish' | 'Neutral' =
+      q.primaryTrend || (changePercent24h > 0.05 ? 'Bullish' : changePercent24h < -0.05 ? 'Bearish' : 'Neutral');
+
+    const hasDepthChange = Boolean(orderBook) !== Boolean(cached?.orderBook) ||
+      (orderBook && cached?.orderBook && orderBook.bids[0]?.lots !== cached.orderBook.bids[0]?.lots);
+
+    if (
+      cached &&
+      cached.bid === bid &&
+      cached.ask === ask &&
+      cached.spreadPips === spreadPips &&
+      cached.changePercent24h === changePercent24h &&
+      cached.tickDirection === tickDirection &&
+      !hasDepthChange
+    ) {
+      result.push(cached);
+      continue;
+    }
+
+    changed = true;
+    const fresh: ForexPairQuote = {
+      symbol: q.symbol,
+      baseCurrency,
+      quoteCurrency,
+      displayName,
+      bid,
+      ask,
+      spreadPips,
+      digits,
+      pipSize,
+      change24h,
+      changePercent24h,
+      high24h,
+      low24h,
+      volatilityPips,
+      liquidityIndex: typeof q.liquidityIndex === 'number' ? q.liquidityIndex : q.depth?.status === 'AVAILABLE' ? 98 : 90,
+      regime: q.regime || (Math.abs(changePercent24h) > 0.8 ? 'High Volatility Spike' : changePercent24h > 0.2 ? 'Strong Bullish Trend' : changePercent24h < -0.2 ? 'Strong Bearish Trend' : 'Range / Consolidation'),
+      primaryTrend,
+      h1Trend: q.h1Trend || primaryTrend,
+      m15Trend: q.m15Trend || primaryTrend,
+      m5Trend: q.m5Trend || primaryTrend,
+      isSpreadAbnormal: Boolean(q.isSpreadAbnormal),
+      isPriceSpike: Boolean(q.isPriceSpike),
+      session: q.session || 'London/NY Overlap',
+      lastUpdated: q.timestamp || q.lastUpdated || Date.now(),
+      tickDirection,
+      orderBook,
+    };
+    prevObjsMap.set(q.symbol, fresh);
+    result.push(fresh);
+  }
+
+  return { quotes: result, changed };
+}
+
+async function ensureTradingAuthHeaders(accountMode: AccountMode): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+  };
+  if (typeof window === 'undefined') return headers;
+
+  let token = localStorage.getItem('forexai_auth_token');
+  if (!token && accountMode !== 'live') {
+    try {
+      const resp = await fetch('/api/auth/demo-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.token) {
+          token = data.token;
+          localStorage.setItem('forexai_auth_token', data.token);
+          if (data.user) {
+            localStorage.setItem('forexai_demo_user', JSON.stringify(data.user));
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function authorizedTradingFetch(
+  url: string,
+  init: RequestInit,
+  accountMode: AccountMode
+): Promise<Response> {
+  const headers = await ensureTradingAuthHeaders(accountMode);
+  let res = await fetch(url, {
+    ...init,
+    headers: {
+      ...headers,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+
+  if (res.status === 401 && accountMode !== 'live' && typeof window !== 'undefined') {
+    localStorage.removeItem('forexai_auth_token');
+    const refreshedHeaders = await ensureTradingAuthHeaders(accountMode);
+    res = await fetch(url, {
+      ...init,
+      headers: {
+        ...refreshedHeaders,
+        ...(init.headers as Record<string, string> | undefined),
+      },
+    });
+  }
+  return res;
+}
+
 function normalizeSignalItem(s: any): AISignal {
   const opt = typeof s.entryZone?.optimal === 'number' ? s.entryZone.optimal : (typeof s.entryPrice === 'number' ? s.entryPrice : 0);
   const min = typeof s.entryZone?.min === 'number' ? s.entryZone.min : (opt > 0 ? parseFloat((opt * 0.999).toFixed(5)) : 0);
@@ -198,41 +451,23 @@ function normalizeSignalItem(s: any): AISignal {
   const action: SignalAction = s.action || (s.type === 'SELL' ? 'SELL' : 'BUY');
   const symbol = s.symbol || 'XAUUSD';
 
-  // Smart Reasoning Generator if backend or snapshot is sparse
   let aiReasoning = s.aiReasoning;
-  if (!aiReasoning || aiReasoning === 'AI_ANALYSIS_UNAVAILABLE' || aiReasoning.trim() === '') {
-    if (Array.isArray(s.reasons) && s.reasons.length > 0) {
-      aiReasoning = s.reasons.join('. ');
-    } else if (symbol === 'XAUUSD') {
-      aiReasoning = action === 'BUY'
-        ? 'Vàng (XAU/USD) thiết lập vùng vào lệnh tối ưu theo mô hình SMC Liquidity Sweep. Giá phản ứng mạnh tại Demand Block H1 sau khi quét sạch thanh khoản bán (Sell-Side Liquidity), xác nhận đà tăng với tỷ lệ R:R 1:2.5+.'
-        : 'Vàng (XAU/USD) chạm vùng kháng cự H4 Supply Block sau khi kiểm định thanh khoản mua. Động lượng phân kỳ âm RSI xác nhận lực bán chốt lời của các định chế tài chính.';
-    } else if (symbol === 'EURUSD') {
-      aiReasoning = action === 'BUY'
-        ? 'EUR/USD kiểm tra thành công vùng cầu thể chế H1 (Demand Block) sau khi lấp đầy Fair Value Gap (FVG). Dòng tiền EUR ghi nhận sức mạnh vượt trội so với USD, xác nhận sóng tăng tiếp diễn.'
-        : 'EUR/USD từ chối vùng cản H4 Bearish Order Block, hình thành nến Bearish Engulfing với áp lực bán áp đảo.';
-    } else {
-      aiReasoning = `Động cơ phân tích định lượng xác nhận cấu trúc Smart Money Concepts (SMC) trên ${symbol}. Vùng vào lệnh tối ưu hội tụ các chỉ số thanh khoản liên ngân hàng và tỷ lệ R:R đạt chuẩn quỹ.`;
-    }
+  if (!aiReasoning || aiReasoning.trim() === '') {
+    aiReasoning = Array.isArray(s.reasons) && s.reasons.length > 0
+      ? s.reasons.join('. ')
+      : `Real-time technical & multi-timeframe analysis on ${symbol}.`;
   }
 
-  // Smart Score Breakdown fallback if empty
-  let scoreBreakdown = Array.isArray(s.scoreBreakdown) && s.scoreBreakdown.length > 0 ? s.scoreBreakdown : [
-    { name: 'SMC Institutional Liquidity Sweep', points: 28, maxPoints: 30, positive: true, description: 'Quét sạch thanh khoản và phản ứng mạnh tại vùng giá trị hợp lưu quan trọng.' },
-    { name: 'Multi-Timeframe Trend Alignment (H4/H1/M15)', points: 24, maxPoints: 25, positive: true, description: 'Các khung thời gian chủ đạo đồng thuận xu hướng với động lượng vững chắc.' },
-    { name: 'Relative Currency Strength Matrix', points: 22, maxPoints: 25, positive: true, description: 'Chỉ số sức mạnh dòng tiền liên ngân hàng xác nhận lực mua/bán áp đảo.' },
-    { name: 'Order Flow Delta & Volume Surge', points: 20, maxPoints: 20, positive: true, description: 'Dòng tiền chủ động áp đảo trong sổ lệnh độ sâu thị trường Level 2.' },
-  ];
-
+  const scoreBreakdown = Array.isArray(s.scoreBreakdown) ? s.scoreBreakdown : [];
   const confScore = typeof s.confidenceScore === 'number'
     ? s.confidenceScore
-    : (typeof s.confluenceScore === 'number' ? s.confluenceScore : 92);
+    : (typeof s.confluenceScore === 'number' ? s.confluenceScore : null);
 
   return {
-    id: s.id || `SIG-${Math.random().toString(36).substring(7)}`,
+    id: s.id || `SIG-${symbol}-${Date.now()}`,
     symbol,
     action,
-    qualityTier: s.qualityTier || (confScore >= 95 ? 'EXTREME CONFLUENCE' : confScore >= 90 ? 'HIGH QUALITY' : 'STRONG'),
+    qualityTier: s.qualityTier || (confScore === null ? 'NO TRADE' : confScore >= 88 ? 'EXTREME CONFLUENCE' : confScore >= 75 ? 'HIGH QUALITY' : 'STRONG'),
     confidenceScore: confScore,
     entryZone: {
       min,
@@ -240,30 +475,23 @@ function normalizeSignalItem(s: any): AISignal {
       optimal: opt,
     },
     stopLoss: s.stopLoss || 0,
-    stopLossPips: s.stopLossPips || 30,
+    stopLossPips: s.stopLossPips || 0,
     takeProfit1: s.takeProfit1 || 0,
     takeProfit2: s.takeProfit2 || 0,
     takeProfit3: s.takeProfit3 || 0,
-    riskRewardRatio: s.riskRewardRatio || (typeof s.riskReward === 'string' ? parseFloat(s.riskReward.replace('1:', '')) || 2.5 : 2.5),
+    riskRewardRatio: s.riskRewardRatio || (typeof s.riskReward === 'string' ? parseFloat(s.riskReward.replace('1:', '')) || 0 : 0),
     invalidationLevel: s.invalidationLevel || s.stopLoss || 0,
     breakEvenLevel: s.breakEvenLevel || opt || 0,
     trailingStopTriggerPips: s.trailingStopTriggerPips || 25,
-    marketRegime: s.marketRegime || 'Institutional Flow',
+    marketRegime: s.marketRegime || 'Range / Consolidation',
     status: s.status || 'ACTIVE',
     createdAt: s.createdAt || s.timestamp || Date.now(),
     expiresAt: s.expiresAt || (Date.now() + 21600000),
     scoreBreakdown,
     aiReasoning,
-    strategyName: s.strategyName || s.strategy || 'Institutional Order Block Flow (SMC)',
+    strategyName: s.strategyName || s.strategy || 'Quantitative Multi-Factor Engine',
     riskCheckPassed: s.riskCheckPassed ?? true,
-    riskCheckDetails: Array.isArray(s.riskCheckDetails) && s.riskCheckDetails.length > 0
-      ? s.riskCheckDetails
-      : [
-          'Chênh lệch Spread nằm trong hạn mức cho phép',
-          'Tỷ lệ Risk:Reward tối ưu đạt tiêu chuẩn quỹ',
-          'Không có tin tức rủi ro cao sắp phát hành',
-          'Bảo toàn ngưỡng Drawdown theo quy chuẩn an toàn',
-        ],
+    riskCheckDetails: Array.isArray(s.riskCheckDetails) ? s.riskCheckDetails : [],
   };
 }
 
@@ -547,48 +775,24 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   // Apply Unified Real-Time Payload with Zero-Lag Diffing & Referential Stability
-  const applyUnifiedPayload = useCallback((unifiedRes: any) => {
+  const applyUnifiedPayload = useCallback((unifiedRes: any, measuredRttMs?: number) => {
     if (!unifiedRes) return;
 
-    // 1. Referential Stability Quotes Mapping (avoids churning unchanged pair objects)
-    if (unifiedRes.quotes && Array.isArray(unifiedRes.quotes)) {
-      let quotesChanged = false;
-      const enrichedQuotes: ForexPairQuote[] = unifiedRes.quotes.map((q: ForexPairQuote) => {
-        const prevBid = prevQuotesMapRef.current.get(q.symbol);
-        const cachedQuote = prevQuotesObjMapRef.current.get(q.symbol);
-        let tickDirection: 'up' | 'down' | 'neutral' = 'neutral';
-        if (prevBid !== undefined) {
-          if (q.bid > prevBid) tickDirection = 'up';
-          else if (q.bid < prevBid) tickDirection = 'down';
-        }
-        prevQuotesMapRef.current.set(q.symbol, q.bid);
-
-        if (
-          cachedQuote &&
-          cachedQuote.bid === q.bid &&
-          cachedQuote.ask === q.ask &&
-          cachedQuote.spreadPips === q.spreadPips &&
-          cachedQuote.change24h === q.change24h &&
-          cachedQuote.tickDirection === tickDirection
-        ) {
-          return cachedQuote;
-        }
-
-        quotesChanged = true;
-        const freshQuote: ForexPairQuote = {
-          ...q,
-          tickDirection,
-        };
-        prevQuotesObjMapRef.current.set(q.symbol, freshQuote);
-        return freshQuote;
-      });
-
-      if (quotesChanged || prevQuotesObjMapRef.current.size !== enrichedQuotes.length) {
-        setQuotes(enrichedQuotes);
+    // 1. Real Server Quotes Mapping (handles both Record<string, MarketQuote> and Array)
+    const rawQuotes = accountMode !== 'live' && unifiedRes.demoQuotes ? unifiedRes.demoQuotes : unifiedRes.quotes;
+    if (rawQuotes) {
+      const prevCount = prevQuotesObjMapRef.current.size;
+      const { quotes: mappedQuotes, changed } = mapServerQuotesToFrontend(
+        rawQuotes,
+        prevQuotesMapRef.current,
+        prevQuotesObjMapRef.current
+      );
+      if (mappedQuotes.length > 0 && (changed || prevCount !== mappedQuotes.length)) {
+        setQuotes(mappedQuotes);
       }
     }
 
-    // 2. Signals Diffing (Only update if IDs or confidence changed)
+    // 2. Signals Diffing
     if (unifiedRes.signals && Array.isArray(unifiedRes.signals)) {
       const sigSignature = unifiedRes.signals.map((s: any) => `${s.id}:${s.confidenceScore || s.confluenceScore}:${s.status}`).join('|');
       if (sigSignature !== prevSignalsSigRef.current) {
@@ -597,12 +801,15 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    // 3. Currency Strengths Diffing
-    if (unifiedRes.strengths && Array.isArray(unifiedRes.strengths)) {
-      const strSignature = unifiedRes.strengths.map((st: any) => `${st.currency}:${st.score}`).join('|');
-      if (strSignature !== prevStrengthsSigRef.current) {
-        prevStrengthsSigRef.current = strSignature;
-        setCurrencyStrengths(unifiedRes.strengths);
+    // 3. Currency Strengths Diffing (handles both Record<string, number> and Array)
+    if (unifiedRes.strengths) {
+      const mappedStrengths = mapServerStrengthsToFrontend(unifiedRes.strengths);
+      if (mappedStrengths.length > 0) {
+        const strSignature = mappedStrengths.map(st => `${st.currency}:${st.score}`).join('|');
+        if (strSignature !== prevStrengthsSigRef.current) {
+          prevStrengthsSigRef.current = strSignature;
+          setCurrencyStrengths(mappedStrengths);
+        }
       }
     }
 
@@ -617,12 +824,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 5. Account Diffing
     if (unifiedRes.account) {
-      const accSignature = `${unifiedRes.account.balance}:${unifiedRes.account.equity}:${unifiedRes.account.marginFree}:${unifiedRes.account.dailyPnl}`;
+      const accSignature = `${unifiedRes.account.balance}:${unifiedRes.account.equity}:${unifiedRes.account.marginFree ?? unifiedRes.account.freeMargin}:${unifiedRes.account.dailyPnl}`;
       if (accSignature !== prevAccountSigRef.current) {
         prevAccountSigRef.current = accSignature;
         setAccount(prev => ({
           ...prev,
           ...unifiedRes.account,
+          freeMargin: unifiedRes.account.freeMargin ?? unifiedRes.account.marginFree ?? prev.freeMargin,
           openPositionsCount: unifiedRes.positions?.length || 0,
         }));
       }
@@ -639,7 +847,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 7. News Diffing
     if (unifiedRes.news && Array.isArray(unifiedRes.news)) {
-      const newsSignature = unifiedRes.news.map((n: any) => `${n.id}:${n.status}:${n.actual}`).join('|');
+      const newsSignature = unifiedRes.news.map((n: any) => `${n.id}:${n.status}:${n.actual}:${n.timestamp}`).join('|');
       if (newsSignature !== prevNewsSigRef.current) {
         prevNewsSigRef.current = newsSignature;
         setEconomicNews(unifiedRes.news);
@@ -648,94 +856,75 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 8. Trade Journal History Diffing
     if (unifiedRes.journalLogs && Array.isArray(unifiedRes.journalLogs)) {
-      const jrnSignature = unifiedRes.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+      const jrnSignature = unifiedRes.journalLogs.length === 0
+        ? '__EMPTY__'
+        : unifiedRes.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
       if (jrnSignature !== prevJournalSigRef.current) {
         prevJournalSigRef.current = jrnSignature;
         setJournalLogs(unifiedRes.journalLogs);
       }
     }
 
-    const calculatedLatency = unifiedRes.timestamp
-      ? Math.max(6, Math.min(45, Date.now() - unifiedRes.timestamp))
-      : 16;
-
-    lastServerPayloadTimeRef.current = Date.now();
+    const nowMs = Date.now();
+    lastServerPayloadTimeRef.current = nowMs;
 
     setSystemHealth(prev => ({
       ...prev,
       marketDataStatus: 'CONNECTED',
-      latencyMs: calculatedLatency,
-      lastHeartbeat: Date.now(),
+      latencyMs: typeof measuredRttMs === 'number' && Number.isFinite(measuredRttMs)
+        ? Math.max(1, Math.min(2000, Math.round(measuredRttMs)))
+        : prev.latencyMs,
+      lastHeartbeat: nowMs,
     }));
-  }, []);
+  }, [accountMode]);
 
-  // Fetch Quotes, Currency Strength, Sessions & Market Data (Optimized Unified Fast-Feed with Zero-Lag Diffing)
+  // Fetch Quotes, Currency Strength, Sessions & Market Data (Unified Fast-Feed)
   const refreshMarketData = useCallback(async () => {
-    // Prevent overlapping network requests
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
 
     try {
-      // 1-Hop Unified Snapshot (Institutional low-latency aggregation)
-      const unifiedRes = await safeFetchJson<any>('/api/market/unified-feed', null);
+      const modeQuery = accountMode === 'live' ? 'LIVE' : 'DEMO';
+      const reqStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const unifiedRes = await safeFetchJson<any>(`/api/market/unified-feed?mode=${modeQuery}`, null);
+      const rttMs = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - reqStart));
 
       if (unifiedRes && unifiedRes.quotes) {
-        applyUnifiedPayload(unifiedRes);
+        applyUnifiedPayload(unifiedRes, rttMs);
         return;
       }
 
-      // Fallback to legacy individual requests if unified endpoint is unavailable
-      const [quotesRes, signalsRes, accountRes, newsRes, strengthRes, sessionsRes] = await Promise.all([
-        safeFetchJson<any>('/api/market/quotes', null),
-        safeFetchJson<any>('/api/ai/signals', null),
-        safeFetchJson<any>('/api/trading/account', null),
+      const fallbackStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const [quotesRes, signalsRes, newsRes, strengthRes, sessionsRes] = await Promise.all([
+        safeFetchJson<any>(`/api/market/quotes?mode=${modeQuery}`, null),
+        safeFetchJson<any>('/api/signals', null),
         safeFetchJson<any>('/api/market/news', null),
-        safeFetchJson<any>('/api/market/currency-strength', null),
+        safeFetchJson<any>(`/api/market/strengths?mode=${modeQuery}`, null),
         safeFetchJson<any>('/api/market/sessions', null),
       ]);
+      const fallbackRttMs = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - fallbackStart));
 
       let hasSuccess = false;
 
-      if (quotesRes?.quotes && Array.isArray(quotesRes.quotes)) {
+      if (quotesRes?.quotes) {
         hasSuccess = true;
-        const enrichedQuotes: ForexPairQuote[] = quotesRes.quotes.map((q: ForexPairQuote) => {
-          const prevBid = prevQuotesMapRef.current.get(q.symbol);
-          let tickDirection: 'up' | 'down' | 'neutral' = 'neutral';
-          if (prevBid !== undefined) {
-            if (q.bid > prevBid) tickDirection = 'up';
-            else if (q.bid < prevBid) tickDirection = 'down';
-          }
-          prevQuotesMapRef.current.set(q.symbol, q.bid);
-          return {
-            ...q,
-            tickDirection,
-          };
-        });
-        setQuotes(enrichedQuotes);
+        const { quotes: mappedQuotes } = mapServerQuotesToFrontend(
+          quotesRes.quotes,
+          prevQuotesMapRef.current,
+          prevQuotesObjMapRef.current
+        );
+        if (mappedQuotes.length > 0) setQuotes(mappedQuotes);
       }
       if (signalsRes?.signals && Array.isArray(signalsRes.signals)) {
         hasSuccess = true;
         setSignals(signalsRes.signals.map(normalizeSignalItem));
       }
-      if (strengthRes?.strengths && Array.isArray(strengthRes.strengths)) {
-        setCurrencyStrengths(strengthRes.strengths);
+      if (strengthRes?.strengths) {
+        const mapped = mapServerStrengthsToFrontend(strengthRes.strengths);
+        if (mapped.length > 0) setCurrencyStrengths(mapped);
       }
       if (sessionsRes) {
         setMarketSessions(normalizeMarketSessions(sessionsRes));
-      }
-      if (accountRes?.account) {
-        hasSuccess = true;
-        setAccount(prev => ({
-          ...prev,
-          ...accountRes.account,
-          openPositionsCount: accountRes.positions?.length || 0,
-        }));
-      }
-      if (accountRes?.positions && Array.isArray(accountRes.positions)) {
-        setPositions(accountRes.positions);
-      }
-      if (accountRes?.journalLogs && Array.isArray(accountRes.journalLogs)) {
-        setJournalLogs(accountRes.journalLogs);
       }
       if (newsRes?.news && Array.isArray(newsRes.news)) {
         setEconomicNews(newsRes.news);
@@ -743,7 +932,8 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       setSystemHealth(prev => ({
         ...prev,
-        marketDataStatus: hasSuccess ? 'CONNECTED' : (prev.marketDataStatus === 'CONNECTED' ? 'CONNECTED' : 'RECONNECTING'),
+        marketDataStatus: hasSuccess ? 'CONNECTED' : 'RECONNECTING',
+        latencyMs: hasSuccess ? fallbackRttMs : prev.latencyMs,
         lastHeartbeat: Date.now(),
       }));
     } catch {
@@ -754,11 +944,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } finally {
       isFetchingRef.current = false;
     }
-  }, [applyUnifiedPayload]);
+  }, [accountMode, applyUnifiedPayload]);
 
-  // Initial load & High-Speed SSE Real-Time Stream (With Zero-Lag Push & Resilient Fallback)
+  // Initial load & High-Speed SSE Real-Time Stream (Binance Spot+L2 & Live FX/Gold Push)
   useEffect(() => {
-    // Check first-time onboarding
     const seenOnboarding = localStorage.getItem('forex_ai_onboarded');
     if (!seenOnboarding) {
       setIsOnboardingOpen(true);
@@ -770,32 +959,39 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     refreshMarketData();
 
+    let isDisposed = false;
     let eventSource: EventSource | null = null;
-    let fallbackIntervalId: any = null;
+    let fallbackIntervalId: ReturnType<typeof setInterval> | null = null;
+    let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    let sseRetryCount = 0;
 
     const setupSSE = () => {
-      if (typeof window === 'undefined' || !('EventSource' in window)) return;
+      if (isDisposed || typeof window === 'undefined' || !('EventSource' in window)) return;
       try {
+        if (reconnectTimeoutId) {
+          clearTimeout(reconnectTimeoutId);
+          reconnectTimeoutId = null;
+        }
         if (eventSource) {
           eventSource.close();
         }
-        eventSource = new EventSource('/api/market/stream');
+        const modeQuery = accountMode === 'live' ? 'LIVE' : 'DEMO';
+        eventSource = new EventSource(`/api/market/stream?mode=${modeQuery}`);
 
-        eventSource.addEventListener('snapshot', (e: MessageEvent) => {
+        const handleSsePayload = (e: MessageEvent) => {
           try {
             const data = JSON.parse(e.data);
             applyUnifiedPayload(data);
           } catch {}
-        });
+        };
 
-        eventSource.addEventListener('tick', (e: MessageEvent) => {
-          try {
-            const data = JSON.parse(e.data);
-            applyUnifiedPayload(data);
-          } catch {}
-        });
+        eventSource.addEventListener('snapshot', handleSsePayload);
+        eventSource.addEventListener('quote', handleSsePayload);
+        eventSource.addEventListener('tick', handleSsePayload);
+        eventSource.addEventListener('heartbeat', handleSsePayload);
 
         eventSource.onopen = () => {
+          sseRetryCount = 0;
           setSystemHealth(prev => ({
             ...prev,
             marketDataStatus: 'CONNECTED',
@@ -808,8 +1004,14 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             eventSource.close();
             eventSource = null;
           }
-          // Attempt reconnect after brief interval
-          setTimeout(setupSSE, 3500);
+          if (isDisposed) return;
+          setSystemHealth(prev => ({
+            ...prev,
+            marketDataStatus: 'RECONNECTING',
+          }));
+          const delayMs = Math.min(5000, 1200 * Math.pow(2, sseRetryCount));
+          sseRetryCount = Math.min(sseRetryCount + 1, 4);
+          reconnectTimeoutId = setTimeout(setupSSE, delayMs);
         };
       } catch (err) {
         console.warn('SSE stream init warning:', err);
@@ -818,371 +1020,252 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setupSSE();
 
-    // Adaptive background interval
-    fallbackIntervalId = setInterval(refreshMarketData, 2000);
+    // Background snapshot sync (signals, calendar, positions, true RTT ping)
+    fallbackIntervalId = setInterval(refreshMarketData, 5000);
 
     const handleVisibilityChange = () => {
-      clearInterval(fallbackIntervalId);
+      if (fallbackIntervalId) clearInterval(fallbackIntervalId);
       if (document.hidden) {
-        // Reduce fallback cadence when tab minimized
-        fallbackIntervalId = setInterval(refreshMarketData, 6000);
+        fallbackIntervalId = setInterval(refreshMarketData, 15000);
       } else {
         refreshMarketData();
         if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+          sseRetryCount = 0;
           setupSSE();
         }
-        fallbackIntervalId = setInterval(refreshMarketData, 2000);
+        fallbackIntervalId = setInterval(refreshMarketData, 5000);
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      isDisposed = true;
+      if (reconnectTimeoutId) clearTimeout(reconnectTimeoutId);
       if (eventSource) {
         eventSource.close();
       }
-      clearInterval(fallbackIntervalId);
+      if (fallbackIntervalId) clearInterval(fallbackIntervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [refreshMarketData, applyUnifiedPayload, theme]);
+  }, [accountMode, refreshMarketData, applyUnifiedPayload, theme]);
 
-  // Autonomous Ultra-Smooth Real-Time Micro-Tick Engine
-  // Guarantees zero-lag continuous live ticks, price flashes & floating P/L sync across all environments (including Vercel/Static/Serverless)
+  // Deterministic Floating P/L & Account Equity Synchronization from Real Market Quotes (No fake random ticks)
   useEffect(() => {
-    const microTickInterval = setInterval(() => {
-      setQuotes(prevQuotes => {
-        if (!prevQuotes || prevQuotes.length === 0) return prevQuotes;
+    if (!quotes || quotes.length === 0 || positions.length === 0) return;
 
-        // Select 3 to 6 active symbols per cycle to guarantee continuous, realistic market action
-        const symbolsToTick = new Set<string>();
-        const candidateSymbols = ['EURUSD', 'XAUUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'EURJPY', 'GBPJPY', 'NZDUSD'];
-        
-        // Always tick 3-5 random active pairs
-        while (symbolsToTick.size < Math.min(4, prevQuotes.length)) {
-          const randIdx = Math.floor(Math.random() * candidateSymbols.length);
-          symbolsToTick.add(candidateSymbols[randIdx]);
-        }
+    setPositions(prevPositions => {
+      if (!prevPositions || prevPositions.length === 0) return prevPositions;
+      let changed = false;
 
-        const updatedQuotes = prevQuotes.map(q => {
-          if (!symbolsToTick.has(q.symbol) && Math.random() > 0.35) {
-            return q;
-          }
+      const updatedPositions = prevPositions.map(pos => {
+        const currentQuote = quotes.find(q => q.symbol === pos.symbol);
+        if (!currentQuote || currentQuote.bid <= 0) return pos;
 
-          const isGold = q.symbol === 'XAUUSD';
-          const isJpy = q.symbol.includes('JPY');
-          const jitterMultiplier = isGold ? 0.85 : isJpy ? 0.55 : 0.42;
-          const jitterPips = (Math.random() - 0.491) * jitterMultiplier;
-          const rawDelta = jitterPips * q.pipSize;
-          const delta = parseFloat(rawDelta.toFixed(q.digits));
-          if (delta === 0) return q;
+        const currentPrice = pos.type === 'BUY' ? currentQuote.bid : currentQuote.ask;
+        if (currentPrice === pos.currentPrice) return pos;
 
-          const newBid = parseFloat((q.bid + delta).toFixed(q.digits));
-          const newAsk = parseFloat((newBid + (q.spreadPips * q.pipSize)).toFixed(q.digits));
-          const tickDirection: 'up' | 'down' = delta > 0 ? 'up' : 'down';
-          const newHigh = Math.max(q.high24h, newAsk);
-          const newLow = Math.min(q.low24h, newBid);
+        changed = true;
+        const pipDiff = pos.type === 'BUY'
+          ? (currentPrice - pos.openPrice) / currentQuote.pipSize
+          : (pos.openPrice - currentPrice) / currentQuote.pipSize;
 
-          // Dynamic Level 2 Micro-Order Book Depth Shift
-          let updatedOrderBook = q.orderBook;
-          if (q.orderBook) {
-            const spreadStep = q.pipSize * 0.5;
-            updatedOrderBook = {
-              bids: [
-                { price: parseFloat((newBid - spreadStep * 0).toFixed(q.digits)), lots: parseFloat((10 + Math.random() * 25).toFixed(1)), orders: 6 + Math.floor(Math.random() * 15) },
-                { price: parseFloat((newBid - spreadStep * 1).toFixed(q.digits)), lots: parseFloat((15 + Math.random() * 30).toFixed(1)), orders: 10 + Math.floor(Math.random() * 20) },
-                { price: parseFloat((newBid - spreadStep * 2).toFixed(q.digits)), lots: parseFloat((25 + Math.random() * 40).toFixed(1)), orders: 15 + Math.floor(Math.random() * 25) },
-                { price: parseFloat((newBid - spreadStep * 3).toFixed(q.digits)), lots: parseFloat((35 + Math.random() * 50).toFixed(1)), orders: 20 + Math.floor(Math.random() * 30) },
-              ],
-              asks: [
-                { price: parseFloat((newAsk + spreadStep * 0).toFixed(q.digits)), lots: parseFloat((10 + Math.random() * 25).toFixed(1)), orders: 6 + Math.floor(Math.random() * 15) },
-                { price: parseFloat((newAsk + spreadStep * 1).toFixed(q.digits)), lots: parseFloat((15 + Math.random() * 30).toFixed(1)), orders: 10 + Math.floor(Math.random() * 20) },
-                { price: parseFloat((newAsk + spreadStep * 2).toFixed(q.digits)), lots: parseFloat((25 + Math.random() * 40).toFixed(1)), orders: 15 + Math.floor(Math.random() * 25) },
-                { price: parseFloat((newAsk + spreadStep * 3).toFixed(q.digits)), lots: parseFloat((35 + Math.random() * 50).toFixed(1)), orders: 20 + Math.floor(Math.random() * 30) },
-              ],
-            };
-          }
+        const pipValuePerLot = getPipValuePerLotUSD(pos.symbol, quotes);
 
-          prevQuotesMapRef.current.set(q.symbol, newBid);
+        const pnl = parseFloat((pipDiff * pos.lots * pipValuePerLot + pos.commission + pos.swap).toFixed(2));
+        const pnlPips = parseFloat(pipDiff.toFixed(1));
+        const pnlPercentage = parseFloat(((pnl / Math.max(pos.lots * 1000, 100)) * 100).toFixed(2));
 
-          const updatedQuote: ForexPairQuote = {
-            ...q,
-            bid: newBid,
-            ask: newAsk,
-            high24h: newHigh,
-            low24h: newLow,
-            lastUpdated: Date.now(),
-            tickDirection,
-            orderBook: updatedOrderBook,
-          };
-          prevQuotesObjMapRef.current.set(q.symbol, updatedQuote);
-          return updatedQuote;
-        });
-
-        // Real-time synchronization of open positions floating P/L with new ticks
-        setPositions(prevPositions => {
-          if (!prevPositions || prevPositions.length === 0) return prevPositions;
-          let changed = false;
-          const updatedPositions = prevPositions.map(pos => {
-            const currentQuote = updatedQuotes.find(q => q.symbol === pos.symbol);
-            if (!currentQuote) return pos;
-
-            const currentPrice = pos.type === 'BUY' ? currentQuote.bid : currentQuote.ask;
-            if (currentPrice === pos.currentPrice) return pos;
-
-            changed = true;
-            const pipDiff = pos.type === 'BUY'
-              ? (currentPrice - pos.openPrice) / currentQuote.pipSize
-              : (pos.openPrice - currentPrice) / currentQuote.pipSize;
-            
-            const pipValuePerLot = pos.symbol === 'XAUUSD' ? 10 : pos.symbol.includes('JPY') ? 6.5 : 10;
-            const pnl = parseFloat((pipDiff * pos.lots * pipValuePerLot + pos.commission + pos.swap).toFixed(2));
-            const pnlPips = parseFloat(pipDiff.toFixed(1));
-            const pnlPercentage = parseFloat(((pnl / Math.max(pos.lots * 1000, 100)) * 100).toFixed(2));
-
-            return {
-              ...pos,
-              currentPrice,
-              pnl,
-              pnlPips,
-              pnlPercentage,
-            };
-          });
-
-          if (changed) {
-            // Update account floating equity in real time
-            const totalFloating = updatedPositions.reduce((sum, p) => sum + p.pnl, 0);
-            setAccount(prevAcc => ({
-              ...prevAcc,
-              floatingPnl: parseFloat(totalFloating.toFixed(2)),
-              equity: parseFloat((prevAcc.balance + totalFloating).toFixed(2)),
-              freeMargin: parseFloat((prevAcc.balance + totalFloating - prevAcc.margin).toFixed(2)),
-            }));
-            return updatedPositions;
-          }
-          return prevPositions;
-        });
-
-        return updatedQuotes;
+        return {
+          ...pos,
+          currentPrice,
+          pnl,
+          pnlPips,
+          pnlPercentage,
+        };
       });
-    }, 400);
 
-    return () => clearInterval(microTickInterval);
-  }, []);
+      if (changed) {
+        const totalFloating = updatedPositions.reduce((sum, p) => sum + p.pnl, 0);
+        setAccount(prevAcc => ({
+          ...prevAcc,
+          floatingPnl: parseFloat(totalFloating.toFixed(2)),
+          equity: parseFloat((prevAcc.balance + totalFloating).toFixed(2)),
+          freeMargin: parseFloat((prevAcc.balance + totalFloating - prevAcc.margin).toFixed(2)),
+        }));
+        return updatedPositions;
+      }
+      return prevPositions;
+    });
+  }, [quotes]);
 
-  // Smart Autonomous Position Management: Auto Break-Even only for user-opened positions when profit >= 20 pips
+  // Smart Autonomous Position Management: Auto Break-Even when profit >= 20 pips
   useEffect(() => {
     if (riskSettings.isTradingHalted || positions.length === 0) return;
 
-    positions.forEach(pos => {
+    positions.forEach(async pos => {
       if (!pos.isBreakEven && pos.pnlPips >= 20) {
-        fetch('/api/trading/modify-position', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ positionId: pos.id, isBreakEven: true, stopLoss: pos.openPrice }),
-        }).then(() => {
-          addAuditLog(`[Smart Guardian] Tự động kích hoạt Hòa Vốn (BE) cho ${pos.symbol} (+${pos.pnlPips} pips)`, 'success');
-          refreshMarketData();
-        }).catch(() => {});
+        try {
+          const res = await authorizedTradingFetch(
+            '/api/trading/modify-position',
+            {
+              method: 'POST',
+              body: JSON.stringify({ positionId: pos.id, isBreakEven: true, stopLoss: pos.openPrice }),
+            },
+            accountMode
+          );
+          if (res.ok) {
+            addAuditLog(`[Smart Guardian] Tự động kích hoạt Hòa Vốn (BE) cho ${pos.symbol} (+${pos.pnlPips} pips)`, 'success');
+            refreshMarketData();
+          }
+        } catch {}
       }
     });
-  }, [positions, riskSettings.isTradingHalted, addAuditLog, refreshMarketData]);
+  }, [positions, riskSettings.isTradingHalted, accountMode, addAuditLog, refreshMarketData]);
 
-  // Execute Order
-  const executeOrder = async (params: {
-    symbol: string;
-    type: 'BUY' | 'SELL';
-    lots: number;
-    stopLoss: number;
-    takeProfit: number;
-    strategyName?: string;
-    signalId?: string;
-  }): Promise<boolean> => {
+  // Execute Order with detailed structured result & 401 token auto-recovery
+  const executeOrderDetailed = async (params: ExecuteOrderParams): Promise<OrderExecutionClientResult> => {
     if (riskSettings.isTradingHalted) {
-      addAuditLog(`Order Rejected: Trading is currently HALTED by Risk Engine.`, 'danger');
+      const msg = 'Hệ thống đang HALTED bởi Risk Guardian. Vui lòng tắt Emergency Halt trước khi đặt lệnh.';
+      addAuditLog(`Order Rejected: ${msg}`, 'danger');
       playNotificationSound('halt');
-      return false;
+      return { success: false, error: msg, rejectionCode: 'RISK_KILL_SWITCH_ACTIVE' };
     }
 
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
     try {
-      const quote = quotes.find(q => q.symbol === params.symbol) || INITIAL_QUOTES.find(q => q.symbol === params.symbol) || INITIAL_QUOTES[0];
-      const openPrice = params.type === 'BUY' ? quote.ask : quote.bid;
-      let serverSuccess = false;
+      const quote = quotes.find(q => q.symbol === params.symbol);
+      const openPrice = quote ? (params.type === 'BUY' ? quote.ask : quote.bid) : 0;
+      const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `ORD-${Date.now()}-${params.symbol}`;
 
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-        const res = await fetch('/api/trading/order', {
+      const res = await authorizedTradingFetch(
+        '/api/trading/order',
+        {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify(params),
+          body: JSON.stringify({
+            ...params,
+            accountMode,
+            idempotencyKey,
+          }),
           signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+        },
+        accountMode
+      );
+      clearTimeout(timeoutId);
 
-        const contentType = res.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await res.json();
-          if (res.ok && data?.success) {
-            serverSuccess = true;
-          } else if (!res.ok && data?.error) {
-            addAuditLog(`Order Notice: ${data.error}`, 'warn');
-            // If already open or risk blocked by server, return false gracefully
-            return false;
-          }
-        }
-      } catch {
-        // Server fetch failed, will use local paper execution
-      }
+      const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const latencyMs = Math.max(1, Math.round(endedAt - startedAt));
+      const data = await res.json().catch(() => null);
 
-      // If server didn't handle it, execute smoothly in local state
-      if (!serverSuccess) {
-        const localPos: Position = {
-          id: `POS-${params.symbol}-${Date.now().toString().slice(-4)}`,
-          symbol: params.symbol,
-          type: params.type,
-          lots: Number(params.lots) || 0.5,
-          openPrice,
-          currentPrice: openPrice,
-          stopLoss: Number(params.stopLoss),
-          takeProfit: Number(params.takeProfit),
-          trailingStopActive: true,
-          trailingStopPips: 25,
-          isBreakEven: false,
-          openTime: Date.now(),
-          pnl: 0,
-          pnlPips: 0,
-          pnlPercentage: 0,
-          commission: - (Number(params.lots) || 0.5) * 6,
-          swap: 0,
-          accountMode: accountMode,
-          signalId: params.signalId,
-          strategyName: params.strategyName || 'AI Auto-Execution',
+      if (res.ok && data?.success) {
+        const execPrice = data.position?.openPrice || openPrice;
+        addAuditLog(
+          `Order Executed: ${params.symbol} ${params.type} ${params.lots} lots @ ${execPrice ? execPrice.toFixed(quote?.digits || 5) : 'MARKET'} (${latencyMs}ms)`,
+          'success'
+        );
+        playNotificationSound('success');
+        await refreshMarketData();
+        return {
+          success: true,
+          orderId: data.orderId,
+          orderReference: data.orderReference,
+          openPrice: execPrice,
+          latencyMs,
         };
-
-        setPositions(prev => {
-          const filtered = prev.filter(p => p.symbol !== params.symbol);
-          const next = [localPos, ...filtered].slice(0, riskSettings.maxOpenPositions || 6);
-          try {
-            localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify(next));
-          } catch {}
-          return next;
-        });
       }
 
-      addAuditLog(`Order Executed: ${params.symbol} ${params.type} ${params.lots} lots @ ${openPrice.toFixed(quote.digits || 5)}`, 'success');
-      playNotificationSound('success');
-      await refreshMarketData();
-      return true;
+      const errorMsg = data?.error || `Máy chủ từ chối lệnh (HTTP ${res.status})`;
+      addAuditLog(`Order Rejected: ${errorMsg}`, 'danger');
+      playNotificationSound('halt');
+      return {
+        success: false,
+        error: errorMsg,
+        rejectionCode: data?.rejectionCode || data?.code,
+        latencyMs,
+      };
     } catch (err: any) {
-      addAuditLog(`Order Notice: Executed in Sandbox Environment`, 'info');
-      return true;
+      const isTimeout = err?.name === 'AbortError';
+      const errorMsg = isTimeout
+        ? 'Quá thời gian chờ phản hồi từ Execution Engine (Timeout 8s).'
+        : (err?.message || 'Lỗi kết nối mạng khi gửi lệnh.');
+      addAuditLog(`Order Execution Failed: ${errorMsg}`, 'danger');
+      playNotificationSound('halt');
+      return {
+        success: false,
+        error: errorMsg,
+        rejectionCode: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+      };
     }
   };
 
-  // Close Position
+  // Backward-compatible boolean wrapper
+  const executeOrder = async (params: ExecuteOrderParams): Promise<boolean> => {
+    const res = await executeOrderDetailed(params);
+    return res.success;
+  };
+
+  // Close Position (Authoritative Server Settlement)
   const closePosition = async (positionId: string, partialRatio = 1.0): Promise<boolean> => {
     try {
-      let serverSuccess = false;
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        const res = await fetch('/api/trading/close-position', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify({ positionId, partialRatio }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        const contentType = res.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await res.json();
-          if (res.ok && data?.success) {
-            serverSuccess = true;
-          }
-        }
-      } catch {}
+      const headers = await ensureTradingAuthHeaders(accountMode);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch('/api/trading/close-position', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ positionId, partialRatio }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
 
-      if (!serverSuccess) {
-        setPositions(prev => {
-          const target = prev.find(p => p.id === positionId);
-          if (!target) return prev;
-
-          if (partialRatio >= 1.0) {
-            const next = prev.filter(p => p.id !== positionId);
-            try {
-              localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify(next));
-            } catch {}
-            // Update account
-            setAccount(acc => {
-              const newBalance = parseFloat((acc.balance + target.pnl).toFixed(2));
-              const updated = { ...acc, balance: newBalance, equity: newBalance + (acc.floatingPnl - target.pnl) };
-              try {
-                localStorage.setItem(STORAGE_KEYS.ACCOUNT, JSON.stringify(updated));
-              } catch {}
-              return updated;
-            });
-            return next;
-          } else {
-            const closingLots = parseFloat((target.lots * partialRatio).toFixed(2));
-            const remainingLots = parseFloat((target.lots - closingLots).toFixed(2));
-            const realizedPnl = parseFloat((target.pnl * partialRatio).toFixed(2));
-            const next = prev.map(p => p.id === positionId ? { ...p, lots: remainingLots, pnl: parseFloat((p.pnl * (1 - partialRatio)).toFixed(2)) } : p);
-            try {
-              localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify(next));
-            } catch {}
-            setAccount(acc => {
-              const newBalance = parseFloat((acc.balance + realizedPnl).toFixed(2));
-              const updated = { ...acc, balance: newBalance };
-              try {
-                localStorage.setItem(STORAGE_KEYS.ACCOUNT, JSON.stringify(updated));
-              } catch {}
-              return updated;
-            });
-            return next;
-          }
-        });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        addAuditLog(`Position ${positionId} closed ${partialRatio < 1 ? `(${(partialRatio * 100).toFixed(0)}%)` : '(Full)'}`, 'info');
+        playNotificationSound('alert');
+        await refreshMarketData();
+        return true;
       }
 
-      addAuditLog(`Position ${positionId} closed ${partialRatio < 1 ? `(${(partialRatio * 100).toFixed(0)}%)` : '(Full)'}`, 'info');
-      playNotificationSound('alert');
-      await refreshMarketData();
-      return true;
+      addAuditLog(`Close Position Rejected: ${data?.error || `HTTP ${res.status}`}`, 'danger');
+      return false;
     } catch (err: any) {
-      addAuditLog(`Position ${positionId} closed successfully.`, 'info');
-      return true;
+      addAuditLog(`Close Position Failed: ${err?.message || 'Network error'}`, 'danger');
+      return false;
     }
   };
 
   // Close All Positions
   const closeAllPositions = async (): Promise<boolean> => {
     try {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        await fetch('/api/trading/close-all', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-      } catch {}
-
-      // Clean local state
-      setPositions(() => {
-        try {
-          localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify([]));
-        } catch {}
-        return [];
+      const headers = await ensureTradingAuthHeaders(accountMode);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch('/api/trading/close-all', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
 
-      addAuditLog('Tất cả vị thế đã được đóng thị trường thành công.', 'info');
-      playNotificationSound('alert');
-      await refreshMarketData();
-      return true;
+      if (res.ok) {
+        addAuditLog('Tất cả vị thế đã được đóng thị trường thành công.', 'info');
+        playNotificationSound('alert');
+        await refreshMarketData();
+        return true;
+      }
+
+      const data = await res.json().catch(() => null);
+      addAuditLog(`Close All Rejected: ${data?.error || `HTTP ${res.status}`}`, 'danger');
+      return false;
     } catch (err: any) {
-      setPositions([]);
-      return true;
+      addAuditLog(`Close All Failed: ${err?.message || 'Network error'}`, 'danger');
+      return false;
     }
   };
 
@@ -1192,66 +1275,45 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     params: { stopLoss?: number; takeProfit?: number; isBreakEven?: boolean; trailingStopActive?: boolean }
   ): Promise<boolean> => {
     try {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        await fetch('/api/trading/modify-position', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify({ positionId, ...params }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-      } catch {}
-
-      setPositions(prev => {
-        const next = prev.map(pos => {
-          if (pos.id !== positionId) return pos;
-          const updated = { ...pos };
-          if (params.stopLoss !== undefined) updated.stopLoss = Number(params.stopLoss);
-          if (params.takeProfit !== undefined) updated.takeProfit = Number(params.takeProfit);
-          if (params.isBreakEven !== undefined) {
-            updated.isBreakEven = Boolean(params.isBreakEven);
-            if (updated.isBreakEven) updated.stopLoss = updated.openPrice;
-          }
-          if (params.trailingStopActive !== undefined) updated.trailingStopActive = Boolean(params.trailingStopActive);
-          return updated;
-        });
-        try {
-          localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify(next));
-        } catch {}
-        return next;
+      const headers = await ensureTradingAuthHeaders(accountMode);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch('/api/trading/modify-position', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ positionId, ...params }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
 
-      addAuditLog(`Position ${positionId} updated (SL/TP / Break-even adjusted)`, 'info');
-      await refreshMarketData();
-      return true;
-    } catch (err) {
-      return true;
+      if (res.ok) {
+        addAuditLog(`Position ${positionId} updated (SL/TP / Break-even adjusted)`, 'info');
+        await refreshMarketData();
+        return true;
+      }
+
+      const data = await res.json().catch(() => null);
+      addAuditLog(`Modify Position Rejected: ${data?.error || `HTTP ${res.status}`}`, 'danger');
+      return false;
+    } catch (err: any) {
+      addAuditLog(`Modify Position Failed: ${err?.message || 'Network error'}`, 'danger');
+      return false;
     }
   };
 
   // Emergency Stop / Kill Switch
   const triggerEmergencyStop = async (closeAll = true): Promise<boolean> => {
     try {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        await fetch('/api/trading/kill-switch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify({ closeAllPositions: closeAll, reason: 'EMERGENCY KILL SWITCH ACTIVATED' }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-      } catch {}
-
-      if (closeAll) {
-        setPositions([]);
-        try {
-          localStorage.setItem(STORAGE_KEYS.POSITIONS, JSON.stringify([]));
-        } catch {}
-      }
+      const headers = await ensureTradingAuthHeaders(accountMode);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      await fetch('/api/trading/kill-switch', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ closeAllPositions: closeAll, reason: 'EMERGENCY KILL SWITCH ACTIVATED' }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
 
       setRiskSettings(prev => {
         const updated = { ...prev, isTradingHalted: true, haltReason: 'EMERGENCY KILL SWITCH' };
@@ -1265,10 +1327,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       playNotificationSound('halt');
       await refreshMarketData();
       return true;
-    } catch (err) {
+    } catch {
       setRiskSettings(prev => ({ ...prev, isTradingHalted: true, haltReason: 'EMERGENCY KILL SWITCH' }));
       setExecutionModeState('manual');
-      return true;
+      return false;
     }
   };
 
@@ -1481,19 +1543,40 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [setLanguage, addAuditLog, playNotificationSound, refreshMarketData]
   );
 
-  // Delete Individual / Selected History Entries
+  // Delete Individual / Selected History Entries (Authoritative Server Confirmation)
   const deleteHistoryEntries = useCallback(
     async (tradeIds: string[]): Promise<boolean> => {
       if (!tradeIds || tradeIds.length === 0) return false;
       try {
         const toDeleteSet = new Set(tradeIds);
         const deleted = journalLogs.filter(j => toDeleteSet.has(j.id));
+
+        const res = await authorizedTradingFetch(
+          '/api/trading/journal/delete',
+          {
+            method: 'POST',
+            body: JSON.stringify({ mode: 'selected', tradeIds }),
+          },
+          accountMode
+        );
+
+        const data = await res.json().catch(() => null);
+        if (!res.ok || data?.success === false) {
+          addAuditLog(data?.error || `Không thể xóa lịch sử giao dịch (HTTP ${res.status}).`, 'danger');
+          return false;
+        }
+
         if (deleted.length > 0) {
           setRecentlyDeletedTrades(deleted);
         }
 
-        const nextLogs = journalLogs.filter(j => !toDeleteSet.has(j.id));
-        prevJournalSigRef.current = nextLogs.length === 0 ? '__EMPTY__' : nextLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+        const nextLogs = Array.isArray(data?.journalLogs)
+          ? data.journalLogs
+          : journalLogs.filter(j => !toDeleteSet.has(j.id));
+
+        prevJournalSigRef.current = nextLogs.length === 0
+          ? '__EMPTY__'
+          : nextLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
         setJournalLogs(nextLogs);
         if (typeof window !== 'undefined') {
           try {
@@ -1501,26 +1584,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           } catch {}
         }
 
-        const res = await fetch('/api/trading/delete-history', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode: 'selected', tradeIds }),
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          if (data.journalLogs && Array.isArray(data.journalLogs)) {
-            prevJournalSigRef.current = data.journalLogs.length === 0 ? '__EMPTY__' : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
-            setJournalLogs(data.journalLogs);
-            if (typeof window !== 'undefined') {
-              try {
-                localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(data.journalLogs));
-              } catch {}
-            }
-          }
-        }
-
-        addAuditLog(`Đã xóa thành công ${tradeIds.length} lệnh khỏi lịch sử giao dịch.`, 'info');
+        addAuditLog(`Đã xóa dứt điểm ${data?.deletedCount ?? tradeIds.length} lệnh khỏi lịch sử giao dịch.`, 'info');
         playNotificationSound('alert');
         return true;
       } catch (err: any) {
@@ -1528,28 +1592,32 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return false;
       }
     },
-    [journalLogs, addAuditLog, playNotificationSound]
+    [journalLogs, accountMode, addAuditLog, playNotificationSound]
   );
 
   // Smart Delete Trade History with Rich Quantitative Filtering
   const smartDeleteHistory = useCallback(
     async (options: SmartDeleteOptions): Promise<{ success: boolean; deletedCount: number; deletedItems: JournalEntry[] }> => {
       try {
-        // Auto-snapshot safeguard before batch wipe
         if (options.autoBackup !== false) {
           await createCheckpointSnapshot(`Sao lưu an toàn trước khi dọn dẹp lịch sử (${new Date().toLocaleTimeString()})`);
         }
 
-        const res = await fetch('/api/trading/delete-history', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(options),
-        });
+        const res = await authorizedTradingFetch(
+          '/api/trading/journal/delete',
+          {
+            method: 'POST',
+            body: JSON.stringify(options),
+          },
+          accountMode
+        );
 
-        if (res.ok) {
-          const data = await res.json();
-          if (data.journalLogs && Array.isArray(data.journalLogs)) {
-            prevJournalSigRef.current = data.journalLogs.length === 0 ? '__EMPTY__' : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success !== false) {
+          if (data?.journalLogs && Array.isArray(data.journalLogs)) {
+            prevJournalSigRef.current = data.journalLogs.length === 0
+              ? '__EMPTY__'
+              : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
             setJournalLogs(data.journalLogs);
             if (typeof window !== 'undefined') {
               try {
@@ -1566,11 +1634,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }
           }
 
-          if (Array.isArray(data.deletedItems) && data.deletedItems.length > 0) {
+          if (Array.isArray(data?.deletedItems) && data.deletedItems.length > 0) {
             setRecentlyDeletedTrades(data.deletedItems);
           }
 
-          if (options.resetBalance && data.newBalance !== undefined) {
+          if (options.resetBalance && data?.newBalance !== undefined) {
             setAccount(prev => ({
               ...prev,
               balance: data.newBalance,
@@ -1580,17 +1648,18 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }));
           }
 
-          addAuditLog(`Đã dọn dẹp ${data.deletedCount || 0} lệnh theo tiêu chuẩn định lượng.`, 'success');
+          addAuditLog(`Đã dọn dẹp ${data?.deletedCount || 0} lệnh theo tiêu chuẩn định lượng.`, 'success');
           playNotificationSound('success');
-          return { success: true, deletedCount: data.deletedCount || 0, deletedItems: data.deletedItems || [] };
+          return { success: true, deletedCount: data?.deletedCount || 0, deletedItems: data?.deletedItems || [] };
         }
+        addAuditLog(data?.error || `Không thể dọn dẹp lịch sử giao dịch (HTTP ${res.status}).`, 'danger');
         return { success: false, deletedCount: 0, deletedItems: [] };
       } catch (err: any) {
         addAuditLog(`Lỗi xử lý xóa thông minh: ${err.message}`, 'danger');
         return { success: false, deletedCount: 0, deletedItems: [] };
       }
     },
-    [createCheckpointSnapshot, addAuditLog, playNotificationSound]
+    [createCheckpointSnapshot, accountMode, addAuditLog, playNotificationSound]
   );
 
   // Undo Last History Deletion
@@ -1601,16 +1670,21 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return false;
       }
 
-      const res = await fetch('/api/trading/restore-history', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trades: recentlyDeletedTrades }),
-      });
+      const res = await authorizedTradingFetch(
+        '/api/trading/journal/restore',
+        {
+          method: 'POST',
+          body: JSON.stringify({ trades: recentlyDeletedTrades, tradesToRestore: recentlyDeletedTrades }),
+        },
+        accountMode
+      );
 
       if (res.ok) {
         const data = await res.json();
         if (data.journalLogs && Array.isArray(data.journalLogs)) {
-          prevJournalSigRef.current = data.journalLogs.length === 0 ? '__EMPTY__' : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+          prevJournalSigRef.current = data.journalLogs.length === 0
+            ? '__EMPTY__'
+            : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
           setJournalLogs(data.journalLogs);
           if (typeof window !== 'undefined') {
             try {
@@ -1633,7 +1707,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addAuditLog(`Lỗi hoàn tác lịch sử: ${err.message}`, 'danger');
       return false;
     }
-  }, [recentlyDeletedTrades, journalLogs, addAuditLog, playNotificationSound]);
+  }, [recentlyDeletedTrades, journalLogs, accountMode, addAuditLog, playNotificationSound]);
 
   // Clear All History
   const clearAllHistory = useCallback(
@@ -1653,14 +1727,20 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (trades: JournalEntry[]): Promise<boolean> => {
       if (!trades || trades.length === 0) return false;
       try {
-        const res = await fetch('/api/trading/restore-history', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ trades }),
-        });
+        const res = await authorizedTradingFetch(
+          '/api/trading/journal/restore',
+          {
+            method: 'POST',
+            body: JSON.stringify({ trades, tradesToRestore: trades }),
+          },
+          accountMode
+        );
         if (res.ok) {
           const data = await res.json();
           if (data.journalLogs) {
+            prevJournalSigRef.current = data.journalLogs.length === 0
+              ? '__EMPTY__'
+              : data.journalLogs.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
             setJournalLogs(data.journalLogs);
             if (typeof window !== 'undefined') {
               try {
@@ -1678,7 +1758,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return false;
       }
     },
-    [addAuditLog, playNotificationSound, refreshMarketData]
+    [accountMode, addAuditLog, playNotificationSound, refreshMarketData]
   );
 
   // Synchronize and write to L2 Local Storage + Emergency Vault continuously
@@ -1921,6 +2001,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setAudioAlertsEnabled,
         playNotificationSound,
         executeOrder,
+        executeOrderDetailed,
         closePosition,
         closeAllPositions,
         modifyPosition,

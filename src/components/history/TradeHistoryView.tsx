@@ -174,19 +174,24 @@ export const TradeHistoryView: React.FC<TradeHistoryViewProps> = ({
   const handleDeleteSelected = async () => {
     const ids = Array.from(selectedTradeIds);
     if (ids.length === 0) return;
-    await deleteHistoryEntries(ids);
-    setDeletedToastCount(ids.length);
-    setUndoToastVisible(true);
-    setSelectedTradeIds(new Set());
-    setTimeout(() => setUndoToastVisible(false), 10000);
+    const ok = await deleteHistoryEntries(ids);
+    if (ok) {
+      setDeletedToastCount(ids.length);
+      setUndoToastVisible(true);
+      setSelectedTradeIds(new Set());
+      setTimeout(() => setUndoToastVisible(false), 10000);
+    }
   };
 
   const handleDeleteSingle = async (id: string) => {
-    await deleteHistoryEntries([id]);
-    setDeletedToastCount(1);
-    setUndoToastVisible(true);
-    setConfirmDeleteId(null);
-    setTimeout(() => setUndoToastVisible(false), 10000);
+    const ok = await deleteHistoryEntries([id]);
+    if (ok) {
+      setDeletedToastCount(1);
+      setUndoToastVisible(true);
+      setConfirmDeleteId(null);
+      if (expandedTradeId === id) setExpandedTradeId(null);
+      setTimeout(() => setUndoToastVisible(false), 10000);
+    }
   };
 
   const handleUndo = async () => {
@@ -745,7 +750,7 @@ export const TradeHistoryView: React.FC<TradeHistoryViewProps> = ({
 
                                 {/* Tags */}
                                 {trade.mistakeTags && trade.mistakeTags.length > 0 && (
-                                  <div className="flex items-center gap-1.5 pt-1">
+                                  <div className="flex items-center gap-1.5 pt-1 flex-wrap">
                                     {trade.mistakeTags.map((tag, idx) => (
                                       <span
                                         key={idx}
@@ -757,6 +762,44 @@ export const TradeHistoryView: React.FC<TradeHistoryViewProps> = ({
                                   </div>
                                 )}
                               </div>
+                            </div>
+
+                            {/* Mobile & Desktop Quick Action Strip inside Expanded Row */}
+                            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800/70">
+                              {onOpenGlobalShareModal && (
+                                <button
+                                  onClick={() => onOpenGlobalShareModal(trade)}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                  <span>{language === 'vi' ? 'Chia sẻ PnL' : 'Share PnL'}</span>
+                                </button>
+                              )}
+                              {isConfirmingDelete ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleDeleteSingle(trade.id)}
+                                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>{language === 'vi' ? 'Xác nhận xóa dứt điểm' : 'Confirm Delete'}</span>
+                                  </button>
+                                  <button
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                                  >
+                                    {language === 'vi' ? 'Hủy' : 'Cancel'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={() => setConfirmDeleteId(trade.id)}
+                                  className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{language === 'vi' ? 'Xóa lệnh khỏi lịch sử' : 'Delete Trade Record'}</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>

@@ -4,8 +4,9 @@ import { tradingDb } from '../infrastructure/database/tradingDb';
 import { positionRepository, tradeJournalRepository, tradingAccountRepository, riskPolicyRepository, auditLogRepository } from '../infrastructure/database/repositories';
 import { backtestEngine } from '../domain/backtest/backtestEngine';
 import { authenticateUser, requireRole, requireNonDemo, AuthenticatedRequest } from '../middleware/auth';
-import { SubmitOrderSchema, ClosePositionSchema, RiskSettingsSchema, validateBody } from '../security/validation';
+import { SubmitOrderSchema, ClosePositionSchema, ModifyPositionSchema, RiskSettingsSchema, validateBody } from '../security/validation';
 import { tradingOrderRateLimiter } from '../security/rateLimiter';
+import { riskEngine } from '../domain/risk/riskEngine';
 
 export const tradingRouter = Router();
 
@@ -107,17 +108,34 @@ tradingRouter.post(
 );
 
 /**
- * POST /api/v1/trading/close
+ * POST /api/v1/trading/close & /api/trading/close-position
  */
 tradingRouter.post(
-  '/close',
+  ['/close', '/close-position'],
   authenticateUser,
-  validateBody(ClosePositionSchema),
   async (req: AuthenticatedRequest, res: Response) => {
-    const { positionId, partialLots, reason } = req.body;
+    const parsed = ClosePositionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: 'Validation failed: positionId is required',
+        details: parsed.error.format(),
+      });
+    }
+    const { positionId, partialLots, reason } = parsed.data;
+    const partialRatio = typeof req.body?.partialRatio === 'number' ? req.body.partialRatio : undefined;
+
+    let effectivePartialLots = partialLots;
+    if (!effectivePartialLots && partialRatio && partialRatio > 0 && partialRatio < 1) {
+      const existingPos = tradingDb.getOpenPositions().find(p => p.id === positionId);
+      if (existingPos) {
+        effectivePartialLots = parseFloat((existingPos.lots * partialRatio).toFixed(2));
+      }
+    }
+
     const requestingUserId = req.user?.userId;
     const isAdmin = req.user?.role === 'admin';
-    const result = await orderService.closePosition(positionId, partialLots, reason, requestingUserId, isAdmin);
+    const result = await orderService.closePosition(positionId, effectivePartialLots, reason, requestingUserId, isAdmin);
 
     if (!result.success) {
       const statusCode = result.error?.startsWith('FORBIDDEN') ? 403 : 400;
@@ -129,10 +147,91 @@ tradingRouter.post(
       realizedPnl: result.realizedPnl,
       journalEntry: result.journalEntry,
       newBalance: tradingDb.getAccount().balance,
+      account: tradingDb.getAccount(),
       timestamp: Date.now(),
     });
   }
 );
+
+/**
+ * POST /api/v1/trading/modify-position
+ */
+tradingRouter.post(
+  '/modify-position',
+  authenticateUser,
+  validateBody(ModifyPositionSchema),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const { positionId, ...params } = req.body;
+    const requestingUserId = req.user?.userId;
+    const isAdmin = req.user?.role === 'admin';
+    const result = await orderService.modifyPosition(positionId, params, requestingUserId, isAdmin);
+
+    if (!result.success) {
+      const statusCode = result.error?.startsWith('FORBIDDEN') ? 403 : 400;
+      return res.status(statusCode).json({ success: false, error: result.error });
+    }
+
+    res.json({
+      success: true,
+      position: result.position,
+      timestamp: Date.now(),
+    });
+  }
+);
+
+/**
+ * POST /api/v1/trading/kill-switch
+ * Scoped kill-switch activation for authenticated trader (or GLOBAL for admin)
+ */
+tradingRouter.post('/kill-switch', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const requestingUserId = req.user?.userId;
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'risk_manager';
+  const closeAll = Boolean(req.body?.closeAllPositions);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : 'EMERGENCY KILL SWITCH ACTIVATED';
+
+  if (isAdmin) {
+    riskEngine.activateKillSwitch('GLOBAL', 'ALL', reason);
+  } else if (requestingUserId) {
+    riskEngine.activateKillSwitch('USER', requestingUserId, reason);
+  }
+
+  let liquidationResult = { closedCount: 0, realizedPnl: 0 };
+  if (closeAll) {
+    liquidationResult = await orderService.liquidateAllPositions(reason, {
+      userId: isAdmin ? undefined : requestingUserId,
+      isAdmin,
+    });
+  }
+
+  res.json({
+    success: true,
+    closedCount: liquidationResult.closedCount,
+    realizedPnl: liquidationResult.realizedPnl,
+    account: tradingDb.getAccount(),
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * GET /api/v1/trading/account
+ */
+tradingRouter.get('/account', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = req.user?.userId;
+    const positions = await positionRepository.getOpenPositions(userId);
+    const account = await tradingAccountRepository.getAccount(userId);
+    const journalLogs = await tradeJournalRepository.getTrades(userId);
+    res.json({
+      success: true,
+      account,
+      positions,
+      journalLogs,
+      timestamp: Date.now(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 /**
  * POST /api/v1/trading/liquidate-all & /api/trading/close-all
@@ -241,23 +340,33 @@ tradingRouter.get('/journal', authenticateUser, async (req: AuthenticatedRequest
 });
 
 /**
- * POST /api/v1/trading/journal/delete
+ * POST /api/v1/trading/journal/delete & /api/v1/trading/delete-history
  */
-tradingRouter.post('/journal/delete', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
-  const result = tradingDb.deleteJournalLogs({
-    ...req.body,
-    userId: req.user?.userId,
-    isAdmin: req.user?.role === 'admin',
-  });
-  res.json(result);
+tradingRouter.post(['/journal/delete', '/delete-history'], authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = req.user?.userId;
+    const isAdmin = req.user?.role === 'admin';
+    if (req.body?.mode === 'all' || req.body?.mode === 'selected') {
+      await tradeJournalRepository.deleteTrades(req.body, userId, isAdmin);
+    }
+    const result = tradingDb.deleteJournalLogs({
+      ...req.body,
+      userId,
+      isAdmin,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 /**
- * POST /api/v1/trading/journal/restore
+ * POST /api/v1/trading/journal/restore & /api/v1/trading/restore-history
  */
-tradingRouter.post('/journal/restore', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+tradingRouter.post(['/journal/restore', '/restore-history'], authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+  const trades = req.body?.tradesToRestore || req.body?.trades;
   const result = tradingDb.restoreJournalLogs(
-    req.body?.tradesToRestore,
+    trades,
     req.user?.userId,
     req.user?.role === 'admin'
   );

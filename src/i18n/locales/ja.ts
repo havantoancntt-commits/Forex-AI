@@ -54,6 +54,8 @@ export const ja: TranslationDict = {
     more: '詳細モジュール',
     copilot: 'AI コパイロット',
     copilotDesc: 'Gemini 2.5 Flash 搭載クオンツアシスタント',
+    agents: '3D AIエージェント団',
+    agentsDesc: '6体自律AIエージェントによるA-Z戦略連携＆3Dスマートワークスペース',
     strategies: '戦略マトリクス',
     strategiesDesc: 'ビジュアルルール作成と SMC ロジック',
     portfolio: 'ポートフォリオ管理',

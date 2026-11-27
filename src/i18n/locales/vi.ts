@@ -54,6 +54,8 @@ export const vi: TranslationDict = {
     more: 'Mở Rộng',
     copilot: 'Trợ Lý Copilot',
     copilotDesc: 'Hỗ trợ phân tích thị trường cùng Gemini 2.5 Flash',
+    agents: 'Hội Đồng Agent 3D',
+    agentsDesc: 'Không gian 3D phối hợp 6 AI Agent chiến lược A-Z & thực thi tự động',
     strategies: 'Chiến Lược Định Lượng',
     strategiesDesc: 'Cấu hình và quy tắc thuật toán SMC',
     portfolio: 'Rủi Ro Danh Mục',

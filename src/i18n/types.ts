@@ -54,6 +54,8 @@ export interface TranslationDict {
     more: string;
     copilot: string;
     copilotDesc: string;
+    agents: string;
+    agentsDesc: string;
     strategies: string;
     strategiesDesc: string;
     portfolio: string;

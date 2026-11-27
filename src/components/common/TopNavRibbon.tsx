@@ -17,6 +17,7 @@ import {
   Search,
   Radar,
   Users,
+  Cpu,
 } from 'lucide-react';
 
 interface TopNavRibbonProps {
@@ -35,8 +36,13 @@ export const TopNavRibbon: React.FC<TopNavRibbonProps> = ({ onOpenCommandPalette
     language,
   } = useTrading();
 
-  // Urgent news count in next 60m
-  const upcomingNewsCount = economicNews.filter(n => n.impact === 'HIGH' && n.minutesUntil >= 0 && n.minutesUntil <= 60).length;
+  // Urgent news count within active ±15m blackout or next 60m
+  const nowMs = Date.now();
+  const upcomingNewsCount = economicNews.filter(n => {
+    if (n.impact !== 'HIGH') return false;
+    const diffMin = typeof n.timestamp === 'number' && n.timestamp > 0 ? (n.timestamp - nowMs) / 60000 : n.minutesUntil;
+    return diffMin >= -15 && diffMin <= 60;
+  }).length;
 
   const navCategories = [
     {
@@ -54,6 +60,7 @@ export const TopNavRibbon: React.FC<TopNavRibbonProps> = ({ onOpenCommandPalette
     {
       name: language === 'vi' ? 'Định lượng & Chiến Lược' : 'Quant & Strategies',
       tabs: [
+        { id: 'agents', label: t.nav.agents, icon: Cpu },
         { id: 'strategies', label: t.nav.strategies, icon: Sliders },
         { id: 'backtest', label: t.nav.backtest, icon: FlaskConical },
       ],

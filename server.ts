@@ -10,11 +10,12 @@ import { securityHeadersMiddleware } from './server/security/headers';
 import { generalRateLimiter, backtestRateLimiter } from './server/security/rateLimiter';
 import { BacktestRequestSchema, validateBody } from './server/security/validation';
 import { v1Router } from './server/api/v1Router';
-import { marketRouter } from './server/api/marketRouter';
+import { marketRouter, handleSmcTriggerWebhook } from './server/api/marketRouter';
 import { tradingRouter } from './server/api/tradingRouter';
 import { brokerRouter } from './server/api/brokerRouter';
 import { signalsRouter } from './server/api/signalsRouter';
 import { authRouter } from './server/api/authRouter';
+import { agentsRouter } from './server/api/agentsRouter';
 import { backtestEngine } from './server/domain/backtest/backtestEngine';
 import { pgStorage } from './server/infrastructure/database/pgAdapter';
 
@@ -114,9 +115,11 @@ async function startServer() {
   app.use('/api/trading', tradingRouter);
   app.use('/api/broker', brokerRouter);
   app.use('/api/signals', signalsRouter);
+  app.use('/api/agents', agentsRouter);
   app.use('/api/payments', paymentRouter);
   app.use('/api/webhooks', paymentRouter);
   app.use('/api/copytrading', copyTradingRouter);
+  app.post('/api/smc/trigger-webhook', handleSmcTriggerWebhook);
 
   // Backtest direct compatibility
   app.post(

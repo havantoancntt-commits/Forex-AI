@@ -349,6 +349,8 @@ export interface EconomicNewsEvent {
   currency: string;
   title: string;
   time: string;
+  timestamp?: number;
+  status?: 'UPCOMING' | 'RELEASED' | 'IN_BLACKOUT';
   impact: 'HIGH' | 'MEDIUM' | 'LOW';
   forecast: string;
   previous: string;

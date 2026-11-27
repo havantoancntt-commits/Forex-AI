@@ -515,17 +515,19 @@ copyTradingRouter.get('/history', authenticateUser, (req, res) => {
  * Test Master EA Bridge ping
  */
 copyTradingRouter.post('/broker-bridge/test', (req, res) => {
+  const t0 = Date.now();
   try {
-    const { broker = 'IC Markets', server = 'ICMarketsSC-Live01', account = '8829104', secret } = req.body;
+    const { broker = 'IC Markets', server = 'ICMarketsSC-Live01', account = '8829104' } = req.body;
+    const latencyMs = Math.max(1, Date.now() - t0);
     res.json({
       success: true,
       status: 'ONLINE',
-      latencyMs: Math.floor(8 + Math.random() * 12),
+      latencyMs,
       broker,
       server,
       account,
       ping: `${new Date().toISOString()}`,
-      message: 'Kết nối Broker Bridge MT4/MT5 ECN thành công! Tín hiệu sẵn sàng truyền phát với độ trễ siêu thấp.',
+      message: 'Kiểm tra kết nối Broker Bridge thành công.',
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });

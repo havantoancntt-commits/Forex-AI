@@ -1,5 +1,6 @@
 import React from 'react';
 import { useTrading } from '../../context/TradingContext';
+import { useSyncedSecondNow, formatNewsLiveCountdown } from '../../utils/countdownClock';
 import {
   Newspaper,
   Clock,
@@ -12,6 +13,7 @@ import {
 
 export const NewsTab: React.FC = () => {
   const { economicNews, riskSettings, updateRiskSettings, t } = useTrading();
+  const nowMs = useSyncedSecondNow();
 
   return (
     <div className="space-y-4 pb-20 max-w-7xl mx-auto px-3 sm:px-6 pt-4 text-[#E4E3E0]">
@@ -60,15 +62,20 @@ export const NewsTab: React.FC = () => {
         {economicNews.map(item => {
           const isHighImpact = item.impact === 'HIGH';
           const isMedImpact = item.impact === 'MEDIUM';
+          const liveTiming = formatNewsLiveCountdown(item.timestamp, item.minutesUntil, nowMs, item.impact);
 
           return (
             <div
               key={item.id}
               className={`bg-[#0E1013] border rounded-lg p-5 space-y-3 font-mono text-xs ${
-                isHighImpact ? 'border-[#FF3B3B]/40 shadow-[0_0_15px_rgba(255,59,59,0.1)]' : 'border-white/5'
+                liveTiming.isBlackout
+                  ? 'border-[#FF3B3B]/70 shadow-[0_0_20px_rgba(255,59,59,0.2)]'
+                  : isHighImpact
+                  ? 'border-[#FF3B3B]/40 shadow-[0_0_15px_rgba(255,59,59,0.1)]'
+                  : 'border-white/5'
               }`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <span className={`px-2 py-0.5 rounded font-black text-[9px] uppercase ${
                     isHighImpact
@@ -83,11 +90,19 @@ export const NewsTab: React.FC = () => {
                   <span className="text-white/80 font-mono text-xs font-semibold">{item.title}</span>
                 </div>
 
-                <div className="text-right">
-                  <span className={`font-bold ${item.minutesUntil > 0 ? 'text-[#F27D26]' : 'text-white/40'}`}>
-                    {item.minutesUntil > 0 ? `in ${item.minutesUntil} mins` : 'Passed'}
+                <div className="text-right shrink-0">
+                  <span
+                    className={`inline-block font-bold tabular-nums px-2 py-0.5 rounded ${
+                      liveTiming.isBlackout
+                        ? 'bg-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/40 animate-pulse'
+                        : liveTiming.isUpcoming
+                        ? 'text-[#F27D26]'
+                        : 'text-white/40'
+                    }`}
+                  >
+                    {liveTiming.label}
                   </span>
-                  <span className="text-[10px] text-white/40 block">{item.time}</span>
+                  <span className="text-[10px] text-white/40 block mt-0.5">{item.time}</span>
                 </div>
               </div>
 

@@ -54,6 +54,8 @@ export const zh: TranslationDict = {
     more: '更多模块',
     copilot: 'AI 智能副驾',
     copilotDesc: '基于 Gemini 2.5 Flash 的量化分析副驾驶',
+    agents: '3D 智能体矩阵',
+    agentsDesc: '6位多智能体全流程A-Z协同策略与3D智能工作区',
     strategies: '策略矩阵',
     strategiesDesc: '可视化策略构建与 SMC 规则库',
     portfolio: '投资组合风控',

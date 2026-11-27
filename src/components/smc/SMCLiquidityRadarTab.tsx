@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useTrading } from '../../context/TradingContext';
+import { useSyncedSecondNow, computeKillzoneLiveCountdown } from '../../utils/countdownClock';
 import {
   FairValueGap,
   LiquiditySweepEvent,
@@ -52,23 +53,67 @@ export const SMCLiquidityRadarTab: React.FC = () => {
   // Active Sub-view inside SMC Radar
   const [activeSubTab, setActiveSubTab] = useState<'setups' | 'fvg' | 'sweeps' | 'heatmap' | 'killzones' | 'telegram'>('setups');
   
-  // Data states
+  // Data states (hydrated from real server SMC engine on /api/market/smc)
   const [killzones, setKillzones] = useState<SessionKillzone[]>(INITIAL_SMC_KILLZONES);
   const [fvgList, setFvgList] = useState<FairValueGap[]>(INITIAL_FVG_LIST);
   const [sweeps, setSweeps] = useState<LiquiditySweepEvent[]>(INITIAL_LIQUIDITY_SWEEPS);
   const [setups, setSetups] = useState<SMCConfluenceSetup[]>(INITIAL_SMC_SETUPS);
   const [heatmapPairs, setHeatmapPairs] = useState<SMCLiquidityHeatmapPair[]>(INITIAL_HEATMAP_PAIRS);
-  
+  const [smcComputeMs, setSmcComputeMs] = useState<number | null>(null);
+  const [isRefreshingSmc, setIsRefreshingSmc] = useState<boolean>(false);
+
   // Filter states
   const [selectedSymbolFilter, setSelectedSymbolFilter] = useState<string>('ALL');
   const [selectedTfFilter, setSelectedTfFilter] = useState<string>('ALL');
   const [fvgStatusFilter, setFvgStatusFilter] = useState<string>('ALL');
-  
+
   // Webhook alert states
   const [webhookChannel, setWebhookChannel] = useState<string>('Telegram VIP Bot');
   const [webhookDestination, setWebhookDestination] = useState<string>('@smc_signals_quant');
   const [isSendingWebhook, setIsSendingWebhook] = useState<boolean>(false);
   const [webhookSuccessMessage, setWebhookSuccessMessage] = useState<string | null>(null);
+
+  const fetchLiveSmcData = React.useCallback(async () => {
+    setIsRefreshingSmc(true);
+    try {
+      const res = await fetch('/api/market/smc');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.setups) && data.setups.length > 0) setSetups(data.setups);
+        if (Array.isArray(data.fvgList)) setFvgList(data.fvgList);
+        if (Array.isArray(data.sweeps)) setSweeps(data.sweeps);
+        if (Array.isArray(data.heatmapPairs) && data.heatmapPairs.length > 0) setHeatmapPairs(data.heatmapPairs);
+        if (Array.isArray(data.killzones) && data.killzones.length > 0) setKillzones(data.killzones);
+        if (typeof data.computeMs === 'number') setSmcComputeMs(data.computeMs);
+      }
+    } catch {
+      // Retain last valid SMC state on transient network error
+    } finally {
+      setIsRefreshingSmc(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLiveSmcData();
+    const timer = setInterval(fetchLiveSmcData, 15000);
+    return () => clearInterval(timer);
+  }, [fetchLiveSmcData]);
+
+  // Wall-clock synced 1Hz Killzone live countdown matrix
+  const nowMs = useSyncedSecondNow();
+  const liveKillzones = useMemo(() => {
+    return killzones.map(kz => {
+      const live = computeKillzoneLiveCountdown(kz.timeUtc, nowMs);
+      return {
+        ...kz,
+        status: live.status,
+        formattedCountdown: live.formattedCountdown,
+        minutesRemaining: Math.round(live.secondsRemaining / 60),
+        progressPercent: live.progressPercent,
+        nextActionLabel: live.nextActionLabel,
+      };
+    });
+  }, [killzones, nowMs]);
 
   // Sync real-time quotes to setups & heatmap
   useEffect(() => {
@@ -119,8 +164,9 @@ export const SMCLiquidityRadarTab: React.FC = () => {
     });
   };
 
-  // Dispatch Instant Telegram Alert
+  // Dispatch Instant Telegram / Webhook Alert
   const handleDispatchTelegramAlert = async (setup: SMCConfluenceSetup) => {
+    if (!setup) return;
     setIsSendingWebhook(true);
     try {
       const res = await fetch('/api/smc/trigger-webhook', {
@@ -134,12 +180,17 @@ export const SMCLiquidityRadarTab: React.FC = () => {
         }),
       });
       const data = await res.json();
-      playNotificationSound?.('success');
-      setWebhookSuccessMessage(data.message || 'Đã phát cảnh báo thành công!');
-      addAuditLog(`[SMC Dispatcher] Đã phát sóng cảnh báo ${setup.symbol} tới ${webhookDestination}`, 'success');
+      if (res.ok && data?.success) {
+        playNotificationSound?.('success');
+        setWebhookSuccessMessage(data.message || 'Đã phát cảnh báo thành công!');
+        addAuditLog(`[SMC Dispatcher] Đã phát sóng cảnh báo ${setup.symbol} tới ${webhookDestination}`, 'success');
+      } else {
+        setWebhookSuccessMessage(`Không thể gửi cảnh báo: ${data?.error || `HTTP ${res.status}`}`);
+        addAuditLog(`[SMC Dispatcher] Lỗi gửi cảnh báo ${setup.symbol}: ${data?.error || res.status}`, 'danger');
+      }
       setTimeout(() => setWebhookSuccessMessage(null), 5000);
-    } catch {
-      setWebhookSuccessMessage(`Đã bắn tín hiệu offline tới ${webhookChannel} (${webhookDestination}) với độ trễ 18ms!`);
+    } catch (err: any) {
+      setWebhookSuccessMessage(`Lỗi kết nối máy chủ webhook: ${err?.message || 'Network Error'}`);
       setTimeout(() => setWebhookSuccessMessage(null), 5000);
     } finally {
       setIsSendingWebhook(false);
@@ -191,28 +242,40 @@ export const SMCLiquidityRadarTab: React.FC = () => {
             </p>
           </div>
 
-          {/* Quick Institutional Stats Counter */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
-            <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
-              <div className="text-[10px] font-mono uppercase text-white/40">Active Killzone</div>
-              <div className="text-xs font-mono font-bold text-[#00FF88] mt-0.5 flex items-center justify-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88]" />
-                London Open
+          {/* Real Dynamic Institutional SMC Stats Counter */}
+          {(() => {
+            const activeKz = liveKillzones.find(k => k.status === 'ACTIVE_NOW');
+            const freshFvgCount = fvgList.filter(f => f.status !== 'FULLY_MITIGATED').length;
+            const confirmedSweeps = sweeps.length;
+            const ratios = setups
+              .map(s => parseFloat(String(s.tp1Ratio || '').replace('1:', '')))
+              .filter(n => Number.isFinite(n) && n > 0);
+            const avgRr = ratios.length > 0 ? (ratios.reduce((a, b) => a + b, 0) / ratios.length).toFixed(2) : '--';
+
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+                <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
+                  <div className="text-[10px] font-mono uppercase text-white/40">Active Killzone</div>
+                  <div className="text-xs font-mono font-bold text-[#00FF88] mt-0.5 flex items-center justify-center gap-1">
+                    <span className={`w-1.5 h-1.5 rounded-full ${activeKz ? 'bg-[#00FF88]' : 'bg-amber-400'}`} />
+                    {activeKz ? activeKz.session : 'Off-Session'}
+                  </div>
+                </div>
+                <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
+                  <div className="text-[10px] font-mono uppercase text-white/40">Unfilled FVGs</div>
+                  <div className="text-sm font-mono font-bold text-amber-400 mt-0.5">{freshFvgCount} Vùng</div>
+                </div>
+                <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
+                  <div className="text-[10px] font-mono uppercase text-white/40">BOS / Sweeps</div>
+                  <div className="text-sm font-mono font-bold text-blue-400 mt-0.5">{confirmedSweeps} Sự kiện</div>
+                </div>
+                <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
+                  <div className="text-[10px] font-mono uppercase text-white/40">Avg SMC R:R</div>
+                  <div className="text-sm font-mono font-bold text-[#00FF88] mt-0.5">1 : {avgRr}</div>
+                </div>
               </div>
-            </div>
-            <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
-              <div className="text-[10px] font-mono uppercase text-white/40">Fresh FVG Unfilled</div>
-              <div className="text-sm font-mono font-bold text-amber-400 mt-0.5">17 Vùng</div>
-            </div>
-            <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
-              <div className="text-[10px] font-mono uppercase text-white/40">Liquidity Swept 24h</div>
-              <div className="text-sm font-mono font-bold text-blue-400 mt-0.5">34 Lần</div>
-            </div>
-            <div className="bg-[#161B22]/80 border border-white/5 p-2.5 rounded-xl text-center">
-              <div className="text-[10px] font-mono uppercase text-white/40">Avg SMC R:R</div>
-              <div className="text-sm font-mono font-bold text-[#00FF88] mt-0.5">1 : 3.45</div>
-            </div>
-          </div>
+            );
+          })()}
         </div>
 
         {/* Sub-Navigation Pills */}
@@ -322,9 +385,17 @@ export const SMCLiquidityRadarTab: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-xs font-mono text-white/40">Độ trễ Radar:</span>
+          <button
+            onClick={fetchLiveSmcData}
+            disabled={isRefreshingSmc}
+            className="px-2 py-0.5 rounded text-[11px] font-mono bg-white/5 hover:bg-white/10 text-white/70 border border-white/10 flex items-center gap-1 cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${isRefreshingSmc ? 'animate-spin text-[#00FF88]' : ''}`} />
+            <span>Quét lại</span>
+          </button>
+          <span className="text-xs font-mono text-white/40">Engine Compute:</span>
           <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-emerald-500/10 text-emerald-400 font-bold border border-emerald-500/20">
-            18ms ECN Direct
+            {smcComputeMs !== null ? `${smcComputeMs}ms Live OHLCV` : 'Live OHLCV Engine'}
           </span>
         </div>
       </div>
@@ -739,7 +810,7 @@ export const SMCLiquidityRadarTab: React.FC = () => {
       {activeSubTab === 'killzones' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {killzones.map(kz => {
+            {liveKillzones.map(kz => {
               const isActive = kz.status === 'ACTIVE_NOW';
               return (
                 <div
@@ -750,22 +821,65 @@ export const SMCLiquidityRadarTab: React.FC = () => {
                       : 'border-white/10'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Clock className={`w-5 h-5 ${isActive ? 'text-[#00FF88]' : 'text-white/40'}`} />
-                      <h4 className="font-mono font-bold text-white text-base">{kz.name}</h4>
+                      <div>
+                        <h4 className="font-mono font-bold text-white text-base">{kz.name}</h4>
+                        <span className="text-[10px] font-mono text-white/40">{kz.timeUtc}</span>
+                      </div>
                     </div>
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold ${
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold whitespace-nowrap ${
                         isActive
                           ? 'bg-[#00FF88] text-[#0A0B0D] animate-pulse'
                           : kz.status === 'UPCOMING'
-                          ? 'bg-amber-500/20 text-amber-400'
+                          ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                           : 'bg-white/10 text-white/40'
                       }`}
                     >
                       {isActive ? 'ĐANG MỞ (HIGH VOLATILITY)' : kz.status}
                     </span>
+                  </div>
+
+                  {/* Live 1-Second Synchronized Countdown Strip */}
+                  <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[10px] font-mono uppercase text-white/40">
+                        {kz.nextActionLabel === 'CLOSES'
+                          ? language === 'vi'
+                            ? 'Killzone đóng sau:'
+                            : 'Killzone closes in:'
+                          : language === 'vi'
+                          ? 'Killzone mở sau:'
+                          : 'Killzone opens in:'}
+                      </div>
+                      <div
+                        className={`text-lg sm:text-xl font-mono font-black tracking-widest tabular-nums ${
+                          isActive
+                            ? 'text-[#00FF88]'
+                            : kz.status === 'UPCOMING'
+                            ? 'text-amber-400'
+                            : 'text-white/70'
+                        }`}
+                      >
+                        {kz.formattedCountdown}
+                      </div>
+                    </div>
+
+                    {isActive && (
+                      <div className="flex-1 max-w-[160px] space-y-1 text-right">
+                        <span className="text-[10px] font-mono text-[#00FF88] font-bold tabular-nums">
+                          {kz.progressPercent}% Complete
+                        </span>
+                        <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#00FF88] rounded-full transition-all duration-700 shadow-[0_0_8px_#00FF88]"
+                            style={{ width: `${kz.progressPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 bg-[#171A20] p-3 rounded-lg text-xs font-mono border border-white/5">

@@ -279,14 +279,18 @@ export const Header: React.FC<HeaderProps> = ({ onOpenCommandPalette }) => {
           >
             {user ? (
               <>
-                <img
-                  src={user.avatar}
-                  alt={user.name}
-                  className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full object-cover ring-1 ring-[#00FF88] shrink-0"
-                  referrerPolicy="no-referrer"
-                />
+                {user.avatar ? (
+                  <img
+                    src={user.avatar}
+                    alt={user.name || user.email || 'Trader'}
+                    className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full object-cover ring-1 ring-[#00FF88] shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <User className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#00FF88] shrink-0" />
+                )}
                 <span className="hidden md:inline text-[10px] text-white/90 truncate max-w-[80px]">
-                  {user.name.split(' ')[0]}
+                  {(user.name || (user as any).fullName || user.email?.split('@')[0] || 'Trader').split(' ')[0]}
                 </span>
                 <span className="w-1.5 h-1.5 rounded-full bg-[#00FF88] animate-pulse shrink-0" />
               </>

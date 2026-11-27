@@ -59,13 +59,19 @@ export const GoogleAuthModal: React.FC = () => {
             {/* User Profile Header */}
             <div className="flex items-center gap-3.5 pb-2 border-b border-white/10">
               <div className="relative">
-                <div className="w-14 h-14 rounded-full ring-2 ring-[#00FF88] p-0.5 bg-[#14171F]">
-                  <img
-                    src={user.avatar}
-                    alt={user.name}
-                    className="w-full h-full rounded-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
+                <div className="w-14 h-14 rounded-full ring-2 ring-[#00FF88] p-0.5 bg-[#14171F] flex items-center justify-center overflow-hidden">
+                  {user.avatar ? (
+                    <img
+                      src={user.avatar}
+                      alt={user.name || user.email || 'Trader'}
+                      className="w-full h-full rounded-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <span className="text-lg font-bold text-[#00FF88]">
+                      {(user.name || (user as any).fullName || user.email || 'T').charAt(0).toUpperCase()}
+                    </span>
+                  )}
                 </div>
                 {isVip && (
                   <div className="absolute -bottom-1 -right-1 bg-[#00FF88] text-black p-0.5 rounded-full ring-2 ring-[#0D0F14]">
@@ -76,7 +82,9 @@ export const GoogleAuthModal: React.FC = () => {
 
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base font-bold text-white truncate">{user.name}</h3>
+                  <h3 className="text-base font-bold text-white truncate">
+                    {user.name || (user as any).fullName || user.email?.split('@')[0] || 'Trader'}
+                  </h3>
                   <span className="px-2 py-0.5 rounded bg-[#00FF88]/15 border border-[#00FF88]/40 text-[#00FF88] text-[9px] font-bold shrink-0">
                     {isVip ? 'VIP QUANTUM' : 'THÀNH VIÊN FREE'}
                   </span>
