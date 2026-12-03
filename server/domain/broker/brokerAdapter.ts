@@ -1,6 +1,7 @@
 import { maskSensitive } from '../../security/crypto';
 import { tradingDb } from '../../infrastructure/database/tradingDb';
 import { ProductionTruthPolicy } from '../ProductionTruthPolicy';
+import { PAIR_CONFIGS } from '../market/marketDataProvider';
 
 export interface BrokerCredentials {
   id?: string;
@@ -899,6 +900,7 @@ export class OandaAdapter extends BaseBrokerAdapter {
       const positions: BrokerPosition[] = [];
       for (const p of data?.positions || []) {
         const sym = String(p.instrument || '').replace('_', '');
+        const contractSize = PAIR_CONFIGS[sym]?.contractSize || 100000;
         const longUnits = Number(p.long?.units || 0);
         const shortUnits = Math.abs(Number(p.short?.units || 0));
         if (longUnits > 0) {
@@ -906,7 +908,7 @@ export class OandaAdapter extends BaseBrokerAdapter {
             id: `${sym}-LONG`,
             symbol: sym,
             side: 'BUY',
-            lots: parseFloat((longUnits / 100000).toFixed(2)),
+            lots: parseFloat((longUnits / contractSize).toFixed(2)),
             openPrice: Number(p.long?.averagePrice || 0),
             currentPrice: Number(p.long?.averagePrice || 0),
             floatingPnl: Number(p.long?.unrealizedPL || 0),
@@ -917,7 +919,7 @@ export class OandaAdapter extends BaseBrokerAdapter {
             id: `${sym}-SHORT`,
             symbol: sym,
             side: 'SELL',
-            lots: parseFloat((shortUnits / 100000).toFixed(2)),
+            lots: parseFloat((shortUnits / contractSize).toFixed(2)),
             openPrice: Number(p.short?.averagePrice || 0),
             currentPrice: Number(p.short?.averagePrice || 0),
             floatingPnl: Number(p.short?.unrealizedPL || 0),
@@ -941,17 +943,21 @@ export class OandaAdapter extends BaseBrokerAdapter {
       });
       if (!res.ok) return [];
       const data = await res.json();
-      return (data?.orders || []).map((o: any) => ({
-        brokerOrderId: String(o.id),
-        clientOrderId: o.clientExtensions?.id,
-        symbol: String(o.instrument || '').replace('_', ''),
-        side: Number(o.units || 0) >= 0 ? 'BUY' : 'SELL',
-        lots: Math.abs(Number(o.units || 0)) / 100000,
-        filledLots: o.state === 'FILLED' ? Math.abs(Number(o.units || 0)) / 100000 : 0,
-        fillPrice: o.price ? Number(o.price) : undefined,
-        status: o.state === 'FILLED' ? 'FILLED' : o.state === 'CANCELLED' ? 'CANCELLED' : 'ORDER_ACCEPTED',
-        timestamp: o.createTime ? Date.parse(o.createTime) : Date.now(),
-      }));
+      return (data?.orders || []).map((o: any) => {
+        const sym = String(o.instrument || '').replace('_', '');
+        const contractSize = PAIR_CONFIGS[sym]?.contractSize || 100000;
+        return {
+          brokerOrderId: String(o.id),
+          clientOrderId: o.clientExtensions?.id,
+          symbol: sym,
+          side: Number(o.units || 0) >= 0 ? 'BUY' : 'SELL',
+          lots: Math.abs(Number(o.units || 0)) / contractSize,
+          filledLots: o.state === 'FILLED' ? Math.abs(Number(o.units || 0)) / contractSize : 0,
+          fillPrice: o.price ? Number(o.price) : undefined,
+          status: o.state === 'FILLED' ? 'FILLED' : o.state === 'CANCELLED' ? 'CANCELLED' : 'ORDER_ACCEPTED',
+          timestamp: o.createTime ? Date.parse(o.createTime) : Date.now(),
+        };
+      });
     } catch {
       return [];
     }
@@ -965,7 +971,9 @@ export class OandaAdapter extends BaseBrokerAdapter {
     if (!token) {
       return { success: false, executionStatus: 'REJECTED' as const, error: 'OANDA_TOKEN_MISSING' };
     }
-    const unitsNum = Math.round(Number(orderReq.lots || 0) * 100000) * (orderReq.type === 'SELL' ? -1 : 1);
+    const sym = String(orderReq.symbol || '').toUpperCase();
+    const contractSize = PAIR_CONFIGS[sym]?.contractSize || 100000;
+    const unitsNum = Math.round(Number(orderReq.lots || 0) * contractSize) * (orderReq.type === 'SELL' ? -1 : 1);
     const body: any = {
       order: {
         type: 'MARKET',
@@ -1014,7 +1022,7 @@ export class OandaAdapter extends BaseBrokerAdapter {
         success: true,
         brokerOrderId: createTx?.id || fillTx.orderID || fillTx.id,
         brokerExecutionId: fillTx.id,
-        filledLots: Math.abs(Number(fillTx.units || unitsNum)) / 100000,
+        filledLots: Math.abs(Number(fillTx.units || unitsNum)) / contractSize,
         fillPrice: Number(fillTx.price || orderReq.price),
         executionStatus: 'FILLED' as const,
       };
@@ -1042,6 +1050,7 @@ export class FixAdapter extends BaseBrokerAdapter {
         rejectionCode: 'BROKER_NOT_CONFIGURED',
         status: {
           id: config.id || `FIX-${config.accountNumber || 'UNSET'}`,
+          userId: config.userId,
           brokerName: config.brokerName || 'FIX Protocol 4.4 Engine',
           accountNumber: config.accountNumber ? maskSensitive(config.accountNumber, 3) : '',
           server: config.server || '',
@@ -1160,7 +1169,10 @@ export class InstitutionalBrokerManager {
   public hasActiveLiveBroker(userId?: string): boolean {
     for (const conn of this.connections.values()) {
       if (conn.status === 'CONNECTED' && conn.isVerifiedLive) {
-        if (!userId || !conn.userId || conn.userId === userId) {
+        if (!userId) {
+          return true;
+        }
+        if (conn.userId && conn.userId === userId) {
           return true;
         }
       }
@@ -1195,11 +1207,11 @@ export class InstitutionalBrokerManager {
   public async connectBroker(config: BrokerCredentials): Promise<{ success: boolean; status: BrokerStatus; error?: string; rejectionCode?: string }> {
     const isProduction = process.env.NODE_ENV === 'production';
 
-    if (isProduction) {
+    if (isProduction || config.environment === 'live') {
       if (!config.userId || typeof config.userId !== 'string' || config.userId.trim() === '') {
         return {
           success: false,
-          error: 'INVALID_BROKER_OWNERSHIP: Broker connection requires authenticated userId in production.',
+          error: 'INVALID_BROKER_OWNERSHIP: Live or production broker connection requires an authenticated userId.',
           rejectionCode: 'INVALID_BROKER_OWNERSHIP',
           status: {
             id: config.id || `BRK-INVALID`,
@@ -1224,6 +1236,7 @@ export class InstitutionalBrokerManager {
           rejectionCode: 'INVALID_BROKER_PARAMETERS',
           status: {
             id: config.id || `BRK-INVALID`,
+            userId: config.userId,
             brokerName: config.brokerName || 'Unknown',
             accountNumber: '',
             server: '',
@@ -1343,9 +1356,13 @@ export class InstitutionalBrokerManager {
     takeProfit?: number;
     userId?: string;
   }) {
-    const activeConns = Array.from(this.connections.values()).filter(
-      c => c.status === 'CONNECTED' && (!orderReq.userId || !c.userId || c.userId === orderReq.userId)
-    );
+    const activeConns = Array.from(this.connections.values()).filter(c => {
+      if (c.status !== 'CONNECTED') return false;
+      if (orderReq.userId) {
+        return Boolean(c.userId && c.userId === orderReq.userId);
+      }
+      return process.env.NODE_ENV !== 'production';
+    });
     if (activeConns.length === 0) {
       return { success: false, executionStatus: 'REJECTED' as const, error: 'NO_ACTIVE_BROKER_CONNECTION' };
     }

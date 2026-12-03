@@ -40,6 +40,7 @@ import {
   persistMarketSnapshot,
 } from '../pwa/offlineCacheDb';
 import { tabSyncChannel } from '../pwa/tabSyncChannel';
+import { pwaRequestManager } from '../pwa/requestManager';
 
 export interface ExecuteOrderParams {
   symbol: string;
@@ -223,44 +224,22 @@ function isLegacyTestRemnant(entry: any): boolean {
 
 const TradingContext = createContext<TradingContextType | undefined>(undefined);
 
-// Single-flight deduplication registry for concurrent GET requests
-const inFlightGetRequests = new Map<string, Promise<any>>();
-
-// Safe Fetch with AbortController timeout covering BOTH headers AND .json() body + single-flight GET deduplication
+// Single-flight deduplicated JSON fetch backed by PwaRequestManager (full-body AbortController + concurrency queue + circuit breaker)
 async function safeFetchJson<T>(url: string, fallback: T, timeoutMs = 4500): Promise<T> {
-  const existing = inFlightGetRequests.get(url);
-  if (existing) {
-    return existing as Promise<T>;
+  try {
+    const data = await pwaRequestManager.requestJson<T>(url, { timeoutMs, retries: 1 });
+    return data ?? fallback;
+  } catch {
+    return fallback;
   }
-
-  const reqPromise = (async (): Promise<T> => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
-      if (!res.ok) return fallback;
-      const data = await res.json();
-      return data ?? fallback;
-    } catch {
-      return fallback;
-    } finally {
-      clearTimeout(timeoutId);
-      inFlightGetRequests.delete(url);
-    }
-  })();
-
-  inFlightGetRequests.set(url, reqPromise);
-  return reqPromise;
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: init.signal || controller.signal });
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return pwaRequestManager.requestResponse(url, {
+    ...init,
+    timeoutMs,
+    retries: 0,
+  });
 }
 
 const CURRENCY_COLORS: Record<string, string> = {
@@ -591,12 +570,18 @@ async function ensureTradingAuthHeaders(accountMode: AccountMode, preferredSessi
 async function authorizedTradingFetch(
   url: string,
   init: RequestInit,
-  accountMode: AccountMode
+  accountMode: AccountMode,
+  timeoutMs = 7000
 ): Promise<Response> {
   const existingToken = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
   const headers = await ensureTradingAuthHeaders(accountMode);
-  let res = await fetch(url, {
+  const method = String(init.method || 'GET').toUpperCase();
+  const safeRetries = method === 'GET' ? 1 : 0;
+
+  let res = await pwaRequestManager.requestResponse(url, {
     ...init,
+    timeoutMs,
+    retries: safeRetries,
     headers: {
       ...headers,
       ...(init.headers as Record<string, string> | undefined),
@@ -616,8 +601,10 @@ async function authorizedTradingFetch(
     if (refreshedToken) {
       refreshedHeaders['Authorization'] = `Bearer ${refreshedToken}`;
     }
-    res = await fetch(url, {
+    res = await pwaRequestManager.requestResponse(url, {
       ...init,
+      timeoutMs,
+      retries: 0,
       headers: {
         ...refreshedHeaders,
         ...(init.headers as Record<string, string> | undefined),
@@ -1411,7 +1398,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [syncTradingAccountState]);
 
   useEffect(() => {
-    pwaRecoveryCoordinator.setExecutor(async () => {
+    pwaRecoveryCoordinator.setExecutor(async reason => {
+      if (reason === 'online' || reason === 'network_change' || reason === 'manual') {
+        pwaRequestManager.resetCircuit();
+      }
       streamClientRef.current?.ensureConnected();
       streamClientRef.current?.requestRefresh();
       await Promise.allSettled([refreshMarketDataRef.current(), syncAccountRef.current()]);
@@ -1422,6 +1412,9 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const handlePwaResume = useCallback((reason: RecoveryReason) => {
+    if (reason === 'online' || reason === 'network_change') {
+      pwaRequestManager.resetCircuit();
+    }
     pwaRecoveryCoordinator.trigger(reason).then(ev => {
       setSystemHealth(prev => ({
         ...prev,

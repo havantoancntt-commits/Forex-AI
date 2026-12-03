@@ -162,8 +162,12 @@ const PROVIDER_CIRCUIT_THRESHOLD = 3;
 const MAX_PROVIDER_BACKOFF_MS = 120000;
 const FX_FETCH_CONCURRENCY = 3;
 
+export function canonicalSymbolKey(symbol: string): string {
+  return String(symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
 export function normalizeSymbolPair(symbol: string): string {
-  const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const clean = canonicalSymbolKey(symbol);
   const cfg = PAIR_CONFIGS[clean];
   if (cfg) {
     return `${cfg.baseAsset}/${cfg.quoteAsset}`;
@@ -226,7 +230,7 @@ export function validateIncomingTick(params: {
   previousMid?: number;
 }): { valid: boolean; reason?: string } {
   const { symbol, bid, ask, previousMid } = params;
-  const cfg = PAIR_CONFIGS[symbol.toUpperCase()];
+  const cfg = PAIR_CONFIGS[canonicalSymbolKey(symbol)];
   if (!cfg) {
     return { valid: false, reason: `UNSUPPORTED_SYMBOL:${symbol}` };
   }
@@ -574,9 +578,17 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         if (ageMs > FRESHNESS_THRESHOLDS_MS.disconnectedAfterMs) {
           nextStatus = 'DISCONNECTED';
           nextConn = 'DISCONNECTED';
+          if (quote.isAuthoritativeExecutionPrice) {
+            quote.isAuthoritativeExecutionPrice = false;
+            changed = true;
+          }
         } else if (ageMs > FRESHNESS_THRESHOLDS_MS.staleAfterMs) {
           nextStatus = 'STALE';
           nextConn = 'DEGRADED';
+          if (quote.isAuthoritativeExecutionPrice) {
+            quote.isAuthoritativeExecutionPrice = false;
+            changed = true;
+          }
         } else if (!isRef && ageMs > FRESHNESS_THRESHOLDS_MS.delayedAfterMs) {
           nextStatus = 'DELAYED';
           nextConn = 'DEGRADED';
@@ -621,7 +633,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     providerTimestamp?: number;
     regime?: MarketQuote['regime'];
   }): MarketQuote | null {
-    const symbol = params.symbol.toUpperCase();
+    const symbol = canonicalSymbolKey(params.symbol);
     const config = PAIR_CONFIGS[symbol];
     if (!config) {
       this.rejectedTicksCount++;
@@ -1192,9 +1204,13 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   private markCryptoDisconnected() {
     const cryptoSymbols = ['BTCUSD', 'ETHUSD', 'SOLUSD'];
     const now = Date.now();
+    let changed = false;
     for (const sym of cryptoSymbols) {
       const existing = this.liveQuotes.get(sym);
       if (existing) {
+        if (existing.feedStatus !== 'DISCONNECTED' || existing.isAuthoritativeExecutionPrice) {
+          changed = true;
+        }
         existing.feedStatus = 'DISCONNECTED';
         existing.connectionStatus = 'DISCONNECTED';
         existing.volume24hSource = 'NOT_AVAILABLE';
@@ -1202,13 +1218,16 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         existing.timestamp = now;
       }
     }
+    if (changed) {
+      this.emit('quoteBatch', { timestamp: now });
+    }
   }
 
   /**
    * Updates real live Forex/CFD quote from an authenticated broker adapter stream (e.g. OANDA/MT5/FIX)
    */
   public updateBrokerLiveQuote(quote: Partial<MarketQuote> & { symbol: string; bid: number; ask: number }) {
-    const symbol = quote.symbol.toUpperCase();
+    const symbol = canonicalSymbolKey(quote.symbol);
     const config = PAIR_CONFIGS[symbol];
     if (!config) return;
 
@@ -1520,7 +1539,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   public getQuote(symbol: string, mode: DataMode = 'LIVE'): MarketQuote | undefined {
-    const sym = symbol.toUpperCase();
+    const sym = canonicalSymbolKey(symbol);
     if (mode === 'DEMO') {
       return this.demoQuotes.get(sym);
     }

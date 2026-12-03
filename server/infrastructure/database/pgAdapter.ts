@@ -173,18 +173,20 @@ export class InstitutionalPostgresDatabase {
   }
 
   public async query<T = any>(text: string, params: any[] = []): Promise<QueryResult<T>> {
-    if (!this.isConnected || !this.pool) {
+    const pool = this.getPool();
+    if (!this.isConnected || !pool) {
       throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected or DATABASE_URL is not configured.');
     }
-    return this.pool.query<T>(text, params);
+    return pool.query<T>(text, params);
   }
 
   public async withTransaction<T>(callback: (client: any) => Promise<T>): Promise<T> {
-    if (!this.isConnected || !this.pool) {
+    const pool = this.getPool();
+    if (!this.isConnected || !pool) {
       throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected or DATABASE_URL is not configured.');
     }
 
-    const client = await this.pool.connect();
+    const client = await pool.connect();
     try {
       await client.query('BEGIN');
       const result = await callback(client);
@@ -207,11 +209,12 @@ export class InstitutionalPostgresDatabase {
       throw new Error('INVALID_TENANT_CONTEXT: userId is required for authenticated database transaction.');
     }
 
-    if (!this.isPostgresActive()) {
+    const pool = this.getPool();
+    if (!this.isPostgresActive() || !pool) {
       throw new Error('DATABASE_UNAVAILABLE: PostgreSQL is not connected or active.');
     }
 
-    const client = await this.pool!.connect();
+    const client = await pool.connect();
     try {
       await client.query('BEGIN');
       await client.query("SELECT set_config('app.current_user_id', $1, true)", [userId.trim()]);
@@ -233,13 +236,26 @@ export class InstitutionalPostgresDatabase {
     if (!connected) return false;
 
     try {
-      const schemaPath = path.join(process.cwd(), 'server', 'infrastructure', 'database', 'schema.sql');
+      const dbDir = path.join(process.cwd(), 'server', 'infrastructure', 'database');
+      const schemaPath = path.join(dbDir, 'schema.sql');
       if (fs.existsSync(schemaPath)) {
         const sql = fs.readFileSync(schemaPath, 'utf8');
         await this.query(sql);
-        console.log('[PostgreSQL] Database schema & RLS policies verified successfully.');
-        return true;
       }
+
+      const migrationsDir = path.join(dbDir, 'migrations');
+      if (fs.existsSync(migrationsDir)) {
+        const migrationFiles = fs
+          .readdirSync(migrationsDir)
+          .filter(f => f.endsWith('.up.sql'))
+          .sort();
+        for (const file of migrationFiles) {
+          const migSql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+          await this.query(migSql);
+        }
+      }
+
+      console.log('[PostgreSQL] Database schema, migrations & RLS policies verified successfully.');
       return true;
     } catch (err: any) {
       this.lastError = err.message;

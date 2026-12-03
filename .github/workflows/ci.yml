@@ -1,0 +1,48 @@
+name: Forex-AI CI/CD Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20.x, 22.x]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript static check
+        run: npm run lint
+
+      - name: Execute Vitest suite
+        run: npx vitest run
+
+      - name: Production build (Frontend + PWA + Express bundle)
+        run: npm run build
+
+      - name: Verify production & PWA artifacts
+        run: |
+          test -f dist/server.cjs
+          test -f dist/index.html
+          test -f dist/manifest.json
+          test -f dist/sw.js
+          echo "Verified dist/server.cjs, dist/index.html, dist/manifest.json, dist/sw.js"

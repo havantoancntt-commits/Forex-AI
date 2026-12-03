@@ -5,14 +5,16 @@ interface RateLimitRecord {
   resetAt: number;
 }
 
-class MemoryRateLimiter {
+export class MemoryRateLimiter {
   private store = new Map<string, RateLimitRecord>();
   private windowMs: number;
   private maxRequests: number;
+  private maxEntries: number;
 
-  constructor(windowMs = 60000, maxRequests = 120) {
+  constructor(windowMs = 60000, maxRequests = 120, maxEntries = 10000) {
     this.windowMs = windowMs;
     this.maxRequests = maxRequests;
+    this.maxEntries = Math.max(100, maxEntries);
 
     // Periodic cleanup every 5 minutes
     const cleanupTimer = setInterval(() => this.cleanup(), 300000);
@@ -28,6 +30,23 @@ class MemoryRateLimiter {
     }
   }
 
+  private enforceCapacity() {
+    if (this.store.size < this.maxEntries) return;
+    this.cleanup();
+    while (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.store.delete(oldestKey);
+    }
+  }
+
+  public resolveClientIp(req: Request): string {
+    // Express resolves req.ip safely according to `app.set('trust proxy', 1)`
+    // Never read spoofable raw X-Forwarded-For headers directly.
+    const rawIp = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    return rawIp.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
+  }
+
   public checkLimit(key: string, customMax?: number, customWindowMs?: number): boolean {
     const limit = customMax || this.maxRequests;
     const windowTime = customWindowMs || this.windowMs;
@@ -35,6 +54,7 @@ class MemoryRateLimiter {
 
     let record = this.store.get(key);
     if (!record || record.resetAt <= now) {
+      this.enforceCapacity();
       record = { count: 1, resetAt: now + windowTime };
       this.store.set(key, record);
       return true;
@@ -53,13 +73,14 @@ class MemoryRateLimiter {
         next();
         return;
       }
-      const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+      const clientIp = this.resolveClientIp(req);
       const endpointKey = `${req.baseUrl || ''}${req.path || ''}` || '/api';
       const key = `${clientIp}:${endpointKey}`;
       const now = Date.now();
 
       let record = this.store.get(key);
       if (!record || record.resetAt <= now) {
+        this.enforceCapacity();
         record = { count: 1, resetAt: now + windowTime };
         this.store.set(key, record);
       } else {

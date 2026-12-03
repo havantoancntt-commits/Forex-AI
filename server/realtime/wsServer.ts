@@ -56,7 +56,8 @@ function filterQuotes(all: Record<string, MarketQuote>, symbols: Set<string> | n
  * Leaves all other upgrade paths (including Vite HMR) untouched.
  */
 export function attachMarketWebSocketServer(server: http.Server): MarketWsController {
-  const wss = new WebSocketServer({ noServer: true });
+  const MAX_WS_CLIENTS = 500;
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   const clients = new Set<ClientSession>();
   const COALESCE_MS = 120;
 
@@ -175,6 +176,11 @@ export function attachMarketWebSocketServer(server: http.Server): MarketWsContro
       if (parsed.pathname !== '/ws/market') {
         return; // Do NOT destroy socket — allow Vite HMR or other upgrade handlers
       }
+      if (clients.size >= MAX_WS_CLIENTS) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
 
       wss.handleUpgrade(request, socket, head, ws => {
         wss.emit('connection', ws, request, parsed);
@@ -224,7 +230,8 @@ export function attachMarketWebSocketServer(server: http.Server): MarketWsContro
         if (!msg || typeof msg !== 'object') return;
 
         if (msg.type === 'ping') {
-          sendSafe(session, { type: 'pong', ts: msg.ts || Date.now(), serverTs: Date.now() });
+          const clientTs = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : Date.now();
+          sendSafe(session, { type: 'pong', ts: clientTs, serverTs: Date.now() });
           return;
         }
 
@@ -234,7 +241,8 @@ export function attachMarketWebSocketServer(server: http.Server): MarketWsContro
           }
           if (Array.isArray(msg.symbols)) {
             const nextSyms = msg.symbols
-              .map((s: unknown) => String(s || '').trim().toUpperCase())
+              .slice(0, 50)
+              .map((s: unknown) => String(s || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
               .filter(Boolean);
             session.symbols = nextSyms.length > 0 ? new Set(nextSyms) : null;
           }

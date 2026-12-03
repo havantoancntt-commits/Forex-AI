@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { marketDataProvider, PAIR_CONFIGS } from '../domain/market/marketDataProvider';
+import { marketDataProvider, PAIR_CONFIGS, canonicalSymbolKey } from '../domain/market/marketDataProvider';
 import { calculateMarketSessions, calculateCurrencyStrengths } from '../domain/market/marketAnalytics';
 import { economicCalendarService } from '../domain/market/economicCalendarService';
 import { historicalDataRepository } from '../domain/market/historicalDataRepository';
@@ -204,7 +204,13 @@ marketRouter.get('/unified-feed', (req: Request, res: Response) => {
  * Returns real live OHLCV bars from Binance / Yahoo Finance
  */
 marketRouter.get('/candles', async (req: Request, res: Response) => {
-  const symbol = String(req.query.symbol || 'EURUSD').toUpperCase();
+  const symbol = canonicalSymbolKey(String(req.query.symbol || 'EURUSD'));
+  if (!PAIR_CONFIGS[symbol]) {
+    return res.status(400).json({
+      error: `Unsupported symbol ${req.query.symbol}`,
+      code: 'SYMBOL_NOT_FOUND',
+    });
+  }
   const timeframe = String(req.query.timeframe || 'H1').toUpperCase();
   const dataset = await historicalDataRepository.getLiveCandles(symbol, timeframe);
   const now = Date.now();
@@ -217,6 +223,8 @@ marketRouter.get('/candles', async (req: Request, res: Response) => {
     barCount: dataset.barCount,
     source: dataset.source,
     isValid: dataset.isValid,
+    stale: Boolean(dataset.stale),
+    lastError: dataset.lastError,
     fetchedAt: dataset.fetchedAt || now,
     cacheAgeMs: dataset.fetchedAt ? Math.max(0, now - dataset.fetchedAt) : 0,
     timestamp: now,
@@ -536,7 +544,8 @@ marketRouter.get('/quotes', (req: Request, res: Response) => {
  */
 marketRouter.get('/quotes/:symbol', (req: Request, res: Response) => {
   const mode: DataMode = (req.query.mode as DataMode) === 'DEMO' ? 'DEMO' : 'LIVE';
-  const quote = marketDataProvider.getQuote(req.params.symbol.toUpperCase(), mode);
+  const sym = canonicalSymbolKey(req.params.symbol);
+  const quote = marketDataProvider.getQuote(sym, mode);
 
   if (!quote) {
     return res.status(404).json({ error: `Quote for ${req.params.symbol} not found`, code: 'SYMBOL_NOT_FOUND' });

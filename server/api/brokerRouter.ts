@@ -1,6 +1,7 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response } from 'express';
 import { brokerManager } from '../domain/broker/brokerAdapter';
 import { brokerReconciliationEngine } from '../domain/broker/reconciliationEngine';
+import { tradingAccountRepository } from '../infrastructure/database/repositories';
 import { authenticateUser, requireNonDemo, requireRole, AuthenticatedRequest } from '../middleware/auth';
 
 export const brokerRouter = Router();
@@ -126,13 +127,22 @@ brokerRouter.post('/test-connection', authenticateUser, async (req: Authenticate
  */
 brokerRouter.post('/reconcile', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
   const { accountId, brokerId = 'BRK-DEFAULT' } = req.body || {};
+  const userId = req.user?.userId;
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'risk_manager';
 
   if (accountId) {
+    const ownership = await tradingAccountRepository.verifyAccountOwnership(accountId, userId || '', isAdmin);
+    if (!ownership.authorized) {
+      return res.status(403).json({
+        success: false,
+        error: ownership.error || 'FORBIDDEN: Cannot reconcile trading account belonging to another user.',
+      });
+    }
     const report = await brokerReconciliationEngine.reconcileAccount(accountId, brokerId);
     return res.json({ success: true, report, timestamp: Date.now() });
   }
 
-  const reports = await brokerReconciliationEngine.reconcileAllAccounts();
+  const reports = await brokerReconciliationEngine.reconcileAllAccounts(isAdmin ? undefined : userId);
   res.json({
     success: true,
     reports,
@@ -145,7 +155,25 @@ brokerRouter.post('/reconcile', authenticateUser, async (req: AuthenticatedReque
  * GET /api/v1/broker/reconcile/reports
  */
 brokerRouter.get('/reconcile/reports', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
-  const reports = brokerReconciliationEngine.getAllReports();
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'risk_manager';
+  const allReports = brokerReconciliationEngine.getAllReports();
+  if (isAdmin) {
+    return res.json({
+      reports: allReports,
+      timestamp: Date.now(),
+    });
+  }
+  const userId = req.user?.userId;
+  const allowedAccountIds = new Set<string>(
+    brokerManager
+      .getConnections(userId)
+      .map(c => c.accountInfo?.accountId || c.accountNumber)
+      .filter((id): id is string => Boolean(id))
+  );
+  if (userId) {
+    allowedAccountIds.add(`ACC-${userId}`);
+  }
+  const reports = allReports.filter(r => allowedAccountIds.has(r.accountId));
   res.json({
     reports,
     timestamp: Date.now(),

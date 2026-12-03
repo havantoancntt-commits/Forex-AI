@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS orders (
     status VARCHAR(32) NOT NULL CHECK (status IN (
         'CREATED', 'VALIDATING', 'RISK_CHECK', 'SUBMITTING', 'SUBMITTED',
         'ACKNOWLEDGED', 'PARTIALLY_FILLED', 'FILLED', 'REJECTED',
-        'CANCEL_PENDING', 'CANCELLED', 'CLOSING', 'CLOSED', 'EXPIRED',
+        'CANCEL_REQUESTED', 'CANCEL_PENDING', 'CANCELLED', 'CLOSING', 'CLOSED', 'EXPIRED',
         'FAILED', 'UNKNOWN', 'PENDING_RECONCILIATION'
     )),
     rejection_code VARCHAR(64),
@@ -363,9 +363,13 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 -- 10. INDEXES FOR HIGH-THROUGHPUT QUERIES
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_trading_accounts_user_id ON trading_accounts(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_trading_accounts_user_type ON trading_accounts(user_id, account_type);
 CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_positions_user_status ON positions(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_positions_account_status ON positions(trading_account_id, status);
 CREATE INDEX IF NOT EXISTS idx_trades_user_time ON trades(user_id, close_time DESC);
+CREATE INDEX IF NOT EXISTS idx_risk_limits_user_account ON risk_limits(user_id, account_id);
 CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_equity_snapshots_account ON equity_snapshots(trading_account_id, snapshot_time DESC);

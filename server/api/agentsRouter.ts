@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { multiAgentSyndicate } from '../domain/ai/multiAgentEngine';
 import { validateBody } from '../security/validation';
 import { tradingOrderRateLimiter } from '../security/rateLimiter';
-import { optionalAuth, AuthenticatedRequest } from '../middleware/auth';
+import { authenticateUser, optionalAuth, AuthenticatedRequest } from '../middleware/auth';
 
 export const agentsRouter = Router();
 
@@ -40,10 +40,16 @@ agentsRouter.get('/state', (req: Request, res: Response) => {
 /**
  * POST /api/v1/agents/config
  */
-agentsRouter.post('/config', validateBody(UpdateConfigSchema), (req: Request, res: Response) => {
-  const updated = multiAgentSyndicate.updateConfig(req.body);
-  res.json({ success: true, config: updated, state: multiAgentSyndicate.getState() });
-});
+agentsRouter.post(
+  '/config',
+  authenticateUser,
+  tradingOrderRateLimiter.middleware(30, 60000),
+  validateBody(UpdateConfigSchema),
+  (req: AuthenticatedRequest, res: Response) => {
+    const updated = multiAgentSyndicate.updateConfig(req.body);
+    res.json({ success: true, config: updated, state: multiAgentSyndicate.getState() });
+  }
+);
 
 /**
  * POST /api/v1/agents/run-cycle

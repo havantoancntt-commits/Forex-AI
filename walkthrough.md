@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 24
-**Issues Resolved**: 11
+**Reviewed Files**: 31
+**Issues Resolved**: 15
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -17,6 +17,10 @@
 | Broken PostgreSQL RLS Session Context | `server/infrastructure/database/pgAdapter.ts` | 217 | `withUserTransaction` executed invalid parameterized syntax (`SET LOCAL app.current_user_id = $1`), which fails in PostgreSQL and breaks tenant row-level isolation. | High | Fixed | Replaced with valid parameterized `SELECT set_config('app.current_user_id', $1, true)` inside the transaction. |
 | Account Ownership & Scoped Delete Bypasses | `server/infrastructure/database/repositories.ts` | 367, 520 | `verifyAccountOwnership` returned `{ authorized: true }` on its fallback path for mismatched accounts, and `deleteTrades` permitted unscoped deletion when `userId` was omitted. | High | Fixed | Rejected mismatched accounts cleanly in `verifyAccountOwnership` and enforced explicit `userId` or `isAdmin` checks in `deleteTrades`. |
 | Production Legacy Ownership Exemption | `server/domain/trading/orderService.ts` | 928, 1157, 1414 | Legacy system-owned position exemptions (`USR-DEFAULT-TRADER`, `USR-LOCAL-TEST`) remained active regardless of environment, allowing cross-tenant close/modify/read on unassigned records. | High | Fixed | Gated legacy system exemptions strictly to non-production environments via `!isProduction()`. |
+| Rate Limiter IP Spoofing & Memory Growth | `server/security/rateLimiter.ts` | 8, 56 | Middleware read untrusted `req.headers['x-forwarded-for']` directly (bypassable by clients) and grew the in-memory `Map` without a size limit. | Medium | Fixed | Switched client IP resolution to Express `req.ip` (governed by `trust proxy = 1`) and capped store at `10,000` entries with expired/FIFO eviction. |
+| Production CSP `unsafe-eval` & Unauthenticated Agent Config | `server/security/headers.ts` / `server/api/agentsRouter.ts` | 22 / 43 | CSP included `'unsafe-eval'` in `NODE_ENV=production`, and `POST /api/v1/agents/config` allowed unauthenticated mutations to syndicate mode and risk percent. | Medium | Fixed | Removed `'unsafe-eval'` and enabled `Strict-Transport-Security` when `NODE_ENV=production`; protected `POST /agents/config` with `authenticateUser` and rate limiting. |
+| Cross-Tenant Broker Reconcile Access | `server/api/brokerRouter.ts` | 127, 147 | `POST /reconcile` and `GET /reconcile/reports` lacked account ownership checks when non-admin users supplied foreign `accountId` values or fetched all reports. | High | Fixed | Verified `verifyAccountOwnership` on `POST /reconcile` with `accountId`, and scoped non-admin `reconcileAllAccounts` and `/reconcile/reports` to the caller's connections. |
+| AI Prompt Directive Injection & Unvalidated Synthesis | `server/domain/ai/multiAgentEngine.ts` | 736, 774 | Raw `userDirective` was interpolated directly into the Gemini prompt and `aiResponse.text` was parsed without Zod validation. | Medium | Fixed | Added `sanitizeUserDirective()` + `<user_strategic_directive>` non-authoritative boundary and validated synthesis JSON with `ExecutiveSynthesisSchema`. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -25,6 +29,8 @@
 | Database Queries | `server/infrastructure/database/repositories.ts` | Parameterized SQL queries (`$1`, `$2`) with transaction-scoped `set_config('app.current_user_id', $1, true)` and bounded result `LIMIT` clauses. |
 | Access Control | `server/api/tradingRouter.ts` | Protected account liquidation, position access, risk policy edits, and order lookup behind `authenticateUser`, role checks, and strict account/position ownership validation. |
 | Client-Side Cache Safety | `src/pwa/offlineCacheDb.ts` | Enforces schema version validation, TTL expiry, and forces `STALE` / non-authoritative status flags on cached offline quotes hydrated after restart. |
+| Rate Limiting & CSP | `server/security/rateLimiter.ts`, `server/security/headers.ts` | Resolves client IPs via `req.ip` under `trust proxy`, bounds memory store to 10,000 records, omits `'unsafe-eval'` and adds HSTS in production CSP. |
+| AI Prompt Boundary | `server/domain/ai/multiAgentEngine.ts` | Strips control/injection directives via `sanitizeUserDirective()`, wraps advisory prompt context in XML delimiters, and validates LLM synthesis via Zod. |
 
 ## PoC Verification
 
@@ -115,3 +121,26 @@ Replaced direct fallback string usage with `getBlockchainWebhookSecret()`, which
 
 #### Conclusion
 **Fix Verified** - Payment webhooks fail closed in production when the webhook secret is unconfigured.
+
+### 5. Rate-Limiter IP Spoofing & Production CSP Hardening
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Rate Limit Bypass via Spoofed `X-Forwarded-For` & Permissive Production CSP |
+| Impact | Medium |
+| Affected File | `server/security/rateLimiter.ts:41`, `server/security/headers.ts:28` |
+| Test Scenario | Sending repeated requests with rotating `X-Forwarded-For` headers from a fixed socket IP, and inspecting CSP headers under `NODE_ENV=production` |
+
+#### How It Was Fixed
+Updated `MemoryRateLimiter.resolveClientIp()` to rely solely on Express `req.ip` (governed by `app.set('trust proxy', 1)`) rather than raw `req.headers['x-forwarded-for']`, bounded the store to `10,000` entries, and removed `'unsafe-eval'` from `Content-Security-Policy` in `NODE_ENV=production`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Client sends spoofed `X-Forwarded-For: 203.0.113.99` header without trusted proxy hop | `resolveClientIp(req)` ignores raw header and reads Express-verified `req.ip` |
+| 2 | Repeated attempts exceed `limit` on that IP bucket | Returns HTTP `429` despite rotating header **Handled Safely** |
+| 3 | Request runs under `NODE_ENV=production` through `securityHeadersMiddleware` | `Content-Security-Policy` excludes `'unsafe-eval'` and sets `Strict-Transport-Security` |
+
+#### Conclusion
+**Fix Verified** - Attackers cannot reset rate-limit counters using forged forwarding headers, and production CSP disallows dynamic script evaluation.
+

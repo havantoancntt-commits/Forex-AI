@@ -1,5 +1,5 @@
 import { Candle } from './technicalIndicators';
-import { PAIR_CONFIGS } from './marketDataProvider';
+import { PAIR_CONFIGS, canonicalSymbolKey } from './marketDataProvider';
 
 export interface HistoricalDataset {
   symbol: string;
@@ -12,6 +12,8 @@ export interface HistoricalDataset {
   validationError?: string;
   fetchedAt?: number;
   source?: 'BINANCE_LIVE_OHLCV' | 'YAHOO_FINANCE_OHLCV' | 'OFFLINE_SYNTHETIC_FALLBACK';
+  stale?: boolean;
+  lastError?: string;
 }
 
 const BINANCE_INTERVAL_MAP: Record<string, string> = {
@@ -178,7 +180,7 @@ export class HistoricalDataRepository {
    * Uses single-flight deduplication so concurrent requests share one upstream fetch.
    */
   public async getLiveCandles(symbol: string, timeframe: string): Promise<HistoricalDataset> {
-    const sym = symbol.toUpperCase();
+    const sym = canonicalSymbolKey(symbol);
     const tf = timeframe.toUpperCase();
     const key = `${sym}_${tf}`;
     const existing = this.cache.get(key);
@@ -212,6 +214,7 @@ export class HistoricalDataRepository {
     key: string,
     now: number
   ): Promise<HistoricalDataset> {
+    let lastError: string | undefined;
     if (!process.env.VITEST) {
       // 1. Binance Real Klines for Crypto
       const binanceSym = BINANCE_SYMBOLS[sym];
@@ -242,9 +245,11 @@ export class HistoricalDataRepository {
                 return this.buildDataset(sym, tf, candles, 'BINANCE_LIVE_OHLCV', now);
               }
             }
+          } else {
+            lastError = `BINANCE_HTTP_${r.status}`;
           }
-        } catch {
-          // Fall through to cached if available
+        } catch (err: any) {
+          lastError = err?.message || 'BINANCE_FETCH_FAILED';
         }
       }
 
@@ -321,14 +326,21 @@ export class HistoricalDataRepository {
               this.cache.set(key, { candles: sliced, fetchedAt: now, source: 'YAHOO_FINANCE_OHLCV' });
               return this.buildDataset(sym, tf, sliced, 'YAHOO_FINANCE_OHLCV', now);
             }
+          } else {
+            lastError = `YAHOO_HTTP_${r.status}`;
           }
-        } catch {
-          // Fall through
+        } catch (err: any) {
+          lastError = err?.message || 'YAHOO_FETCH_FAILED';
         }
       }
     }
 
-    return this.getHistoricalData(sym, tf);
+    const fallback = this.getHistoricalData(sym, tf);
+    return {
+      ...fallback,
+      stale: fallback.source === 'OFFLINE_SYNTHETIC_FALLBACK' || (fallback.fetchedAt ? now - fallback.fetchedAt > this.getTtlMs(tf) : true),
+      lastError,
+    };
   }
 
   private buildDataset(
@@ -350,6 +362,7 @@ export class HistoricalDataRepository {
       validationError: validation.error,
       fetchedAt,
       source,
+      stale: source === 'OFFLINE_SYNTHETIC_FALLBACK',
     };
   }
 

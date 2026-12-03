@@ -1,34 +1,101 @@
 import crypto from 'crypto';
 import { QueryResult } from 'pg';
 import { postgresBridge } from './pgAdapter';
+import { encodeStoredPasswordHash } from '../../security/crypto';
 import { tradingDb, StoredPosition, JournalEntry, AccountState, RiskSettings, UserProfile } from './tradingDb';
 
 const isProduction = () => process.env.NODE_ENV === 'production';
+export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function isValidUuid(val?: string | null): val is string {
+  return typeof val === 'string' && UUID_REGEX.test(val.trim());
+}
+
+async function resolveTradingAccountUuid(
+  client: any,
+  userId: string,
+  preferredAccountId?: string,
+  accountType: 'PAPER' | 'DEMO' | 'LIVE' = 'PAPER'
+): Promise<string> {
+  if (isValidUuid(preferredAccountId)) {
+    const check = await client.query(
+      'SELECT id FROM trading_accounts WHERE id = $1 AND user_id = $2 LIMIT 1',
+      [preferredAccountId, userId]
+    );
+    if (check.rows.length > 0) return check.rows[0].id;
+  }
+
+  const byUser = await client.query(
+    'SELECT id FROM trading_accounts WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
+    [userId]
+  );
+  if (byUser.rows.length > 0) return byUser.rows[0].id;
+
+  if (isProduction()) {
+    throw new Error(`ACCOUNT_NOT_FOUND: No trading account exists in PostgreSQL for user ${userId}.`);
+  }
+
+  const createdAccountId = crypto.randomUUID();
+  await client.query(
+    `INSERT INTO trading_accounts (id, user_id, account_type, balance, equity, margin, free_margin, margin_level_percent, leverage, daily_pnl, currency)
+     VALUES ($1, $2, $3, 100000.00, 100000.00, 0.00, 100000.00, 0.00, 100, 0.00, 'USD')
+     ON CONFLICT DO NOTHING`,
+    [createdAccountId, userId, accountType]
+  );
+  return createdAccountId;
+}
 
 export class InstitutionalUserRepository {
   public async createUser(user: { id: string; email: string; fullName: string; passwordHash: string; passwordSalt?: string; role?: string; vipTier?: string }): Promise<UserProfile> {
     const formattedEmail = user.email.toLowerCase().trim();
+    const effectiveUserId = isValidUuid(user.id) ? user.id : crypto.randomUUID();
+    const storedHash = encodeStoredPasswordHash(user.passwordHash, user.passwordSalt);
+    const effectiveRole = user.role || 'trader';
+
     if (postgresBridge.isPostgresActive()) {
+      if (!isValidUuid(user.id) && isProduction()) {
+        throw new Error(`INVALID_USER_IDENTITY: User ID '${user.id}' must be a valid RFC-4122 UUID in PostgreSQL production mode.`);
+      }
       try {
-        await postgresBridge.query(
-          `INSERT INTO users (id, email, full_name, password_hash, is_active, created_at)
-           VALUES ($1, $2, $3, $4, true, NOW())`,
-          [user.id, formattedEmail, user.fullName, user.passwordHash]
-        );
-        // Create initial trading account aligned with schema.sql
-        await postgresBridge.query(
-          `INSERT INTO trading_accounts (id, user_id, account_type, balance, equity, margin, free_margin, margin_level_percent, leverage, daily_pnl, currency)
-           VALUES ($1, $2, 'PAPER', 100000.00, 100000.00, 0.00, 100000.00, 0.00, 100, 0.00, 'USD')
-           ON CONFLICT DO NOTHING`,
-          [`ACC-${user.id}`, user.id]
-        );
-        // Create initial risk limits
-        await postgresBridge.query(
-          `INSERT INTO risk_limits (id, user_id, max_risk_per_trade_percent, max_daily_loss_percent, max_total_drawdown_percent, max_open_positions, max_leverage, hard_stop_loss_required)
-           VALUES (gen_random_uuid(), $1, 1.0, 3.0, 6.0, 5, 100, true)
-           ON CONFLICT DO NOTHING`,
-          [user.id]
-        );
+        const accountId = crypto.randomUUID();
+        await postgresBridge.withTransaction(async client => {
+          await client.query(
+            `INSERT INTO users (id, email, full_name, password_hash, is_active, created_at)
+             VALUES ($1, $2, $3, $4, true, NOW())`,
+            [effectiveUserId, formattedEmail, user.fullName, storedHash]
+          );
+          await client.query(
+            `INSERT INTO profiles (user_id, timezone, preferred_language)
+             VALUES ($1, 'UTC', 'vi')
+             ON CONFLICT (user_id) DO NOTHING`,
+            [effectiveUserId]
+          );
+          await client.query(
+            `INSERT INTO roles (id, name, description)
+             VALUES ($1, $2, 'Institutional role')
+             ON CONFLICT (id) DO NOTHING`,
+            [effectiveRole, effectiveRole]
+          );
+          await client.query(
+            `INSERT INTO user_roles (user_id, role_id)
+             VALUES ($1, $2)
+             ON CONFLICT (user_id, role_id) DO NOTHING`,
+            [effectiveUserId, effectiveRole]
+          );
+          // Create initial trading account with strict UUID (never 'ACC-' prefix)
+          await client.query(
+            `INSERT INTO trading_accounts (id, user_id, account_type, balance, equity, margin, free_margin, margin_level_percent, leverage, daily_pnl, currency)
+             VALUES ($1, $2, 'PAPER', 100000.00, 100000.00, 0.00, 100000.00, 0.00, 100, 0.00, 'USD')
+             ON CONFLICT DO NOTHING`,
+            [accountId, effectiveUserId]
+          );
+          // Create initial risk limits bound to trading account UUID
+          await client.query(
+            `INSERT INTO risk_limits (id, user_id, account_id, max_risk_per_trade_percent, max_daily_loss_percent, max_total_drawdown_percent, max_open_positions, max_leverage, hard_stop_loss_required)
+             VALUES (gen_random_uuid(), $1, $2, 1.0, 3.0, 6.0, 5, 100, true)
+             ON CONFLICT DO NOTHING`,
+            [effectiveUserId, accountId]
+          );
+        });
       } catch (err: any) {
         if (isProduction()) {
           throw new Error(`DATABASE_UNAVAILABLE: PostgreSQL user creation failed in production: ${err.message}`);
@@ -40,12 +107,12 @@ export class InstitutionalUserRepository {
     }
 
     const newUser: UserProfile = {
-      id: user.id,
+      id: effectiveUserId,
       email: formattedEmail,
       fullName: user.fullName,
       passwordHash: user.passwordHash,
       passwordSalt: user.passwordSalt,
-      role: (user.role as any) || 'trader',
+      role: (effectiveRole as any) || 'trader',
       vipTier: (user.vipTier as any) || 'FREE',
       createdAt: Date.now(),
     };
@@ -139,6 +206,9 @@ export class InstitutionalUserRepository {
 
   public async findById(userId: string): Promise<UserProfile | null> {
     if (postgresBridge.isPostgresActive()) {
+      if (!isValidUuid(userId)) {
+        return tradingDb.getUserById(userId) || null;
+      }
       try {
         const res: QueryResult = await postgresBridge.query(
           'SELECT id, email, full_name as "fullName", password_hash as "passwordHash" FROM users WHERE id = $1',
@@ -224,18 +294,20 @@ export class InstitutionalPositionRepository {
     if (isProduction() && !effectiveUserId) {
       throw new Error('DATABASE_UNAVAILABLE: savePosition requires an authenticated userId in production.');
     }
-    if (postgresBridge.isPostgresActive() && effectiveUserId) {
+    if (postgresBridge.isPostgresActive() && effectiveUserId && isValidUuid(effectiveUserId)) {
       try {
         const positionUuid =
           pos.id && InstitutionalPositionRepository.UUID_REGEX.test(pos.id) ? pos.id : crypto.randomUUID();
-        await postgresBridge.withUserTransaction(effectiveUserId, client =>
-          client.query(
+        const acctType = pos.accountMode === 'live' ? 'LIVE' : pos.accountMode === 'demo' ? 'DEMO' : 'PAPER';
+        await postgresBridge.withUserTransaction(effectiveUserId, async client => {
+          const tradingAccountUuid = await resolveTradingAccountUuid(client, effectiveUserId, pos.accountId, acctType);
+          await client.query(
             `INSERT INTO positions (
-              id, user_id, symbol, side, lots, open_price, current_price,
+              id, user_id, trading_account_id, symbol, side, lots, open_price, current_price,
               stop_loss, take_profit, trailing_stop_active, trailing_stop_pips,
               is_break_even, floating_pnl, pnl_pips, commission, swap, status, strategy_name, open_time
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'OPEN', $17, TO_TIMESTAMP($18 / 1000.0)
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'OPEN', $18, TO_TIMESTAMP($19 / 1000.0)
             ) ON CONFLICT (id) DO UPDATE SET
               current_price = EXCLUDED.current_price,
               floating_pnl = EXCLUDED.floating_pnl,
@@ -247,6 +319,7 @@ export class InstitutionalPositionRepository {
             [
               positionUuid,
               effectiveUserId,
+              tradingAccountUuid,
               pos.symbol,
               pos.type,
               pos.lots,
@@ -264,8 +337,8 @@ export class InstitutionalPositionRepository {
               pos.strategyName || 'Quantitative Strategy',
               pos.openTime,
             ]
-          )
-        );
+          );
+        });
         // In production, PostgreSQL is the ONLY authoritative source of truth. No dual-write.
         if (isProduction()) return;
       } catch (err: any) {
@@ -352,21 +425,27 @@ export class InstitutionalTradeJournalRepository {
     if (isProduction() && !effectiveUserId) {
       throw new Error('DATABASE_UNAVAILABLE: saveTrade requires an authenticated userId in production.');
     }
-    if (postgresBridge.isPostgresActive() && effectiveUserId) {
+    if (postgresBridge.isPostgresActive() && effectiveUserId && isValidUuid(effectiveUserId)) {
       try {
-        await postgresBridge.withUserTransaction(effectiveUserId, client =>
-          client.query(
+        const tradeUuid = isValidUuid(entry.id) ? entry.id : crypto.randomUUID();
+        const positionUuid = isValidUuid(entry.positionId) ? entry.positionId : null;
+        await postgresBridge.withUserTransaction(effectiveUserId, async client => {
+          const tradingAccountUuid = await resolveTradingAccountUuid(client, effectiveUserId, entry.accountId, 'PAPER');
+          await client.query(
             `INSERT INTO trades (
-              id, user_id, symbol, side, entry_price, exit_price, stop_loss, take_profit,
+              id, user_id, trading_account_id, position_id, symbol, side, entry_price, exit_price, stop_loss, take_profit,
               open_time, close_time, duration_ms, lots, commission, swap, gross_pnl, net_pnl,
               pnl_pips, pnl_percent, r_multiple, exit_reason, strategy_name, market_regime, ai_score
             ) VALUES (
-              gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
-              TO_TIMESTAMP($8 / 1000.0), TO_TIMESTAMP($9 / 1000.0), $10, $11, $12, $13, $14, $15,
-              $16, $17, $18, $19, $20, $21, $22
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+              TO_TIMESTAMP($11 / 1000.0), TO_TIMESTAMP($12 / 1000.0), $13, $14, $15, $16, $17, $18,
+              $19, $20, $21, $22, $23, $24, $25
             )`,
             [
+              tradeUuid,
               effectiveUserId,
+              tradingAccountUuid,
+              positionUuid,
               entry.symbol,
               entry.type,
               entry.entryPrice,
@@ -389,8 +468,8 @@ export class InstitutionalTradeJournalRepository {
               entry.marketRegime,
               entry.aiTradeScore ?? null,
             ]
-          )
-        );
+          );
+        });
         if (isProduction()) return;
       } catch (err: any) {
         if (isProduction()) {
@@ -998,15 +1077,17 @@ export class InstitutionalExecutionAttemptRepository {
   }): Promise<string | null> {
     if (postgresBridge.isPostgresActive()) {
       try {
+        const orderUuid = isValidUuid(attempt.orderId) ? attempt.orderId : crypto.randomUUID();
+        const userUuid = isValidUuid(attempt.userId) ? attempt.userId : null;
         const res = await postgresBridge.query(
           `INSERT INTO execution_attempts (
             order_id, idempotency_key, user_id, account_id, symbol, side, lots, status, created_at, updated_at
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
           RETURNING id`,
           [
-            attempt.orderId,
+            orderUuid,
             attempt.idempotencyKey,
-            attempt.userId || null,
+            userUuid,
             attempt.accountId,
             attempt.symbol,
             attempt.side,

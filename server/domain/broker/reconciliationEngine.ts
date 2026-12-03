@@ -147,8 +147,8 @@ export class BrokerReconciliationEngine extends EventEmitter {
     return false;
   }
 
-  public async reconcileAllAccounts(): Promise<AccountReconciliationReport[]> {
-    const connections = brokerManager.getConnections();
+  public async reconcileAllAccounts(userId?: string): Promise<AccountReconciliationReport[]> {
+    const connections = brokerManager.getConnections(userId);
     const reports: AccountReconciliationReport[] = [];
 
     for (const conn of connections) {
@@ -173,10 +173,10 @@ export class BrokerReconciliationEngine extends EventEmitter {
     const brokerOrders = await brokerManager.getOrders(accountId).catch(() => []);
     const pendingInternalOrders = this.orderInspector?.getPendingOrdersForAccount(accountId) || [];
 
-    // 2. Fetch internal DB data
-    const internalAccount = tradingDb.getAccount();
+    // 2. Fetch internal DB data strictly scoped to target accountId
+    const internalAccount = tradingDb.getAccount(undefined, accountId);
     const internalPositions = tradingDb.getOpenPositions().filter(p => {
-      return !p.accountId || p.accountId === accountId || accountId.includes('DEMO');
+      return p.accountId === accountId || (!p.accountId && accountId === 'ACC-LOCAL-TEST');
     });
 
     if (!brokerAccount) {

@@ -6,6 +6,7 @@ import {
   getMemoryCachedCandles,
   persistCandles,
 } from '../../pwa/offlineCacheDb';
+import { pwaRequestManager } from '../../pwa/requestManager';
 import {
   getContractSpec,
   getPipValuePerLotUSD,
@@ -148,22 +149,21 @@ export const MarketsTab: React.FC = () => {
       const controller = new AbortController();
       activeController = controller;
       inFlightStartedAt = Date.now();
-      const timeoutId = setTimeout(() => controller.abort(), 8500);
 
       if (candlesRef.current.length === 0) {
         setIsLoadingCandles(true);
       }
 
-      fetch(
-        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&timeframe=${encodeURIComponent(timeframe)}`,
-        { signal: controller.signal, cache: 'no-store' }
-      )
-        .then(async r => {
-          if (!r.ok) {
-            throw new Error(`HTTP_${r.status}`);
+      pwaRequestManager
+        .requestJson<any>(
+          `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&timeframe=${encodeURIComponent(timeframe)}`,
+          {
+            signal: controller.signal,
+            timeoutMs: 8500,
+            retries: 0,
+            circuitKey: 'candles',
           }
-          return r.json();
-        })
+        )
         .then(data => {
           if (!isMounted || controller.signal.aborted) return;
           if (data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
@@ -211,9 +211,6 @@ export const MarketsTab: React.FC = () => {
                 : prev
               : 'UNAVAILABLE'
           );
-        })
-        .finally(() => {
-          clearTimeout(timeoutId);
         });
     };
 

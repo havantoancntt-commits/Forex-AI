@@ -89,6 +89,9 @@ export interface RiskSettings {
   blockHighImpactNewsMinutes: number;
   enforceRiskRewardMinimum: number;
   weekendTradingAllowed?: boolean;
+  maxSpreadPips?: number;
+  symbolRestrictions?: string[];
+  tradingSessions?: { asian?: boolean; london?: boolean; newYork?: boolean };
 }
 
 export interface UserProfile {
@@ -342,6 +345,9 @@ class TradingDatabase {
   private state: TradingDbSchema;
   private isLoaded = false;
   private writeTimer: NodeJS.Timeout | null = null;
+  private scopedAccounts = new Map<string, AccountState>();
+  private scopedRiskSettings = new Map<string, RiskSettings>();
+  private scopedAccountOwners = new Map<string, string>();
 
   constructor() {
     const isProd = process.env.NODE_ENV === 'production';
@@ -429,6 +435,9 @@ class TradingDatabase {
 
   public resetToDefaults(): void {
     const isProd = process.env.NODE_ENV === 'production';
+    this.scopedAccounts.clear();
+    this.scopedRiskSettings.clear();
+    this.scopedAccountOwners.clear();
     this.state = {
       version: '2.0.0',
       lastUpdated: new Date().toISOString(),
@@ -487,12 +496,43 @@ class TradingDatabase {
     return true;
   }
 
+  private getScopeKey(userId?: string, accountId?: string): string | null {
+    const u = userId?.trim();
+    const a = accountId?.trim();
+    if (!u && !a) return null;
+    return `${u || ''}::${a || ''}`;
+  }
+
+  public registerScopedAccountOwner(accountId: string, userId: string): void {
+    if (accountId && userId) {
+      this.scopedAccountOwners.set(accountId, userId);
+    }
+  }
+
+  public getScopedAccountOwner(accountId: string): string | undefined {
+    return this.scopedAccountOwners.get(accountId);
+  }
+
   // ---- Risk Settings ----
-  public getRiskSettings(): RiskSettings {
+  public getRiskSettings(userId?: string, accountId?: string): RiskSettings {
+    const key = this.getScopeKey(userId, accountId);
+    if (key && this.scopedRiskSettings.has(key)) {
+      return this.scopedRiskSettings.get(key)!;
+    }
+    if (userId && this.scopedRiskSettings.has(`${userId}::`)) {
+      return this.scopedRiskSettings.get(`${userId}::`)!;
+    }
     return this.state.riskSettings;
   }
 
-  public updateRiskSettings(partial: Partial<RiskSettings>): RiskSettings {
+  public updateRiskSettings(partial: Partial<RiskSettings>, userId?: string, accountId?: string): RiskSettings {
+    const key = this.getScopeKey(userId, accountId);
+    if (key) {
+      const current = this.getRiskSettings(userId, accountId);
+      const updated = { ...current, ...partial };
+      this.scopedRiskSettings.set(key, updated);
+      return updated;
+    }
     this.state.riskSettings = { ...this.state.riskSettings, ...partial };
     this.persistSync();
     return this.state.riskSettings;
@@ -649,8 +689,19 @@ class TradingDatabase {
   }
 
   // ---- Open Positions ----
-  public getOpenPositions(): StoredPosition[] {
-    return this.state.openPositions;
+  public getOpenPositions(userId?: string, accountId?: string): StoredPosition[] {
+    if (!userId && !accountId) {
+      return this.state.openPositions;
+    }
+    return this.state.openPositions.filter(p => {
+      if (accountId && p.accountId) {
+        return p.accountId === accountId;
+      }
+      if (userId && p.userId) {
+        return p.userId === userId;
+      }
+      return !p.userId && !p.accountId;
+    });
   }
 
   public addPosition(pos: StoredPosition): void {
@@ -678,7 +729,14 @@ class TradingDatabase {
   }
 
   // ---- Account State ----
-  public getAccount(): AccountState {
+  public getAccount(userId?: string, accountId?: string): AccountState {
+    const key = this.getScopeKey(userId, accountId);
+    if (key && this.scopedAccounts.has(key)) {
+      return this.scopedAccounts.get(key)!;
+    }
+    if (userId && this.scopedAccounts.has(`${userId}::`)) {
+      return this.scopedAccounts.get(`${userId}::`)!;
+    }
     const logs = this.state.journalLogs || [];
     if (logs.length > 0) {
       const wins = logs.filter(t => (t.pnl || 0) > 0);
@@ -720,7 +778,16 @@ class TradingDatabase {
     return this.state.account;
   }
 
-  public updateAccount(partial: Partial<AccountState>): void {
+  public updateAccount(partial: Partial<AccountState>, userId?: string, accountId?: string): void {
+    const key = this.getScopeKey(userId, accountId);
+    if (key) {
+      if (accountId && userId) {
+        this.scopedAccountOwners.set(accountId, userId);
+      }
+      const existing = this.scopedAccounts.get(key) || { ...DEFAULT_ACCOUNT };
+      this.scopedAccounts.set(key, { ...existing, ...partial });
+      return;
+    }
     this.state.account = { ...this.state.account, ...partial };
     this.schedulePersist();
   }

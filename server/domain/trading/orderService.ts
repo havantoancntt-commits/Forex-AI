@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import crypto from 'crypto';
 import { tradingDb, StoredPosition, JournalEntry, AccountState } from '../../infrastructure/database/tradingDb';
 import { postgresBridge } from '../../infrastructure/database/pgAdapter';
-import { idempotencyRepository, executionAttemptRepository } from '../../infrastructure/database/repositories';
+import { idempotencyRepository, executionAttemptRepository, isValidUuid } from '../../infrastructure/database/repositories';
 import { marketDataProvider, PAIR_CONFIGS } from '../market/marketDataProvider';
 import { riskEngine, OrderRiskAssessment } from '../risk/riskEngine';
 import { brokerManager } from '../broker/brokerAdapter';
@@ -110,7 +110,7 @@ export class InstitutionalOrderService extends EventEmitter {
         const items = [];
         for (const rec of this.ordersById.values()) {
           if (
-            (rec.accountId === accountId || accountId.includes('DEMO')) &&
+            rec.accountId === accountId &&
             (rec.state === 'UNKNOWN' ||
               rec.state === 'PENDING_RECONCILIATION' ||
               rec.executionStatus === 'UNKNOWN_EXECUTION_STATE' ||
@@ -799,15 +799,30 @@ export class InstitutionalOrderService extends EventEmitter {
       return res;
     }
 
-    if (postgresBridge.isPostgresActive() && req.userId) {
+    if (postgresBridge.isPostgresActive() && req.userId && isValidUuid(req.userId)) {
       try {
         await postgresBridge.withUserTransaction(req.userId, async (client) => {
-          // Lock account row for update
+          // Lock account row for update, or resolve/provision UUID trading_account
           const accRes = await client.query(
-            'SELECT id, balance, equity, margin, free_margin FROM trading_accounts WHERE user_id = $1 FOR UPDATE',
-            [req.userId]
+            isValidUuid(req.accountId)
+              ? 'SELECT id, balance, equity, margin, free_margin FROM trading_accounts WHERE id = $1 AND user_id = $2 FOR UPDATE'
+              : 'SELECT id, balance, equity, margin, free_margin FROM trading_accounts WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1 FOR UPDATE',
+            isValidUuid(req.accountId) ? [req.accountId, req.userId] : [req.userId]
           );
-          const dbTradingAccountId = accRes.rows.length > 0 ? accRes.rows[0].id : effectiveAccountId;
+          let dbTradingAccountId: string;
+          if (accRes.rows.length > 0) {
+            dbTradingAccountId = accRes.rows[0].id;
+          } else if (isProduction()) {
+            throw new Error(`ACCOUNT_NOT_FOUND: No trading account exists for user ${req.userId}`);
+          } else {
+            dbTradingAccountId = generateUuid();
+            await client.query(
+              `INSERT INTO trading_accounts (id, user_id, account_type, balance, equity, margin, free_margin, margin_level_percent, leverage, daily_pnl, currency)
+               VALUES ($1, $2, $3, 100000.00, 100000.00, 0.00, 100000.00, 0.00, 100, 0.00, 'USD')
+               ON CONFLICT DO NOTHING`,
+              [dbTradingAccountId, req.userId, isLive ? 'LIVE' : 'PAPER']
+            );
+          }
 
           // Insert order record with strict UUID, idempotency key, and authoritative fill values
           await client.query(
@@ -1083,10 +1098,30 @@ export class InstitutionalOrderService extends EventEmitter {
         };
       }
 
-      if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId)) {
+      if (postgresBridge.isPostgresActive() && (requestingUserId || pos.userId) && isValidUuid(activeUserId)) {
         try {
           await postgresBridge.withUserTransaction(activeUserId, async (client) => {
-            await client.query('SELECT id, user_id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+            const posRowRes = await client.query('SELECT id, user_id, trading_account_id FROM positions WHERE id = $1 FOR UPDATE', [positionId]);
+            let dbTradingAccountId: string | undefined = posRowRes.rows[0]?.trading_account_id;
+            if (!isValidUuid(dbTradingAccountId)) {
+              const accLookup = await client.query(
+                'SELECT id FROM trading_accounts WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1 FOR UPDATE',
+                [activeUserId]
+              );
+              dbTradingAccountId = accLookup.rows[0]?.id;
+            }
+            if (!isValidUuid(dbTradingAccountId)) {
+              if (isProduction()) {
+                throw new Error(`ACCOUNT_NOT_FOUND: Missing trading_account_id UUID for user ${activeUserId}`);
+              }
+              dbTradingAccountId = generateUuid();
+              await client.query(
+                `INSERT INTO trading_accounts (id, user_id, account_type, balance, equity, margin, free_margin, margin_level_percent, leverage, daily_pnl, currency)
+                 VALUES ($1, $2, 'PAPER', 100000.00, 100000.00, 0.00, 100000.00, 0.00, 100, 0.00, 'USD')
+                 ON CONFLICT DO NOTHING`,
+                [dbTradingAccountId, activeUserId]
+              );
+            }
 
             await client.query(
               `INSERT INTO trades (
@@ -1103,8 +1138,8 @@ export class InstitutionalOrderService extends EventEmitter {
               [
                 tradeId,
                 activeUserId,
-                activeAccountId,
-                positionId,
+                dbTradingAccountId,
+                isValidUuid(positionId) ? positionId : null,
                 pos.symbol,
                 pos.type,
                 closingLots,
@@ -1509,6 +1544,9 @@ export class InstitutionalOrderService extends EventEmitter {
         );
         if (res.rows.length > 0) {
           const r = res.rows[0];
+          if (params.userId && !params.isAdmin && r.user_id !== params.userId) {
+            return { found: false, source: 'NOT_FOUND' };
+          }
           const dbRec: OrderRecord = {
             orderId: r.id,
             orderReference: `ORD-${String(r.id).slice(0, 8).toUpperCase()}`,

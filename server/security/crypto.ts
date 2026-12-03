@@ -299,11 +299,23 @@ export function hashPassword(password: string): { hash: string; salt: string } {
   return { hash, salt };
 }
 
-export function verifyPassword(password: string, hash: string, salt: string): boolean {
+export function encodeStoredPasswordHash(hash: string, salt?: string): string {
+  if (!salt || hash.includes(':')) return hash;
+  return `${salt}:${hash}`;
+}
+
+export function verifyPassword(password: string, hash: string, salt: string = ''): boolean {
   try {
-    const computedHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+    let effectiveHash = hash;
+    let effectiveSalt = salt;
+    if ((!effectiveSalt || effectiveSalt === '') && typeof hash === 'string' && hash.includes(':')) {
+      const idx = hash.indexOf(':');
+      effectiveSalt = hash.slice(0, idx);
+      effectiveHash = hash.slice(idx + 1);
+    }
+    const computedHash = crypto.pbkdf2Sync(password, effectiveSalt, 100000, 64, 'sha512').toString('hex');
     const computedBuf = Buffer.from(computedHash, 'hex');
-    const targetBuf = Buffer.from(hash, 'hex');
+    const targetBuf = Buffer.from(effectiveHash, 'hex');
     if (computedBuf.length !== targetBuf.length) return false;
     return crypto.timingSafeEqual(computedBuf, targetBuf);
   } catch {

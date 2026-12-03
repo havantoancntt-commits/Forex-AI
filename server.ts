@@ -27,7 +27,7 @@ const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 
   // 1. Performance Compression (Gzip / Brotli)
   app.use(

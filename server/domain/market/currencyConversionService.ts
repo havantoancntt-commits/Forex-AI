@@ -9,7 +9,8 @@ export interface CurrencyConversionResult {
   quoteCurrency: string;
   accountCurrency: string;
   isRateEstimated: boolean;
-  status: 'AVAILABLE' | 'DATA_UNAVAILABLE' | 'MARKET_CLOSED';
+  status: 'AVAILABLE' | 'DATA_UNAVAILABLE' | 'STALE_DATA' | 'INVALID_RATE' | 'UNSUPPORTED_SYMBOL' | 'MARKET_CLOSED';
+  errorCode?: string;
 }
 
 export interface PositionSizingCalculation {
@@ -25,6 +26,49 @@ export interface PositionSizingCalculation {
 }
 
 export class CurrencyConversionService {
+  private isQuoteFreshAndValid(quote: any, mode: DataMode): { valid: boolean; status: CurrencyConversionResult['status'] } {
+    if (!quote || !Number.isFinite(quote.mid) || quote.mid <= 0) {
+      return { valid: false, status: 'INVALID_RATE' };
+    }
+    if (mode === 'LIVE') {
+      const ts = quote.receivedAt || quote.timestamp || 0;
+      if (quote.feedStatus === 'STALE' || quote.feedStatus === 'DISCONNECTED' || (ts > 0 && Date.now() - ts > 15000)) {
+        return { valid: false, status: 'STALE_DATA' };
+      }
+    }
+    return { valid: true, status: 'AVAILABLE' };
+  }
+
+  /**
+   * Compute notional exposure in USD using real instrument contract sizes (e.g., XAUUSD=100oz, BTCUSD=1, EURUSD=100k)
+   */
+  public getInstrumentExposureUSD(symbol: string, lots: number, mode: DataMode = 'LIVE'): number {
+    const config = PAIR_CONFIGS[symbol.toUpperCase()];
+    if (!config || !Number.isFinite(lots) || lots <= 0) return 0;
+
+    if (config.baseAsset === 'USD') {
+      return lots * config.contractSize;
+    }
+
+    if (config.quoteAsset === 'USD') {
+      const quote = marketDataProvider.getQuote(symbol, mode);
+      if (!quote || !Number.isFinite(quote.mid) || quote.mid <= 0) return 0;
+      return lots * config.contractSize * quote.mid;
+    }
+
+    const baseBridge = marketDataProvider.getQuote(`${config.baseAsset}USD`, mode);
+    if (baseBridge && Number.isFinite(baseBridge.mid) && baseBridge.mid > 0) {
+      return lots * config.contractSize * baseBridge.mid;
+    }
+
+    const invBaseBridge = marketDataProvider.getQuote(`USD${config.baseAsset}`, mode);
+    if (invBaseBridge && Number.isFinite(invBaseBridge.mid) && invBaseBridge.mid > 0) {
+      return (lots * config.contractSize) / invBaseBridge.mid;
+    }
+
+    return 0;
+  }
+
   /**
    * Calculate exact pip value in user account currency (default USD)
    */
@@ -45,6 +89,7 @@ export class CurrencyConversionService {
         accountCurrency,
         isRateEstimated: false,
         status: 'DATA_UNAVAILABLE',
+        errorCode: 'UNSUPPORTED_SYMBOL',
       };
     }
 
@@ -75,7 +120,7 @@ export class CurrencyConversionService {
     // Direct Conversion via Pair (e.g. USDJPY where quote is JPY, account is USD -> conversion rate = 1 / USDJPY)
     if (baseAsset === accountCurrency && quoteCurrency !== accountCurrency) {
       const quote = marketDataProvider.getQuote(symbol, mode);
-      if (!quote || quote.mid <= 0) {
+      if (!quote) {
         return {
           pipValue: 0,
           tickValue: 0,
@@ -85,6 +130,19 @@ export class CurrencyConversionService {
           accountCurrency,
           isRateEstimated: false,
           status: 'DATA_UNAVAILABLE',
+        };
+      }
+      const check = this.isQuoteFreshAndValid(quote, mode);
+      if (!check.valid) {
+        return {
+          pipValue: 0,
+          tickValue: 0,
+          contractSize,
+          conversionRate: 0,
+          quoteCurrency,
+          accountCurrency,
+          isRateEstimated: false,
+          status: check.status,
         };
       }
 
@@ -108,40 +166,56 @@ export class CurrencyConversionService {
     const bridgeSymbol = `${quoteCurrency}${accountCurrency}`;
     const bridgeQuote = marketDataProvider.getQuote(bridgeSymbol, mode);
 
-    if (bridgeQuote && bridgeQuote.mid > 0) {
-      const conversionRate = bridgeQuote.mid;
-      const convertedPipVal = rawPipValueInQuote * conversionRate;
-      const convertedTickVal = rawTickValueInQuote * conversionRate;
+    if (bridgeQuote) {
+      const check = this.isQuoteFreshAndValid(bridgeQuote, mode);
+      if (check.valid) {
+        const conversionRate = bridgeQuote.mid;
+        const convertedPipVal = rawPipValueInQuote * conversionRate;
+        const convertedTickVal = rawTickValueInQuote * conversionRate;
 
-      return {
-        pipValue: parseFloat(convertedPipVal.toFixed(2)),
-        tickValue: parseFloat(convertedTickVal.toFixed(2)),
-        contractSize,
-        conversionRate: parseFloat(conversionRate.toFixed(6)),
-        quoteCurrency,
-        accountCurrency,
-        isRateEstimated: false,
-        status: 'AVAILABLE',
-      };
+        return {
+          pipValue: parseFloat(convertedPipVal.toFixed(2)),
+          tickValue: parseFloat(convertedTickVal.toFixed(2)),
+          contractSize,
+          conversionRate: parseFloat(conversionRate.toFixed(6)),
+          quoteCurrency,
+          accountCurrency,
+          isRateEstimated: false,
+          status: 'AVAILABLE',
+        };
+      }
     }
 
     // Inverse Bridge (e.g. USDCHF where quote is CHF, account is USD -> 1 / USDCHF)
     const inverseBridge = `${accountCurrency}${quoteCurrency}`;
     const invQuote = marketDataProvider.getQuote(inverseBridge, mode);
-    if (invQuote && invQuote.mid > 0) {
-      const conversionRate = 1 / invQuote.mid;
-      const convertedPipVal = rawPipValueInQuote * conversionRate;
-      const convertedTickVal = rawTickValueInQuote * conversionRate;
+    if (invQuote) {
+      const check = this.isQuoteFreshAndValid(invQuote, mode);
+      if (check.valid) {
+        const conversionRate = 1 / invQuote.mid;
+        const convertedPipVal = rawPipValueInQuote * conversionRate;
+        const convertedTickVal = rawTickValueInQuote * conversionRate;
 
+        return {
+          pipValue: parseFloat(convertedPipVal.toFixed(2)),
+          tickValue: parseFloat(convertedTickVal.toFixed(2)),
+          contractSize,
+          conversionRate: parseFloat(conversionRate.toFixed(6)),
+          quoteCurrency,
+          accountCurrency,
+          isRateEstimated: false,
+          status: 'AVAILABLE',
+        };
+      }
       return {
-        pipValue: parseFloat(convertedPipVal.toFixed(2)),
-        tickValue: parseFloat(convertedTickVal.toFixed(2)),
+        pipValue: 0,
+        tickValue: 0,
         contractSize,
-        conversionRate: parseFloat(conversionRate.toFixed(6)),
+        conversionRate: 0,
         quoteCurrency,
         accountCurrency,
         isRateEstimated: false,
-        status: 'AVAILABLE',
+        status: check.status,
       };
     }
 

@@ -30,7 +30,7 @@ authRouter.post(
       }
 
       const { hash, salt } = hashPassword(password);
-      const newUserId = `usr_${crypto.randomUUID()}`;
+      const newUserId = crypto.randomUUID();
       const newUser = await userRepository.createUser({
         id: newUserId,
         email,
@@ -57,9 +57,12 @@ authRouter.post(
       });
     } catch (err: any) {
       console.error(`[AuthRouter] [${requestId}] Registration error:`, err);
-      res.status(500).json({
-        error: 'Registration failed due to an internal error. Please try again.',
-        code: 'REGISTRATION_ERROR',
+      const isDbDown = typeof err?.message === 'string' && err.message.includes('DATABASE_UNAVAILABLE');
+      res.status(isDbDown ? 503 : 500).json({
+        error: isDbDown
+          ? 'Database service unavailable. Registration cannot complete.'
+          : 'Registration failed due to an internal error. Please try again.',
+        code: isDbDown ? 'DATABASE_UNAVAILABLE' : 'REGISTRATION_ERROR',
         requestId,
         timestamp: Date.now(),
       });
