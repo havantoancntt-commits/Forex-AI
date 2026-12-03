@@ -672,6 +672,18 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     const spreadPips = parseFloat(Math.max(0.1, (roundedAsk - roundedBid) * config.pipMultiplier).toFixed(1));
     const providerTimestamp = params.providerTimestamp || now;
 
+    // Reject stale out-of-order ticks from the same provider
+    if (
+      existing &&
+      existing.provider === params.provider &&
+      params.providerTimestamp &&
+      existing.providerTimestamp &&
+      params.providerTimestamp < existing.providerTimestamp
+    ) {
+      this.rejectedTicksCount++;
+      return null;
+    }
+
     // Deduplicate identical consecutive ticks arriving within 800ms
     if (
       existing &&
@@ -1525,37 +1537,80 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   public getPipValueInUSD(symbol: string, lots: number, mode: DataMode = 'LIVE'): number {
-    const config = PAIR_CONFIGS[symbol];
+    const sym = symbol.toUpperCase();
+    const config = PAIR_CONFIGS[sym];
     if (!config) return lots * 10;
 
-    if (symbol === 'XAUUSD' || config.quoteAsset === 'USD') {
-      return lots * 10;
+    const rawPipInQuote = (1 / config.pipMultiplier) * config.contractSize * lots;
+
+    if (config.quoteAsset === 'USD') {
+      return parseFloat(rawPipInQuote.toFixed(2));
     }
 
-    if (symbol === 'USDJPY') {
-      const quote = this.getQuote('USDJPY', mode);
-      const jpyRate = quote?.mid && quote.mid > 0 ? quote.mid : 159.0;
-      return parseFloat(((1000 / jpyRate) * lots).toFixed(2));
+    if (config.baseAsset === 'USD') {
+      const quote = this.getQuote(sym, mode);
+      const rate = quote?.mid && quote.mid > 0
+        ? quote.mid
+        : (mode === 'DEMO' ? this.demoReferencePrices[sym] : 0);
+      if (!rate || rate <= 0) return 0;
+      return parseFloat((rawPipInQuote / rate).toFixed(2));
     }
 
-    if (symbol === 'USDCAD') {
-      const quote = this.getQuote('USDCAD', mode);
-      const cadRate = quote?.mid && quote.mid > 0 ? quote.mid : 1.42;
-      return parseFloat(((10 / cadRate) * lots).toFixed(2));
+    const bridgeQuote = this.getQuote(`${config.quoteAsset}USD`, mode);
+    if (bridgeQuote && bridgeQuote.mid > 0) {
+      return parseFloat((rawPipInQuote * bridgeQuote.mid).toFixed(2));
     }
 
-    return lots * 10;
+    const invBridgeQuote = this.getQuote(`USD${config.quoteAsset}`, mode);
+    if (invBridgeQuote && invBridgeQuote.mid > 0) {
+      return parseFloat((rawPipInQuote / invBridgeQuote.mid).toFixed(2));
+    }
+
+    if (mode === 'DEMO') {
+      const demoDirect = this.demoReferencePrices[`${config.quoteAsset}USD`];
+      if (demoDirect && demoDirect > 0) return parseFloat((rawPipInQuote * demoDirect).toFixed(2));
+      const demoInv = this.demoReferencePrices[`USD${config.quoteAsset}`];
+      if (demoInv && demoInv > 0) return parseFloat((rawPipInQuote / demoInv).toFixed(2));
+    }
+
+    return 0;
   }
 
   public calculateMargin(symbol: string, lots: number, leverage: number, mode: DataMode = 'LIVE'): number {
-    const config = PAIR_CONFIGS[symbol];
-    const quote = this.getQuote(symbol, mode);
-    const price = quote?.mid && quote.mid > 0 ? quote.mid : (this.demoReferencePrices[symbol] || 1.0);
+    const sym = symbol.toUpperCase();
+    const config = PAIR_CONFIGS[sym];
+    const quote = this.getQuote(sym, mode);
+    const price = quote?.mid && quote.mid > 0 ? quote.mid : (mode === 'DEMO' ? (this.demoReferencePrices[sym] || 0) : 0);
     const lev = Math.max(1, leverage);
 
-    if (!config) return (lots * 100000 * price) / lev;
+    if (!config) {
+      if (price <= 0) return 0;
+      return parseFloat(((lots * 100000 * price) / lev).toFixed(2));
+    }
 
-    const notionalUSD = lots * config.contractSize * price;
+    let notionalUSD = 0;
+    if (config.quoteAsset === 'USD') {
+      if (price <= 0) return 0;
+      notionalUSD = lots * config.contractSize * price;
+    } else if (config.baseAsset === 'USD') {
+      notionalUSD = lots * config.contractSize;
+    } else {
+      const baseUsd = this.getQuote(`${config.baseAsset}USD`, mode);
+      const baseDirectRate = baseUsd?.mid && baseUsd.mid > 0
+        ? baseUsd.mid
+        : (mode === 'DEMO' ? this.demoReferencePrices[`${config.baseAsset}USD`] : 0);
+      if (baseDirectRate && baseDirectRate > 0) {
+        notionalUSD = lots * config.contractSize * baseDirectRate;
+      } else {
+        const usdBase = this.getQuote(`USD${config.baseAsset}`, mode);
+        const invRate = usdBase?.mid && usdBase.mid > 0
+          ? usdBase.mid
+          : (mode === 'DEMO' ? this.demoReferencePrices[`USD${config.baseAsset}`] : 0);
+        if (!invRate || invRate <= 0) return 0;
+        notionalUSD = (lots * config.contractSize) / invRate;
+      }
+    }
+
     return parseFloat((notionalUSD / lev).toFixed(2));
   }
 }

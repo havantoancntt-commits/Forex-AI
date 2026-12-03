@@ -116,4 +116,18 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanConfig> = {
 // Order Expiration Settings
 export const ORDER_EXPIRATION_MS = 60 * 60 * 1000; // 60 minutes
 export const POLLING_INTERVAL_MS = 15 * 1000; // 15 seconds background sweep
-export const WEBHOOK_SECRET = process.env.BLOCKCHAIN_WEBHOOK_SECRET || 'forexai_quant_payment_webhook_secret_2026';
+
+export function getBlockchainWebhookSecret(): string {
+  const configured = process.env.BLOCKCHAIN_WEBHOOK_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SECURITY_MISCONFIGURATION: BLOCKCHAIN_WEBHOOK_SECRET must be set in production.');
+  }
+  return 'dev_only_blockchain_webhook_secret_local';
+}
+
+export const WEBHOOK_SECRET = process.env.NODE_ENV === 'production'
+  ? (process.env.BLOCKCHAIN_WEBHOOK_SECRET || '')
+  : (process.env.BLOCKCHAIN_WEBHOOK_SECRET || 'dev_only_blockchain_webhook_secret_local');

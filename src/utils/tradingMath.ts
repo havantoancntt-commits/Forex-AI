@@ -43,53 +43,76 @@ export function getContractSpec(symbol: string): ContractSpec {
 
 /**
  * Exact pip value per 1.0 standard lot in USD, aligned with backend CurrencyConversionService.
+ * Returns 0 when conversion bridge quote is unavailable instead of fabricating stale FX rates.
  */
 export function getPipValuePerLotUSD(symbol: string, quotes: Pick<ForexPairQuote, 'symbol' | 'bid' | 'ask'>[]): number {
   const sym = symbol.toUpperCase();
   const spec = getContractSpec(sym);
-  const rawPipInQuote = spec.pipSize * spec.contractSize; // e.g. EURUSD: 10, XAUUSD: 10, BTCUSD: 1, ETHUSD: 1, SOLUSD: 1
+  const rawPipInQuote = spec.pipSize * spec.contractSize; // EURUSD: 10, XAUUSD: 10, BTCUSD: 1, ETHUSD: 1, SOLUSD: 1
 
   if (spec.quoteAsset === 'USD') {
     return rawPipInQuote;
   }
 
-  const pairQuote = quotes.find(q => q.symbol === sym);
-  const mid = pairQuote && pairQuote.bid > 0 && pairQuote.ask > 0
-    ? (pairQuote.bid + pairQuote.ask) / 2
-    : sym === 'USDJPY'
-      ? 155.0
-      : sym === 'USDCAD'
-        ? 1.40
-        : sym === 'USDCHF'
-          ? 0.88
-          : 1.0;
-
   if (spec.baseAsset === 'USD') {
+    const pairQuote = quotes.find(q => q.symbol === sym);
+    if (!pairQuote || pairQuote.bid <= 0 || pairQuote.ask <= 0) {
+      return 0;
+    }
+    const mid = (pairQuote.bid + pairQuote.ask) / 2;
     return rawPipInQuote / Math.max(mid, 0.0001);
   }
 
-  const bridgeSymbol = `${spec.quoteAsset}USD`;
-  const bridgeQuote = quotes.find(q => q.symbol === bridgeSymbol);
-  if (bridgeQuote && bridgeQuote.bid > 0) {
+  const bridgeQuote = quotes.find(q => q.symbol === `${spec.quoteAsset}USD`);
+  if (bridgeQuote && bridgeQuote.bid > 0 && bridgeQuote.ask > 0) {
     return rawPipInQuote * ((bridgeQuote.bid + bridgeQuote.ask) / 2);
   }
 
-  return rawPipInQuote;
+  const invBridgeQuote = quotes.find(q => q.symbol === `USD${spec.quoteAsset}`);
+  if (invBridgeQuote && invBridgeQuote.bid > 0 && invBridgeQuote.ask > 0) {
+    return rawPipInQuote / ((invBridgeQuote.bid + invBridgeQuote.ask) / 2);
+  }
+
+  return 0;
 }
 
 /**
- * Required margin in USD matching backend marketDataProvider.calculateMargin.
+ * Required margin in USD matching backend marketDataProvider.calculateMargin & CurrencyConversionService.
+ * - quoteAsset === USD (EURUSD, XAUUSD, BTCUSD): lots * contractSize * price / leverage
+ * - baseAsset === USD (USDJPY, USDCAD, USDCHF): lots * contractSize / leverage
+ * - Cross pairs (EURGBP, EURJPY): lots * contractSize * baseToUsdRate / leverage
  */
 export function calculateRequiredMarginUSD(
   symbol: string,
   lots: number,
   price: number,
-  leverage: number = 100
+  leverage: number = 100,
+  quotes: Pick<ForexPairQuote, 'symbol' | 'bid' | 'ask'>[] = []
 ): number {
   const spec = getContractSpec(symbol);
   const lev = Math.max(1, leverage);
-  const safePrice = price > 0 ? price : 1;
-  const notionalUSD = lots * spec.contractSize * safePrice;
+  const safePrice = price > 0 ? price : 0;
+
+  let notionalUSD = 0;
+  if (spec.quoteAsset === 'USD') {
+    if (safePrice <= 0) return 0;
+    notionalUSD = lots * spec.contractSize * safePrice;
+  } else if (spec.baseAsset === 'USD') {
+    notionalUSD = lots * spec.contractSize;
+  } else {
+    const baseBridge = quotes.find(q => q.symbol === `${spec.baseAsset}USD`);
+    if (baseBridge && baseBridge.bid > 0 && baseBridge.ask > 0) {
+      notionalUSD = lots * spec.contractSize * ((baseBridge.bid + baseBridge.ask) / 2);
+    } else {
+      const invBridge = quotes.find(q => q.symbol === `USD${spec.baseAsset}`);
+      if (invBridge && invBridge.bid > 0 && invBridge.ask > 0) {
+        notionalUSD = (lots * spec.contractSize) / ((invBridge.bid + invBridge.ask) / 2);
+      } else {
+        return 0;
+      }
+    }
+  }
+
   return parseFloat((notionalUSD / lev).toFixed(2));
 }
 

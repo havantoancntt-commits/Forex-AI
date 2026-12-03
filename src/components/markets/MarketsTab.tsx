@@ -2,10 +2,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { enrichCandleData, detectSmartMoneyConcepts } from '../../utils/technicalIndicators';
 import {
-  getMemoryCachedCandles,
   getPersistedCandles,
+  getMemoryCachedCandles,
   persistCandles,
 } from '../../pwa/offlineCacheDb';
+import {
+  getContractSpec,
+  getPipValuePerLotUSD,
+  calculateRequiredMarginUSD,
+  calculateSafeRiskLotSize,
+  formatUsd,
+} from '../../utils/tradingMath';
 import {
   Search,
   Layers,
@@ -46,6 +53,7 @@ export const MarketsTab: React.FC = () => {
   const candlesRef = useRef<any[]>([]);
   const lastCandleResumeRef = useRef<number>(pwaLifecycle.lastResumeAt);
   const lastRecoverySyncRef = useRef<number>(systemHealth.lastRecoveryEvent?.completedAt || 0);
+  const wasOnlineRef = useRef<boolean>(pwaLifecycle.isOnline);
 
   const [candles, setCandles] = useState<any[]>(() => {
     const mem = getMemoryCachedCandles(selectedSymbol, timeframe);
@@ -74,10 +82,11 @@ export const MarketsTab: React.FC = () => {
   const [customTpPips, setCustomTpPips] = useState<number>(75);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Fetch & Synchronize REAL OHLCV candles with IndexedDB L1/L2 hydration + AbortController timeout + exponential retry
+  // Fetch & Synchronize REAL OHLCV candles with IndexedDB L1/L2 hydration + single-flight timeout & jittered retry
   useEffect(() => {
     let isMounted = true;
     let activeController: AbortController | null = null;
+    let inFlightStartedAt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryAttempt = 0;
 
@@ -110,8 +119,14 @@ export const MarketsTab: React.FC = () => {
         .catch(() => {});
     }
 
-    const loadCandles = (isManualOrNewCycle = false) => {
+    const loadCandles = (isManualOrNewCycle = false, fromBackgroundTick = false) => {
       if (!isMounted) return;
+
+      // Prevent background timer from aborting healthy in-flight requests on slower mobile networks
+      if (fromBackgroundTick && activeController && Date.now() - inFlightStartedAt < 9000) {
+        return;
+      }
+
       if (isManualOrNewCycle) {
         retryAttempt = 0;
         if (retryTimer) {
@@ -132,7 +147,8 @@ export const MarketsTab: React.FC = () => {
       }
       const controller = new AbortController();
       activeController = controller;
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      inFlightStartedAt = Date.now();
+      const timeoutId = setTimeout(() => controller.abort(), 8500);
 
       if (candlesRef.current.length === 0) {
         setIsLoadingCandles(true);
@@ -149,11 +165,11 @@ export const MarketsTab: React.FC = () => {
           return r.json();
         })
         .then(data => {
-          clearTimeout(timeoutId);
           if (!isMounted || controller.signal.aborted) return;
           if (data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
             const src = data.source || 'LIVE_OHLCV';
             retryAttempt = 0;
+            activeController = null;
             setCandles(data.candles);
             setCandleSource(src);
             setIsLoadingCandles(false);
@@ -164,14 +180,17 @@ export const MarketsTab: React.FC = () => {
           throw new Error('EMPTY_CANDLES');
         })
         .catch(err => {
-          clearTimeout(timeoutId);
           if (!isMounted) return;
+          if (activeController === controller) {
+            activeController = null;
+          }
           // Ignore aborts triggered by a newer request / unmount
-          if (err?.name === 'AbortError' && activeController !== controller) {
+          if (err?.name === 'AbortError' && activeController !== null) {
             return;
           }
           if (retryAttempt < 3 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-            const delayMs = [1200, 2500, 5000][retryAttempt] || 5000;
+            const baseDelay = [1200, 2600, 4800][retryAttempt] || 4800;
+            const jitter = Math.floor(Math.random() * 400);
             retryAttempt += 1;
             if (candlesRef.current.length === 0) {
               setCandleSource('RETRYING');
@@ -179,8 +198,8 @@ export const MarketsTab: React.FC = () => {
             }
             if (retryTimer) clearTimeout(retryTimer);
             retryTimer = setTimeout(() => {
-              loadCandles(false);
-            }, delayMs);
+              loadCandles(false, false);
+            }, baseDelay + jitter);
             return;
           }
           setIsLoadingCandles(false);
@@ -192,18 +211,21 @@ export const MarketsTab: React.FC = () => {
                 : prev
               : 'UNAVAILABLE'
           );
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
         });
     };
 
-    loadCandlesFnRef.current = () => loadCandles(true);
-    loadCandles(true);
+    loadCandlesFnRef.current = () => loadCandles(true, false);
+    loadCandles(true, false);
 
-    // Background sync every 6 seconds to keep closed & forming bars tight with exchange feed
+    // Background sync every 15 seconds (aligned with backend cache TTL and mobile battery)
     const syncInterval = setInterval(() => {
       if (isMounted && !document.hidden && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-        loadCandles(true);
+        loadCandles(false, true);
       }
-    }, 6000);
+    }, 15000);
 
     return () => {
       isMounted = false;
@@ -214,7 +236,7 @@ export const MarketsTab: React.FC = () => {
     };
   }, [selectedSymbol, timeframe]);
 
-  // Immediately re-sync OHLCV bars on PWA foreground resume, online reconnect, or network handoff
+  // Immediately re-sync OHLCV bars on PWA foreground resume, online reconnect transitions, or network handoff
   useEffect(() => {
     if (pwaLifecycle.lastResumeAt !== lastCandleResumeRef.current) {
       lastCandleResumeRef.current = pwaLifecycle.lastResumeAt;
@@ -225,7 +247,9 @@ export const MarketsTab: React.FC = () => {
   }, [pwaLifecycle.lastResumeAt, pwaLifecycle.isOnline]);
 
   useEffect(() => {
-    if (pwaLifecycle.isOnline) {
+    const prevOnline = wasOnlineRef.current;
+    wasOnlineRef.current = pwaLifecycle.isOnline;
+    if (!prevOnline && pwaLifecycle.isOnline) {
       loadCandlesFnRef.current?.();
     }
   }, [pwaLifecycle.isOnline]);
@@ -255,27 +279,30 @@ export const MarketsTab: React.FC = () => {
     return true;
   });
 
-  // Auto-calculated Lot Size from Risk % and SL Pips
-  useEffect(() => {
-    if (!selectedQuote) return;
-    const dollarRisk = account.balance * (riskPercent / 100);
-    let pipValuePerLot = 10.0;
-    if (selectedQuote.symbol.includes('JPY')) {
-      const usdjpy = quotes.find(q => q.symbol === 'USDJPY')?.bid || 154.62;
-      pipValuePerLot = 1000.0 / usdjpy;
-    } else if (selectedQuote.symbol === 'USDCAD') {
-      const usdcad = quotes.find(q => q.symbol === 'USDCAD')?.bid || 1.3815;
-      pipValuePerLot = 10.0 / usdcad;
-    } else if (selectedQuote.symbol === 'USDCHF') {
-      const usdchf = quotes.find(q => q.symbol === 'USDCHF')?.bid || 0.8842;
-      pipValuePerLot = 10.0 / usdchf;
-    }
-    const calculatedLot = dollarRisk / Math.max(customSlPips * pipValuePerLot, 0.01);
-    const normalizedLot = Math.max(0.01, Math.min(10.0, parseFloat(calculatedLot.toFixed(2))));
-    setCustomLots(normalizedLot);
-  }, [account.balance, riskPercent, customSlPips, selectedQuote, quotes]);
+  const currentPipValuePerLot = selectedQuote ? getPipValuePerLotUSD(selectedQuote.symbol, quotes) : 0;
 
-  const currentPrice = selectedQuote ? (orderType === 'BUY' ? selectedQuote.ask : selectedQuote.bid) : 1.08450;
+  // Auto-calculated Lot Size from Risk % and SL Pips using canonical contract & pip specs
+  useEffect(() => {
+    if (!selectedQuote || currentPipValuePerLot <= 0) return;
+    const spec = getContractSpec(selectedQuote.symbol);
+    const dollarRisk = account.balance * (riskPercent / 100);
+    const normalizedLot = calculateSafeRiskLotSize(
+      dollarRisk,
+      customSlPips,
+      currentPipValuePerLot,
+      spec.minLot,
+      Math.min(10.0, spec.maxLot),
+      spec.lotStep
+    );
+    setCustomLots(normalizedLot);
+  }, [account.balance, riskPercent, customSlPips, selectedQuote, currentPipValuePerLot]);
+
+  const currentPrice = selectedQuote ? (orderType === 'BUY' ? selectedQuote.ask : selectedQuote.bid) : 0;
+  const estimatedMarginUsd = selectedQuote && currentPrice > 0
+    ? calculateRequiredMarginUSD(selectedQuote.symbol, customLots, currentPrice, 100, quotes)
+    : 0;
+  const estimatedMaxLossUsd = customLots * customSlPips * currentPipValuePerLot;
+  const estimatedTargetProfitUsd = customLots * customTpPips * currentPipValuePerLot;
   const calculatedSlPrice = selectedQuote
     ? parseFloat((orderType === 'BUY'
         ? currentPrice - (customSlPips * selectedQuote.pipSize)
@@ -662,14 +689,16 @@ export const MarketsTab: React.FC = () => {
             <div className="flex items-center gap-2">
               <span>{t.markets.calculatedSize}:</span>
               <strong className="text-[#00FF88] text-sm">{customLots} {t.positions.lots}</strong>
-              <span className="text-[10px] text-white/40">(${((customLots * 100000) / 100).toFixed(0)} Margin)</span>
+              <span className="text-[10px] text-white/40">
+                ({estimatedMarginUsd > 0 ? `${formatUsd(estimatedMarginUsd, 0)} Margin` : '-- Margin'})
+              </span>
             </div>
             <div className="text-[10px] text-white/40 flex items-center gap-2">
-              <span>R:R Ratio: <strong className="text-white">1:{(customTpPips / customSlPips).toFixed(2)}</strong></span>
+              <span>R:R Ratio: <strong className="text-white">1:{(customTpPips / Math.max(1, customSlPips)).toFixed(2)}</strong></span>
               <span>•</span>
-              <span>Max Loss: <strong className="text-[#FF3B3B]">-${(customLots * customSlPips * 10).toFixed(1)}</strong></span>
+              <span>Max Loss: <strong className="text-[#FF3B3B]">-{currentPipValuePerLot > 0 ? formatUsd(estimatedMaxLossUsd, 1) : '--'}</strong></span>
               <span>•</span>
-              <span>Target Profit: <strong className="text-[#00FF88]">+${(customLots * customTpPips * 10).toFixed(1)}</strong></span>
+              <span>Target Profit: <strong className="text-[#00FF88]">+{currentPipValuePerLot > 0 ? formatUsd(estimatedTargetProfitUsd, 1) : '--'}</strong></span>
             </div>
           </div>
 

@@ -268,61 +268,32 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
     network: PaymentNetwork,
     planKey: PlanKey
   ): Promise<PaymentOrderClient> => {
-    try {
-      const token = localStorage.getItem('forexai_auth_token');
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-
-      const res = await fetch('/api/payments/orders', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          planId: planKey,
-          network,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.order) {
-          const newOrder: PaymentOrderClient = data.order;
-          setOrders(prev => [newOrder, ...prev.filter(o => o.orderId !== newOrder.orderId)]);
-          setActiveOrder(newOrder);
-          return newOrder;
-        }
-      }
-    } catch (e) {
-      console.warn('Fallback local order generation:', e);
+    const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+    if (!token) {
+      throw new Error('Vui lòng đăng nhập tài khoản trước khi khởi tạo đơn thanh toán USDT.');
     }
 
-    // Fallback client order structure
-    const fallbackPrice = planKey === 'VIP_LIFETIME' ? 1500 : planKey === 'VIP_ANNUAL' ? 500 : 100;
-    const now = Date.now();
-    const fallbackOrder: PaymentOrderClient = {
-      id: `ord_${now}`,
-      orderId: `ORD-USDT-${now.toString().slice(-6)}-${network}-7781`,
-      userId: user?.id || `usr_${now}`,
-      userEmail: user?.email || 'trader.quant@forexai.terminal',
-      planId: planKey,
-      planName: planKey === 'VIP_LIFETIME' ? 'Gói VIP Vĩnh Viễn' : planKey === 'VIP_ANNUAL' ? 'Gói VIP Thể Chế 1 Năm' : 'Gói VIP Quantum 1 Tháng',
-      amount: fallbackPrice,
-      receivedAmount: 0,
-      currency: 'USDT',
-      network,
-      tokenContract: USDT_TOKEN_CONTRACTS[network],
-      receivingAddress: OFFICIAL_USDT_WALLETS[network],
-      status: 'PENDING',
-      expiresAt: now + 3600000,
-      createdAt: now,
-      confirmations: 0,
-      requiredConfirmations: network === 'TRC20' ? 19 : network === 'BEP20' ? 15 : 12,
-    };
+    const res = await fetch('/api/payments/orders', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        planId: planKey,
+        network,
+      }),
+    });
 
-    setOrders(prev => [fallbackOrder, ...prev]);
-    setActiveOrder(fallbackOrder);
-    return fallbackOrder;
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.order) {
+      throw new Error(data?.error || `Không thể khởi tạo đơn hàng thanh toán (HTTP ${res.status}).`);
+    }
+
+    const newOrder: PaymentOrderClient = data.order;
+    setOrders(prev => [newOrder, ...prev.filter(o => o.orderId !== newOrder.orderId)]);
+    setActiveOrder(newOrder);
+    return newOrder;
   };
 
   // Submit Transaction Hash for Autonomous Blockchain Verification & Reconciliation
@@ -332,9 +303,13 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
     fromAddress?: string
   ): Promise<{ success: boolean; status: OrderStatus; message: string; order?: PaymentOrderClient }> => {
     try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
       const res = await fetch(`/api/payments/orders/${orderId}/notify-tx`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           txHash,
           fromAddress,
@@ -364,10 +339,11 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
           order: updated,
         };
       }
+      const errData = await res.json().catch(() => null);
       return {
         success: false,
         status: 'VERIFYING',
-        message: 'Máy chủ xác thực blockchain trả về lỗi. Vui lòng thử lại hoặc chờ đối soát.',
+        message: errData?.error || 'Máy chủ xác thực blockchain trả về lỗi. Vui lòng thử lại hoặc chờ đối soát.',
         order: activeOrder || undefined,
       };
     } catch (err: any) {
@@ -384,7 +360,11 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
   // Poll Order Status from Backend
   const pollOrderStatus = useCallback(async (orderId: string): Promise<PaymentOrderClient | null> => {
     try {
-      const res = await fetch(`/api/payments/orders/${orderId}`);
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      if (!token) return null;
+      const res = await fetch(`/api/payments/orders/${orderId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.order) {
@@ -405,7 +385,11 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
 
   const fetchUserOrders = async () => {
     try {
-      const res = await fetch(`/api/payments/admin/orders?userId=${user?.id || ''}`);
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      if (!token) return;
+      const res = await fetch('/api/payments/my-orders', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.orders) {

@@ -76,7 +76,7 @@ describe('Auth, RBAC, VIP Entitlement & IDOR Protection', () => {
     expect(req.isDemo).toBe(false);
   });
 
-  it('should enforce VIP Entitlement from server DB and IGNORE spoofed JWT claims', () => {
+  it('should enforce VIP Entitlement from server DB and IGNORE spoofed JWT claims', async () => {
     // 1. Create a user in DB with FREE tier
     const uniqueId = `USR-VIP-TEST-${Date.now()}`;
     const testUser = {
@@ -121,7 +121,7 @@ describe('Auth, RBAC, VIP Entitlement & IDOR Protection', () => {
     };
 
     const vipGuard = requireVipTier('VIP_TIER_2');
-    vipGuard(req, res, next);
+    await vipGuard(req, res, next);
 
     // Entitlement must be rejected because server DB has FREE tier
     expect(statusCode).toBe(403);
@@ -133,7 +133,7 @@ describe('Auth, RBAC, VIP Entitlement & IDOR Protection', () => {
     nextCalled = false;
     statusCode = 0;
 
-    vipGuard(req, res, next);
+    await vipGuard(req, res, next);
     expect(nextCalled).toBe(true);
     expect(statusCode).toBe(0);
   });

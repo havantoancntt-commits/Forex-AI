@@ -102,6 +102,8 @@ export class InstitutionalPostgresDatabase {
             max: 20,
             idleTimeoutMillis: 30000,
             connectionTimeoutMillis: 5000,
+            query_timeout: 8000,
+            statement_timeout: 8000,
           }
         : {
             host: process.env.PGHOST || 'localhost',
@@ -113,6 +115,8 @@ export class InstitutionalPostgresDatabase {
             max: 20,
             idleTimeoutMillis: 30000,
             connectionTimeoutMillis: 5000,
+            query_timeout: 8000,
+            statement_timeout: 8000,
           };
 
       this.pool = new Pool(config);
@@ -210,7 +214,7 @@ export class InstitutionalPostgresDatabase {
     const client = await this.pool!.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SET LOCAL app.current_user_id = $1', [userId.trim()]);
+      await client.query("SELECT set_config('app.current_user_id', $1, true)", [userId.trim()]);
       const result = await callback(client);
       await client.query('COMMIT');
       return result;

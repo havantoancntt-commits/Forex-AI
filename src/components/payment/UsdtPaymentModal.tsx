@@ -129,9 +129,11 @@ export const UsdtPaymentModal: React.FC = () => {
       setActiveOrder(order);
       setCurrentStep('PAY');
       soundEngine.playOrderPlaced();
-    } catch (e) {
-      console.error(e);
-      setCurrentStep('PAY');
+    } catch (e: any) {
+      setAuditMessage({
+        type: 'error',
+        text: e?.message || 'Không thể khởi tạo đơn thanh toán. Vui lòng đăng nhập và thử lại.',
+      });
     }
   };
 

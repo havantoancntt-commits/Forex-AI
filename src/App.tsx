@@ -1,39 +1,38 @@
 import React, { useState, Suspense, lazy } from 'react';
 import { TradingProvider, useTrading } from './context/TradingContext';
-import { AuthAndPaymentProvider } from './context/AuthAndPaymentContext';
+import { AuthAndPaymentProvider, useAuthAndPayment } from './context/AuthAndPaymentContext';
 import { Header } from './components/common/Header';
 import { TopTickerBar } from './components/common/TopTickerBar';
 import { TopNavRibbon } from './components/common/TopNavRibbon';
 import { BottomNav } from './components/common/BottomNav';
-import { CommandPaletteModal } from './components/common/CommandPaletteModal';
-import { EmergencyStopModal } from './components/common/EmergencyStopModal';
-import { LiveConfirmModal } from './components/common/LiveConfirmModal';
-import { OnboardingModal } from './components/onboarding/OnboardingModal';
-import { MarketClockModal } from './components/markets/MarketClockModal';
-import { GoogleAuthModal } from './components/auth/GoogleAuthModal';
-import { UsdtPaymentModal } from './components/payment/UsdtPaymentModal';
-import { AdminPaymentAuditModal } from './components/payment/AdminPaymentAuditModal';
-import { TermsOfServiceModal } from './components/common/TermsOfServiceModal';
-import { LanguageSelectorModal } from './components/common/LanguageSelectorModal';
-import { DataVaultModal } from './components/common/DataVaultModal';
-import { GlobalShareViralModal } from './components/common/GlobalShareViralModal';
-import { GlobalAppInstallModal } from './components/common/GlobalAppInstallModal';
-import { SystemDiagnosticsModal } from './components/common/SystemDiagnosticsModal';
-import { SmartOrderExecutionModal } from './components/trading/SmartOrderExecutionModal';
 import { InstitutionalFooter } from './components/common/InstitutionalFooter';
-
-// Core Immediate Tabs
 import { DashboardTab } from './components/dashboard/DashboardTab';
-import { MarketsTab } from './components/markets/MarketsTab';
-import { SignalsTab } from './components/signals/SignalsTab';
-import { AutoTradeTab } from './components/autotrade/AutoTradeTab';
-import { PositionsTab } from './components/positions/PositionsTab';
-import { CopilotTab } from './components/copilot/CopilotTab';
-import { JournalTab } from './components/journal/JournalTab';
-import { RiskSettingsTab } from './components/risk/RiskSettingsTab';
-import { BrokerTab } from './components/broker/BrokerTab';
 
-// Code-Split Heavy / Secondary Tabs
+// Code-Split Tabs (Fast initial FCP / TTI)
+const MarketsTab = lazy(() =>
+  import('./components/markets/MarketsTab').then(m => ({ default: m.MarketsTab }))
+);
+const SignalsTab = lazy(() =>
+  import('./components/signals/SignalsTab').then(m => ({ default: m.SignalsTab }))
+);
+const AutoTradeTab = lazy(() =>
+  import('./components/autotrade/AutoTradeTab').then(m => ({ default: m.AutoTradeTab }))
+);
+const PositionsTab = lazy(() =>
+  import('./components/positions/PositionsTab').then(m => ({ default: m.PositionsTab }))
+);
+const CopilotTab = lazy(() =>
+  import('./components/copilot/CopilotTab').then(m => ({ default: m.CopilotTab }))
+);
+const JournalTab = lazy(() =>
+  import('./components/journal/JournalTab').then(m => ({ default: m.JournalTab }))
+);
+const RiskSettingsTab = lazy(() =>
+  import('./components/risk/RiskSettingsTab').then(m => ({ default: m.RiskSettingsTab }))
+);
+const BrokerTab = lazy(() =>
+  import('./components/broker/BrokerTab').then(m => ({ default: m.BrokerTab }))
+);
 const SMCLiquidityRadarTab = lazy(() =>
   import('./components/smc/SMCLiquidityRadarTab').then(m => ({ default: m.SMCLiquidityRadarTab }))
 );
@@ -56,6 +55,53 @@ const AgentWorkspace3DTab = lazy(() =>
   import('./components/agents/AgentWorkspace3DTab').then(m => ({ default: m.AgentWorkspace3DTab }))
 );
 
+// Lazy Modals (Loaded on-demand only when opened)
+const CommandPaletteModal = lazy(() =>
+  import('./components/common/CommandPaletteModal').then(m => ({ default: m.CommandPaletteModal }))
+);
+const EmergencyStopModal = lazy(() =>
+  import('./components/common/EmergencyStopModal').then(m => ({ default: m.EmergencyStopModal }))
+);
+const LiveConfirmModal = lazy(() =>
+  import('./components/common/LiveConfirmModal').then(m => ({ default: m.LiveConfirmModal }))
+);
+const OnboardingModal = lazy(() =>
+  import('./components/onboarding/OnboardingModal').then(m => ({ default: m.OnboardingModal }))
+);
+const MarketClockModal = lazy(() =>
+  import('./components/markets/MarketClockModal').then(m => ({ default: m.MarketClockModal }))
+);
+const GoogleAuthModal = lazy(() =>
+  import('./components/auth/GoogleAuthModal').then(m => ({ default: m.GoogleAuthModal }))
+);
+const UsdtPaymentModal = lazy(() =>
+  import('./components/payment/UsdtPaymentModal').then(m => ({ default: m.UsdtPaymentModal }))
+);
+const AdminPaymentAuditModal = lazy(() =>
+  import('./components/payment/AdminPaymentAuditModal').then(m => ({ default: m.AdminPaymentAuditModal }))
+);
+const TermsOfServiceModal = lazy(() =>
+  import('./components/common/TermsOfServiceModal').then(m => ({ default: m.TermsOfServiceModal }))
+);
+const LanguageSelectorModal = lazy(() =>
+  import('./components/common/LanguageSelectorModal').then(m => ({ default: m.LanguageSelectorModal }))
+);
+const DataVaultModal = lazy(() =>
+  import('./components/common/DataVaultModal').then(m => ({ default: m.DataVaultModal }))
+);
+const GlobalShareViralModal = lazy(() =>
+  import('./components/common/GlobalShareViralModal').then(m => ({ default: m.GlobalShareViralModal }))
+);
+const GlobalAppInstallModal = lazy(() =>
+  import('./components/common/GlobalAppInstallModal').then(m => ({ default: m.GlobalAppInstallModal }))
+);
+const SystemDiagnosticsModal = lazy(() =>
+  import('./components/common/SystemDiagnosticsModal').then(m => ({ default: m.SystemDiagnosticsModal }))
+);
+const SmartOrderExecutionModal = lazy(() =>
+  import('./components/trading/SmartOrderExecutionModal').then(m => ({ default: m.SmartOrderExecutionModal }))
+);
+
 const MainContent: React.FC = () => {
   const {
     activeTab,
@@ -69,10 +115,20 @@ const MainContent: React.FC = () => {
     setIsAppInstallModalOpen,
     isDiagnosticsModalOpen,
     setIsDiagnosticsModalOpen,
+    isEmergencyModalOpen,
+    isLiveConfirmModalOpen,
+    isOnboardingOpen,
+    isMarketClockModalOpen,
     isOrderModalOpen,
     closeOrderModal,
     orderModalConfig,
   } = useTrading();
+  const {
+    isAuthModalOpen,
+    isPaymentModalOpen,
+    isAdminPaymentModalOpen,
+    isTermsModalOpen,
+  } = useAuthAndPayment();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
   const renderActiveTab = () => {
@@ -151,47 +207,63 @@ const MainContent: React.FC = () => {
       {/* 6. Mobile Floating Dock */}
       <BottomNav />
 
-      {/* 6. System Modals */}
-      <CommandPaletteModal
-        isOpen={isCommandPaletteOpen}
-        onClose={() => setIsCommandPaletteOpen(false)}
-      />
-      <EmergencyStopModal />
-      <LiveConfirmModal />
-      <OnboardingModal />
-      <MarketClockModal />
-      <GoogleAuthModal />
-      <UsdtPaymentModal />
-      <AdminPaymentAuditModal />
-      <TermsOfServiceModal />
-      <LanguageSelectorModal
-        isOpen={isLanguageModalOpen}
-        onClose={() => setIsLanguageModalOpen(false)}
-      />
-      <DataVaultModal
-        isOpen={isDataVaultModalOpen}
-        onClose={() => setIsDataVaultModalOpen(false)}
-      />
-      <GlobalShareViralModal
-        isOpen={isGlobalShareModalOpen}
-        onClose={() => setIsGlobalShareModalOpen(false)}
-      />
-      <GlobalAppInstallModal
-        isOpen={isAppInstallModalOpen}
-        onClose={() => setIsAppInstallModalOpen(false)}
-      />
-      <SystemDiagnosticsModal
-        isOpen={isDiagnosticsModalOpen}
-        onClose={() => setIsDiagnosticsModalOpen(false)}
-      />
-      <SmartOrderExecutionModal
-        isOpen={isOrderModalOpen}
-        onClose={closeOrderModal}
-        initialSymbol={orderModalConfig?.symbol}
-        initialType={orderModalConfig?.defaultType}
-        initialLots={orderModalConfig?.defaultLots}
-        sourceSignal={orderModalConfig?.signal}
-      />
+      {/* 7. On-Demand Lazy System Modals */}
+      <Suspense fallback={null}>
+        {isCommandPaletteOpen && (
+          <CommandPaletteModal
+            isOpen={isCommandPaletteOpen}
+            onClose={() => setIsCommandPaletteOpen(false)}
+          />
+        )}
+        {isEmergencyModalOpen && <EmergencyStopModal />}
+        {isLiveConfirmModalOpen && <LiveConfirmModal />}
+        {isOnboardingOpen && <OnboardingModal />}
+        {isMarketClockModalOpen && <MarketClockModal />}
+        {isAuthModalOpen && <GoogleAuthModal />}
+        {isPaymentModalOpen && <UsdtPaymentModal />}
+        {isAdminPaymentModalOpen && <AdminPaymentAuditModal />}
+        {isTermsModalOpen && <TermsOfServiceModal />}
+        {isLanguageModalOpen && (
+          <LanguageSelectorModal
+            isOpen={isLanguageModalOpen}
+            onClose={() => setIsLanguageModalOpen(false)}
+          />
+        )}
+        {isDataVaultModalOpen && (
+          <DataVaultModal
+            isOpen={isDataVaultModalOpen}
+            onClose={() => setIsDataVaultModalOpen(false)}
+          />
+        )}
+        {isGlobalShareModalOpen && (
+          <GlobalShareViralModal
+            isOpen={isGlobalShareModalOpen}
+            onClose={() => setIsGlobalShareModalOpen(false)}
+          />
+        )}
+        {isAppInstallModalOpen && (
+          <GlobalAppInstallModal
+            isOpen={isAppInstallModalOpen}
+            onClose={() => setIsAppInstallModalOpen(false)}
+          />
+        )}
+        {isDiagnosticsModalOpen && (
+          <SystemDiagnosticsModal
+            isOpen={isDiagnosticsModalOpen}
+            onClose={() => setIsDiagnosticsModalOpen(false)}
+          />
+        )}
+        {isOrderModalOpen && (
+          <SmartOrderExecutionModal
+            isOpen={isOrderModalOpen}
+            onClose={closeOrderModal}
+            initialSymbol={orderModalConfig?.symbol}
+            initialType={orderModalConfig?.defaultType}
+            initialLots={orderModalConfig?.defaultLots}
+            sourceSignal={orderModalConfig?.signal}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

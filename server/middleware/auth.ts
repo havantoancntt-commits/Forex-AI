@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAuthToken, UserTokenPayload } from '../security/crypto';
 import { tradingDb } from '../infrastructure/database/tradingDb';
+import { userRepository } from '../infrastructure/database/repositories';
 
 export interface AuthenticatedRequest extends Request {
   user?: UserTokenPayload;
@@ -77,14 +78,20 @@ export function requireVipTier(minTier: 'FREE' | 'VIP_TIER_1' | 'VIP_TIER_2' | '
     INSTITUTIONAL: 3,
   };
 
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     if (!req.user || !req.user.userId) {
       res.status(401).json({ error: 'Authentication required for VIP verification', status: 401 });
       return;
     }
 
-    // Query actual database record server-side (DO NOT TRUST JWT vipTier)
-    const dbUser = tradingDb.getUserById(req.user.userId);
+    // Query authoritative database record server-side (DO NOT TRUST JWT vipTier)
+    let dbUser = null;
+    try {
+      dbUser = await userRepository.findById(req.user.userId);
+    } catch {
+      dbUser = tradingDb.getUserById(req.user.userId) || null;
+    }
+
     const serverSideTier = dbUser?.vipTier || 'FREE';
     const isExpired = dbUser?.vipExpiresAt ? Date.now() > dbUser.vipExpiresAt : false;
     const effectiveTier = isExpired ? 'FREE' : serverSideTier;

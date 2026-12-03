@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import { copyTradingDb } from './db';
 import { copyEngine } from './copyEngine';
 import {
@@ -6,9 +7,22 @@ import {
   CopierSubscription,
   SignalIngestPayload,
 } from './types';
-import { optionalAuth, authenticateUser, requireRole } from '../middleware/auth';
+import { authenticateUser } from '../middleware/auth';
+import { marketDataProvider } from '../domain/market/marketDataProvider';
 
 export const copyTradingRouter = Router();
+
+function sanitizeMasterForPublic(master: MasterTraderRecord): Omit<MasterTraderRecord, 'webhookSecret'> {
+  const { webhookSecret: _redacted, ...publicFields } = master;
+  return publicFields;
+}
+
+function timingSafeSecretEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 /**
  * 1. GET /api/copytrading/masters
@@ -45,7 +59,7 @@ copyTradingRouter.get('/masters', (req, res) => {
     res.json({
       success: true,
       total: masters.length,
-      masters,
+      masters: masters.map(sanitizeMasterForPublic),
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -66,7 +80,7 @@ copyTradingRouter.get('/masters/:id', (req, res) => {
     const activeCopiers = copyTradingDb.getMasterSubscriptions(master.id);
     res.json({
       success: true,
-      master,
+      master: sanitizeMasterForPublic(master),
       activeCopiersCount: activeCopiers.length,
     });
   } catch (error: any) {
@@ -76,10 +90,15 @@ copyTradingRouter.get('/masters/:id', (req, res) => {
 
 /**
  * 3. POST /api/copytrading/masters/register
- * Register Master Profile & generate Webhook Secret & MT4/MT5 bridge configuration
+ * Register Master Profile & generate cryptographic Webhook Secret & MT4/MT5 bridge configuration
  */
-copyTradingRouter.post('/masters/register', (req, res) => {
+copyTradingRouter.post('/masters/register', authenticateUser, (req, res) => {
   try {
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required to register a Master profile.' });
+    }
+
     const {
       name,
       handle,
@@ -97,8 +116,8 @@ copyTradingRouter.post('/masters/register', (req, res) => {
       return res.status(400).json({ error: 'Vui lòng nhập đầy đủ Tên Master và Handle định danh.' });
     }
 
-    const id = `master_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
-    const webhookSecret = `sec_${id}_live_${Math.random().toString(36).substr(2, 10)}`;
+    const id = `master_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const webhookSecret = `sec_${crypto.randomBytes(24).toString('hex')}`;
 
     const newMaster: MasterTraderRecord = {
       id,
@@ -111,7 +130,7 @@ copyTradingRouter.post('/masters/register', (req, res) => {
       verifiedBadge: false,
       tier: 'PRO',
       broker,
-      accountNumberMasked: `${broker.substring(0, 3).toUpperCase()}-****${Math.floor(1000 + Math.random() * 9000)}`,
+      accountNumberMasked: `${broker.substring(0, 3).toUpperCase()}-****${crypto.randomInt(1000, 10000)}`,
       tradingStyle,
       bio: bio || 'Chuyên gia định lượng với hệ thống giao dịch tự động ECN/STP kết nối trực tiếp sàn thanh khoản.',
       establishedDays: 0,
@@ -149,7 +168,7 @@ copyTradingRouter.post('/masters/register', (req, res) => {
 
     res.json({
       success: true,
-      master: newMaster,
+      master: sanitizeMasterForPublic(newMaster),
       bridgeInfo: {
         webhookUrl: `/api/copytrading/masters/${newMaster.id}/webhook`,
         webhookSecret,
@@ -171,10 +190,19 @@ copyTradingRouter.post('/masters/:id/webhook', (req, res) => {
   try {
     const { secret, action, tradeId, symbol, type, lots, price, stopLoss, takeProfit } = req.body;
 
-    if (!secret || !action || !symbol || !price) {
+    if (!secret || typeof secret !== 'string' || !action || !symbol || !price) {
       return res.status(400).json({
         error: 'Missing required parameters: secret, action, symbol, price are required.',
       });
+    }
+
+    // Bind webhook ingestion strictly to the target Master in URL params
+    const targetMaster = copyTradingDb.getMasterById(req.params.id);
+    if (!targetMaster) {
+      return res.status(404).json({ error: 'Target Master Trader not found.' });
+    }
+    if (!timingSafeSecretEqual(targetMaster.webhookSecret, secret)) {
+      return res.status(403).json({ error: 'Forbidden: Invalid webhook secret for specified Master Trader.' });
     }
 
     const payload: SignalIngestPayload = {
@@ -204,11 +232,17 @@ copyTradingRouter.post('/masters/:id/webhook', (req, res) => {
 
 /**
  * 5. GET /api/copytrading/user/dashboard
- * Summary of user's active copy portfolio
+ * Summary of authenticated user's active copy portfolio (IDOR protected)
  */
-copyTradingRouter.get('/user/dashboard', optionalAuth, (req, res) => {
+copyTradingRouter.get('/user/dashboard', authenticateUser, (req, res) => {
   try {
-    const effectiveUserId = (req as any).user?.userId || (req.query.userId as string) || 'usr_default';
+    const authUser = (req as any).user;
+    if (!authUser || !authUser.userId) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    }
+    const requestedUserId = req.query.userId as string | undefined;
+    const effectiveUserId =
+      authUser.role === 'admin' && requestedUserId ? requestedUserId : authUser.userId;
     const subscriptions = copyTradingDb.getUserSubscriptions(effectiveUserId);
     const activePositions = copyTradingDb.getUserCopiedPositions(effectiveUserId);
     const closedHistory = copyTradingDb.getClosedHistory(effectiveUserId, 50);
@@ -315,7 +349,7 @@ copyTradingRouter.post('/user/subscribe', authenticateUser, (req, res) => {
     res.json({
       success: true,
       subscription: sub,
-      master,
+      master: sanitizeMasterForPublic(master),
       message: `Đã kết nối sao chép lệnh thành công từ Master "${master.name}" với số vốn $${Number(allocatedAmountUSD).toLocaleString()} USD! Hệ thống bảo vệ rủi ro ECN đã kích hoạt.`,
     });
   } catch (error: any) {
@@ -396,7 +430,7 @@ copyTradingRouter.get('/user/positions', authenticateUser, (req, res) => {
  */
 copyTradingRouter.post('/user/close-position', authenticateUser, (req, res) => {
   try {
-    const { positionId, exitPrice } = req.body;
+    const { positionId } = req.body;
     const pos = copyTradingDb.getCopiedPosition(positionId);
 
     if (!pos) {
@@ -412,7 +446,14 @@ copyTradingRouter.post('/user/close-position', authenticateUser, (req, res) => {
       return res.status(403).json({ error: 'Unauthorized: Cannot close positions belonging to another trader.' });
     }
 
-    const closed = copyTradingDb.closeCopiedPosition(positionId, exitPrice || pos.currentPrice, 'USER_MANUAL_CLOSE');
+    // Derive authoritative server-side exit quote — NEVER trust client-supplied exitPrice
+    const liveQuote = marketDataProvider.getQuote(pos.symbol, 'LIVE') || marketDataProvider.getQuote(pos.symbol, 'DEMO');
+    const authoritativeExitPrice =
+      liveQuote && liveQuote.bid > 0 && liveQuote.ask > 0
+        ? (pos.type === 'BUY' ? liveQuote.bid : liveQuote.ask)
+        : pos.currentPrice;
+
+    const closed = copyTradingDb.closeCopiedPosition(positionId, authoritativeExitPrice, 'USER_MANUAL_CLOSE');
 
     res.json({
       success: true,
@@ -510,7 +551,7 @@ copyTradingRouter.get('/history', authenticateUser, (req, res) => {
  * 13. POST /api/copytrading/broker-bridge/test
  * Test Master EA Bridge ping
  */
-copyTradingRouter.post('/broker-bridge/test', (req, res) => {
+copyTradingRouter.post('/broker-bridge/test', authenticateUser, (req, res) => {
   const t0 = Date.now();
   try {
     const { broker = 'IC Markets', server = 'ICMarketsSC-Live01', account = '8829104' } = req.body;

@@ -5,7 +5,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { paymentDb } from './db';
-import { NETWORKS, SUBSCRIPTION_PLANS, ORDER_EXPIRATION_MS, WEBHOOK_SECRET } from './config';
+import { NETWORKS, SUBSCRIPTION_PLANS, ORDER_EXPIRATION_MS, getBlockchainWebhookSecret } from './config';
 import { VerificationEngine } from './verificationEngine';
 import { SubscriptionService } from './subscriptionService';
 import { ReconciliationEngine } from './reconciliationEngine';
@@ -124,6 +124,23 @@ paymentRouter.post('/orders', authenticateUser, (req: Request, res: Response) =>
     console.error('[PaymentRoutes] Error creating order:', err);
     res.status(500).json({ error: err.message || 'Failed to create payment order' });
   }
+});
+
+/**
+ * GET /api/payments/my-orders
+ * Fetches authenticated user's own payment orders (strict tenant isolation)
+ */
+paymentRouter.get('/my-orders', authenticateUser, (req: Request, res: Response) => {
+  const authenticatedUser = (req as any).user;
+  if (!authenticatedUser || !authenticatedUser.userId) {
+    return res.status(401).json({ error: 'Unauthorized: Valid authenticated session required.' });
+  }
+  const orders = paymentDb.listOrders({ userId: authenticatedUser.userId, limit: 50 });
+  res.json({
+    success: true,
+    total: orders.length,
+    orders,
+  });
 });
 
 /**
@@ -363,7 +380,12 @@ paymentRouter.post('/blockchain', async (req: Request, res: Response) => {
       if (!rawSignature) {
         return res.status(401).json({ error: 'Missing webhook signature header' });
       }
-      const secret = process.env.BLOCKCHAIN_WEBHOOK_SECRET || WEBHOOK_SECRET;
+      let secret: string;
+      try {
+        secret = getBlockchainWebhookSecret();
+      } catch (cfgErr: any) {
+        return res.status(503).json({ error: cfgErr.message || 'Webhook verification not configured' });
+      }
       const computedHex = crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
       const cleanSig = rawSignature.replace(/^sha256=/, '').trim();
 

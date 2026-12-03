@@ -6,6 +6,8 @@ import {
   LiveCopiedPosition,
   SignalExecutionAudit,
 } from './types';
+import { PAIR_CONFIGS } from '../domain/market/marketDataProvider';
+import { currencyConversionService } from '../domain/market/currencyConversionService';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'copytrading_db.json');
@@ -520,16 +522,25 @@ class CopyTradingDatabase {
     pos.closeTime = Date.now();
     pos.exitReason = exitReason;
 
-    // Calculate final realized PnL
+    // Calculate final realized PnL accurately across Majors, JPY, Gold, Crypto & Cross pairs
     const isBuy = pos.type === 'BUY';
     const priceDiff = isBuy ? closePrice - pos.userEntryPrice : pos.userEntryPrice - closePrice;
-    const isJpy = pos.symbol.includes('JPY');
-    const isGold = pos.symbol.includes('XAU');
-    const pipMult = isJpy ? 100 : isGold ? 10 : 10000;
-    
-    pos.pnlPips = Number((priceDiff * pipMult).toFixed(1));
-    const lotContractSize = isGold ? 100 : 100000;
-    pos.pnlUSD = Number((priceDiff * pos.userLots * lotContractSize).toFixed(2));
+    const cfg = PAIR_CONFIGS[pos.symbol.toUpperCase()];
+    const pipMult = cfg?.pipMultiplier ?? (pos.symbol.includes('JPY') ? 100 : pos.symbol.includes('XAU') ? 10 : 10000);
+    const pipDelta = priceDiff * pipMult;
+    pos.pnlPips = Number(pipDelta.toFixed(1));
+
+    const conv = currencyConversionService.getPipValue(pos.symbol, pos.userLots, 'USD', 'LIVE');
+    if (conv.status === 'AVAILABLE' && conv.pipValue > 0) {
+      pos.pnlUSD = Number((pipDelta * conv.pipValue).toFixed(2));
+    } else if (cfg && cfg.baseAsset === 'USD' && closePrice > 0) {
+      pos.pnlUSD = Number(((priceDiff * pos.userLots * cfg.contractSize) / closePrice).toFixed(2));
+    } else if (cfg && cfg.quoteAsset === 'USD') {
+      pos.pnlUSD = Number((priceDiff * pos.userLots * cfg.contractSize).toFixed(2));
+    } else {
+      const lotContractSize = cfg?.contractSize ?? (pos.symbol.includes('XAU') ? 100 : 100000);
+      pos.pnlUSD = Number((priceDiff * pos.userLots * lotContractSize).toFixed(2));
+    }
 
     // Move to history
     this.data.closedPositionsHistory.unshift({ ...pos });

@@ -73,10 +73,12 @@ export const AdminPaymentAuditModal: React.FC = () => {
   const fetchAdminData = useCallback(async () => {
     setIsLoading(true);
     try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const [statsRes, ordersRes, logsRes] = await Promise.all([
-        fetch('/api/payments/admin/stats'),
-        fetch('/api/payments/admin/orders?limit=150'),
-        fetch('/api/payments/admin/logs?limit=50'),
+        fetch('/api/payments/admin/stats', { headers }),
+        fetch('/api/payments/admin/orders?limit=150', { headers }),
+        fetch('/api/payments/admin/logs?limit=50', { headers }),
       ]);
 
       if (statsRes.ok) {
@@ -113,7 +115,9 @@ export const AdminPaymentAuditModal: React.FC = () => {
     soundEngine.playTick();
 
     try {
-      const res = await fetch('/api/payments/admin/reconcile', { method: 'POST' });
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch('/api/payments/admin/reconcile', { method: 'POST', headers });
       if (res.ok) {
         const data = await res.json();
         setReconcileReport(data.report);
@@ -130,9 +134,13 @@ export const AdminPaymentAuditModal: React.FC = () => {
 
   const handleOrderAction = async (orderId: string, action: 'APPROVE_VIP' | 'MARK_REFUNDED' | 'REJECT' | 'REVERIFY') => {
     try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
       const res = await fetch(`/api/payments/admin/orders/${orderId}/action`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ action, notes: `Manual action ${action} by Admin` }),
       });
 

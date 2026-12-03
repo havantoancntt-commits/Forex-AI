@@ -159,11 +159,22 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
   const [simPrice, setSimPrice] = useState<number>(2648.50);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
 
+  const getAuthHeaders = useCallback((withJson = false): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (withJson) headers['Content-Type'] = 'application/json';
+    const token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  }, []);
+
   // Fetch Master Traders & Dashboard Data from Real Database API
   const fetchData = useCallback(async (showRefreshing = false) => {
     if (showRefreshing) setIsRefreshing(true);
     try {
-      // 1. Fetch masters
+      const authHeaders = getAuthHeaders(false);
+      const hasToken = Boolean(authHeaders['Authorization']);
+
+      // 1. Fetch public masters
       const mastersRes = await fetch(`/api/copytrading/masters?sort=${sortBy}`);
       if (mastersRes.ok) {
         const mastersData = await mastersRes.json();
@@ -172,13 +183,22 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
         }
       }
 
-      // 2. Fetch user dashboard
-      const dashRes = await fetch('/api/copytrading/user/dashboard?userId=usr_default');
-      if (dashRes.ok) {
-        const dashData = await dashRes.json();
-        if (dashData.stats) setStats(dashData.stats);
-        if (dashData.subscriptions) setSubscriptions(dashData.subscriptions);
-        if (dashData.activePositions) setActivePositions(dashData.activePositions);
+      // 2. Fetch authenticated user dashboard & closed history
+      if (hasToken) {
+        const [dashRes, histRes] = await Promise.all([
+          fetch('/api/copytrading/user/dashboard', { headers: authHeaders }),
+          fetch('/api/copytrading/history?limit=30', { headers: authHeaders }),
+        ]);
+        if (dashRes.ok) {
+          const dashData = await dashRes.json();
+          if (dashData.stats) setStats(dashData.stats);
+          if (dashData.subscriptions) setSubscriptions(dashData.subscriptions);
+          if (dashData.activePositions) setActivePositions(dashData.activePositions);
+        }
+        if (histRes.ok) {
+          const histData = await histRes.json();
+          if (histData.history) setClosedHistory(histData.history);
+        }
       }
 
       // 3. Fetch signal stream
@@ -187,27 +207,21 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
         const streamData = await streamRes.json();
         if (streamData.audits) setSignalAudits(streamData.audits);
       }
-
-      // 4. Fetch closed history
-      const histRes = await fetch('/api/copytrading/history?userId=usr_default&limit=30');
-      if (histRes.ok) {
-        const histData = await histRes.json();
-        if (histData.history) setClosedHistory(histData.history);
-      }
     } catch (err) {
       console.error('Error fetching copy trading data:', err);
     } finally {
       setIsLoading(false);
       if (showRefreshing) setIsRefreshing(false);
     }
-  }, [sortBy]);
+  }, [sortBy, getAuthHeaders]);
 
   // Initial load and periodic refresh
   useEffect(() => {
     fetchData();
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       fetchData();
-    }, 4000);
+    }, 6000);
     return () => clearInterval(interval);
   }, [fetchData]);
 
@@ -251,9 +265,8 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
     try {
       const res = await fetch('/api/copytrading/user/subscribe', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
-          userId: 'usr_default',
           masterId: copyModalMaster.id,
           allocatedAmountUSD: allocateAmount,
           copyMode,
@@ -274,8 +287,8 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
         setCopyModalMaster(null);
         await fetchData();
       } else {
-        const err = await res.json();
-        addAuditLog(err.error || 'Lỗi khi kích hoạt sao chép.', 'danger');
+        const err = await res.json().catch(() => ({}));
+        addAuditLog(err.error || 'Vui lòng đăng nhập để kích hoạt sao chép.', 'danger');
       }
     } catch (e: any) {
       addAuditLog(`Lỗi kết nối sao chép: ${e.message}`, 'danger');
@@ -285,17 +298,12 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
   };
 
   // Handle Unsubscribe / Stop Copying
-  const handleUnsubscribe = async (masterId: string, masterName: string) => {
-    if (!window.confirm(`Bạn có chắc chắn muốn dừng sao chép Master "${masterName}"? Toàn bộ vị thế sao chép liên quan sẽ được đóng và hoàn vốn về số dư.`)) {
-      return;
-    }
-
+  const handleUnsubscribe = async (masterId: string, _masterName: string) => {
     try {
       const res = await fetch('/api/copytrading/user/unsubscribe', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
-          userId: 'usr_default',
           masterId,
           closeOpenPositions: true,
         }),
@@ -304,8 +312,11 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         addAuditLog(data.message, 'info');
-        playNotificationSound('info');
+        playNotificationSound('alert');
         await fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addAuditLog(err.error || 'Không thể dừng sao chép.', 'danger');
       }
     } catch (e: any) {
       addAuditLog(`Lỗi khi dừng sao chép: ${e.message}`, 'danger');
@@ -313,11 +324,11 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
   };
 
   // Handle Close Single Copied Position
-  const handleClosePosition = async (posId: string, symbol: string) => {
+  const handleClosePosition = async (posId: string, _symbol: string) => {
     try {
       const res = await fetch('/api/copytrading/user/close-position', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({ positionId: posId }),
       });
 
@@ -326,6 +337,9 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
         addAuditLog(data.message, 'success');
         playNotificationSound('success');
         await fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addAuditLog(err.error || 'Không thể đóng vị thế sao chép.', 'danger');
       }
     } catch (e: any) {
       addAuditLog(`Lỗi khi đóng lệnh: ${e.message}`, 'danger');
@@ -337,16 +351,19 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
     try {
       const res = await fetch('/api/copytrading/user/emergency-detach-all', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: 'usr_default' }),
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({}),
       });
 
       if (res.ok) {
         const data = await res.json();
-        addAuditLog(data.message, 'warning');
-        playNotificationSound('danger');
+        addAuditLog(data.message, 'warn');
+        playNotificationSound('halt');
         setIsEmergencyModalOpen(false);
         await fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addAuditLog(err.error || 'Cần đăng nhập để ngắt kết nối khẩn cấp.', 'danger');
       }
     } catch (e: any) {
       addAuditLog(`Lỗi ngắt kết nối khẩn cấp: ${e.message}`, 'danger');
@@ -357,7 +374,7 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
   const handleRegisterMaster = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regName.trim() || !regHandle.trim()) {
-      alert('Vui lòng nhập Tên Master và Handle định danh!');
+      addAuditLog('Vui lòng nhập Tên Master và Handle định danh!', 'warn');
       return;
     }
 
@@ -365,7 +382,7 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
     try {
       const res = await fetch('/api/copytrading/masters/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           name: regName.trim(),
           handle: regHandle.trim(),
@@ -383,6 +400,9 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
         addAuditLog(data.message, 'success');
         playNotificationSound('success');
         await fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addAuditLog(err.error || 'Vui lòng đăng nhập để đăng ký hồ sơ Master.', 'danger');
       }
     } catch (e: any) {
       addAuditLog(`Lỗi đăng ký Master: ${e.message}`, 'danger');
@@ -391,19 +411,22 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
     }
   };
 
-  // Handle Signal Ingest Simulator
+  // Handle Signal Ingest Webhook Test (uses only owner's registered Master secret from current session)
   const handleFireSimulatedSignal = async () => {
-    const defaultMaster = masters[0];
-    if (!defaultMaster) return;
+    const ownedMaster = registeredResult?.master;
+    const ownedSecret = registeredResult?.bridgeInfo?.webhookSecret;
+    if (!ownedMaster || !ownedSecret) {
+      addAuditLog('Vui lòng đăng ký Master Bridge của bạn ở tab "Register Master" để nhận Webhook Secret test tín hiệu.', 'warn');
+      return;
+    }
 
     setIsSimulating(true);
     try {
-      const secret = defaultMaster.webhookSecret || 'sec_smc_alpha_bridge_live_8921';
-      const res = await fetch(`/api/copytrading/masters/${defaultMaster.id}/webhook`, {
+      const res = await fetch(`/api/copytrading/masters/${ownedMaster.id}/webhook`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          secret,
+          secret: ownedSecret,
           action: simAction,
           symbol: simSymbol,
           type: simType,
@@ -416,9 +439,12 @@ export const CopyTradingMarketplaceTab: React.FC = () => {
 
       if (res.ok) {
         const data = await res.json();
-        addAuditLog(`Tín hiệu ${simAction} ${simSymbol} từ ${defaultMaster.name} đã được sao chép tới ${data.executedCount} copiers!`, 'success');
+        addAuditLog(`Tín hiệu ${simAction} ${simSymbol} từ ${ownedMaster.name} đã được sao chép tới ${data.executedCount} copiers!`, 'success');
         playNotificationSound('success');
         await fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addAuditLog(err.error || 'Webhook từ chối tín hiệu.', 'danger');
       }
     } catch (e: any) {
       addAuditLog(`Lỗi bắn tín hiệu: ${e.message}`, 'danger');

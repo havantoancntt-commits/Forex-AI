@@ -100,6 +100,7 @@ export class InstitutionalOrderService extends EventEmitter {
   private ordersById = new Map<string, OrderRecord>();
   private ordersByIdempotencyKey = new Map<string, OrderRecord>();
   private ordersByReference = new Map<string, OrderRecord>();
+  private readonly MAX_ORDER_RECORDS = 5000;
   private snapshotVersion = 1;
 
   constructor() {
@@ -148,6 +149,18 @@ export class InstitutionalOrderService extends EventEmitter {
     this.ordersByReference.set(record.orderReference, record);
     if (record.idempotencyKey) {
       this.ordersByIdempotencyKey.set(record.idempotencyKey, record);
+    }
+    while (this.ordersById.size > this.MAX_ORDER_RECORDS) {
+      const oldestKey = this.ordersById.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = this.ordersById.get(oldestKey);
+      this.ordersById.delete(oldestKey);
+      if (oldest) {
+        this.ordersByReference.delete(oldest.orderReference);
+        if (oldest.idempotencyKey) {
+          this.ordersByIdempotencyKey.delete(oldest.idempotencyKey);
+        }
+      }
     }
     return record;
   }
@@ -262,6 +275,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: `Unsupported trading symbol: ${symbol || 'UNDEFINED'}`,
         rejectionCode: 'INVALID_SYMBOL',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -276,6 +290,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: `Invalid lot size: ${req.lots}. Lots must be a positive number.`,
         rejectionCode: 'INVALID_LOT_SIZE',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -290,6 +305,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: `Lot size ${req.lots} for ${symbol} must be between ${config.minLot} and ${config.maxLot}.`,
         rejectionCode: 'INVALID_VOLUME',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -305,6 +321,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: `Lot size ${req.lots} for ${symbol} must increment in steps of ${config.lotStep}.`,
         rejectionCode: 'INVALID_LOT_STEP',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -320,6 +337,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: `Order type '${effectiveOrderType}' is not enabled yet because a live pending limit/stop order book is not connected. Use MARKET execution.`,
         rejectionCode: 'UNSUPPORTED_ORDER_TYPE',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -328,6 +346,7 @@ export class InstitutionalOrderService extends EventEmitter {
     if (isLive) {
       // 1a. User identity verification & no demo/unauthenticated users in live
       if (req.isDemoUser || !req.userId || req.userId === 'USR-DEFAULT-TRADER' || req.accountId === 'ACC-DEFAULT') {
+        transitionState('REJECTED', 'Demo or unauthenticated session blocked from live execution');
         const res: OrderExecutionResult = {
           success: false,
           orderId,
@@ -336,6 +355,7 @@ export class InstitutionalOrderService extends EventEmitter {
           error: 'Live Execution Prohibited: Demo or unauthenticated sessions cannot execute live institutional orders.',
           rejectionCode: 'DEMO_USER_PROHIBITED',
         };
+        this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
         if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
@@ -343,6 +363,7 @@ export class InstitutionalOrderService extends EventEmitter {
       try {
         ProductionTruthPolicy.assertAuthoritativeIdentity(req.userId, req.accountId);
       } catch (err: any) {
+        transitionState('REJECTED', err.message);
         const res: OrderExecutionResult = {
           success: false,
           orderId,
@@ -351,12 +372,14 @@ export class InstitutionalOrderService extends EventEmitter {
           error: `Live Execution Prohibited: ${err.message}`,
           rejectionCode: 'INVALID_IDENTITY',
         };
+        this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
         if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
 
       // 1b. Explicit Live Confirmation
       if (req.liveConfirmation !== true) {
+        transitionState('REJECTED', 'Live confirmation required');
         const res: OrderExecutionResult = {
           success: false,
           orderId,
@@ -365,6 +388,7 @@ export class InstitutionalOrderService extends EventEmitter {
           error: 'Live Execution Requires Explicit Confirmation: Please confirm execution of real-capital live order.',
           rejectionCode: 'LIVE_CONFIRMATION_REQUIRED',
         };
+        this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
         if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
@@ -372,6 +396,7 @@ export class InstitutionalOrderService extends EventEmitter {
       // 1c. Verified Active Broker Connection
       const hasBroker = brokerManager.hasActiveLiveBroker(req.userId);
       if (!hasBroker) {
+        transitionState('REJECTED', 'Broker not connected');
         const res: OrderExecutionResult = {
           success: false,
           orderId,
@@ -380,6 +405,7 @@ export class InstitutionalOrderService extends EventEmitter {
           error: 'Broker Not Connected: Live trading requires an active, verified institutional broker connection.',
           rejectionCode: 'BROKER_NOT_CONNECTED',
         };
+        this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
         if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
         return res;
       }
@@ -387,6 +413,7 @@ export class InstitutionalOrderService extends EventEmitter {
 
     // 1d. Broker Reconciliation Safety Lock Check
     if (req.accountId && brokerReconciliationEngine.isAccountLocked(req.accountId)) {
+      transitionState('REJECTED', 'Reconciliation safety lock engaged');
       const res: OrderExecutionResult = {
         success: false,
         orderId,
@@ -395,6 +422,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: `SAFETY_LOCK_ENGAGED: Account ${req.accountId} is locked by Broker Reconciliation Engine due to detected state desynchronization. Order execution blocked for financial safety.`,
         rejectionCode: 'RECONCILIATION_LOCK_ENGAGED',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -424,6 +452,7 @@ export class InstitutionalOrderService extends EventEmitter {
         rejectionCode: riskCheck.rejectionCode,
         riskAssessment: riskCheck,
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -515,9 +544,9 @@ export class InstitutionalOrderService extends EventEmitter {
     );
 
     const positionId = generateUuid();
-    const initialCommission = parseFloat((-this.commissionPerLot * req.lots).toFixed(2));
 
     if (isProduction() && (!req.userId || req.userId.trim() === '')) {
+      transitionState('REJECTED', 'Authentication required in production');
       const res: OrderExecutionResult = {
         success: false,
         orderId,
@@ -526,6 +555,7 @@ export class InstitutionalOrderService extends EventEmitter {
         error: 'AUTHENTICATION_REQUIRED: Order execution requires an authenticated user identity in production.',
         rejectionCode: 'AUTHENTICATION_REQUIRED',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -718,15 +748,17 @@ export class InstitutionalOrderService extends EventEmitter {
     }
     transitionState('ACKNOWLEDGED', 'Execution acknowledged', 'ORDER_ACCEPTED');
 
+    const initialCommission = parseFloat((-this.commissionPerLot * effectiveFilledLots).toFixed(2));
+
     const newPosition: StoredPosition = {
       id: positionId,
       userId: effectiveUserId,
       accountId: effectiveAccountId,
       symbol,
       type: req.type,
-      lots: req.lots,
-      openPrice: executionPrice,
-      currentPrice: executionPrice,
+      lots: effectiveFilledLots,
+      openPrice: effectiveFillPrice,
+      currentPrice: effectiveFillPrice,
       stopLoss: req.stopLoss || 0,
       takeProfit: req.takeProfit || 0,
       takeProfit2: req.takeProfit2,
@@ -777,14 +809,14 @@ export class InstitutionalOrderService extends EventEmitter {
           );
           const dbTradingAccountId = accRes.rows.length > 0 ? accRes.rows[0].id : effectiveAccountId;
 
-          // Insert order record with strict UUID, idempotency key, and status FILLED
+          // Insert order record with strict UUID, idempotency key, and authoritative fill values
           await client.query(
             `INSERT INTO orders (
               id, idempotency_key, user_id, trading_account_id, symbol, side, order_type,
               lots, requested_price, execution_price, filled_lots, status, broker_order_id, created_at, updated_at
             ) VALUES (
               $1, $2, $3, $4, $5, $6, 'MARKET',
-              $7, $8, $8, $7, 'FILLED', $9, NOW(), NOW()
+              $7, $8, $9, $10, 'FILLED', $11, NOW(), NOW()
             )`,
             [
               orderId,
@@ -795,11 +827,13 @@ export class InstitutionalOrderService extends EventEmitter {
               req.type,
               req.lots,
               executionPrice,
+              effectiveFillPrice,
+              effectiveFilledLots,
               brokerOrderId || null,
             ]
           );
 
-          // Insert position record matching PostgreSQL schema
+          // Insert position record matching PostgreSQL schema with authoritative fill values
           await client.query(
             `INSERT INTO positions (
               id, user_id, trading_account_id, order_id, symbol, side, lots,
@@ -819,8 +853,8 @@ export class InstitutionalOrderService extends EventEmitter {
               orderId,
               symbol,
               req.type,
-              req.lots,
-              executionPrice,
+              effectiveFilledLots,
+              effectiveFillPrice,
               req.stopLoss || null,
               req.takeProfit || null,
               req.takeProfit2 || null,
@@ -838,7 +872,7 @@ export class InstitutionalOrderService extends EventEmitter {
           await client.query(
             `INSERT INTO audit_logs (id, user_id, action, target_type, target_id, level, payload, created_at)
              VALUES (gen_random_uuid(), $1, 'ORDER_EXECUTED', 'ORDER', $2, 'INFO', $3, NOW())`,
-            [req.userId, orderId, JSON.stringify({ symbol, lots: req.lots, price: executionPrice, mode: accountMode })]
+            [req.userId, orderId, JSON.stringify({ symbol, lots: effectiveFilledLots, price: effectiveFillPrice, mode: accountMode })]
           );
         });
       } catch (err: any) {
@@ -953,12 +987,13 @@ export class InstitutionalOrderService extends EventEmitter {
 
       const pos = positions[posIndex];
 
-      // P0 Financial Security: Strict position ownership verification
+      // P0 Financial Security: Strict position ownership verification (legacy system exemption strictly disabled in production)
       const isLegacySystemOwned =
-        !pos.userId ||
-        pos.userId === 'USR-DEFAULT-TRADER' ||
-        pos.userId === 'USR-LOCAL-TEST' ||
-        pos.userId === 'default_user';
+        !isProduction() &&
+        (!pos.userId ||
+          pos.userId === 'USR-DEFAULT-TRADER' ||
+          pos.userId === 'USR-LOCAL-TEST' ||
+          pos.userId === 'default_user');
       if (requestingUserId && !isLegacySystemOwned && pos.userId !== requestingUserId && !isAdmin) {
         return {
           success: false,
@@ -986,6 +1021,12 @@ export class InstitutionalOrderService extends EventEmitter {
 
       const conv = currencyConversionService.getPipValue(pos.symbol, closingLots, 'USD', dataMode);
       const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(pos.symbol, closingLots, dataMode);
+      if (dataMode === 'LIVE' && pipVal <= 0) {
+        return {
+          success: false,
+          error: `FX_CONVERSION_UNAVAILABLE: Cannot close LIVE ${pos.symbol} position because authoritative USD conversion rate is unavailable.`,
+        };
+      }
       const grossPnl = parseFloat((pipDelta * (pipVal / closingLots) * closingLots).toFixed(2));
       const closingCommission = parseFloat((-this.commissionPerLot * closingLots).toFixed(2));
       const netPnl = parseFloat((grossPnl + closingCommission + pos.swap).toFixed(2));
@@ -1184,12 +1225,13 @@ export class InstitutionalOrderService extends EventEmitter {
 
     const pos = positions[posIndex];
 
-    // Strict ownership verification
+    // Strict ownership verification (legacy system exemption strictly disabled in production)
     const isLegacySystemOwned =
-      !pos.userId ||
-      pos.userId === 'USR-DEFAULT-TRADER' ||
-      pos.userId === 'USR-LOCAL-TEST' ||
-      pos.userId === 'default_user';
+      !isProduction() &&
+      (!pos.userId ||
+        pos.userId === 'USR-DEFAULT-TRADER' ||
+        pos.userId === 'USR-LOCAL-TEST' ||
+        pos.userId === 'default_user');
     if (requestingUserId && !isLegacySystemOwned && pos.userId !== requestingUserId && !isAdmin) {
       return {
         success: false,
@@ -1331,6 +1373,7 @@ export class InstitutionalOrderService extends EventEmitter {
 
       const conv = currencyConversionService.getPipValue(pos.symbol, pos.lots, 'USD', dataMode);
       const pipVal = conv.pipValue > 0 ? conv.pipValue : marketDataProvider.getPipValueInUSD(pos.symbol, pos.lots, dataMode);
+      if (dataMode === 'LIVE' && pipVal <= 0) continue;
       const grossPnl = parseFloat((pipDelta * (pipVal / pos.lots) * pos.lots).toFixed(2));
       pos.pnl = parseFloat((grossPnl + pos.commission + pos.swap).toFixed(2));
       pos.pnlPips = parseFloat(pipDelta.toFixed(1));
@@ -1443,7 +1486,12 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     if (record) {
-      if (params.userId && !params.isAdmin && record.userId !== params.userId && !record.userId.startsWith('USR-LOCAL')) {
+      if (
+        params.userId &&
+        !params.isAdmin &&
+        record.userId !== params.userId &&
+        (isProduction() || !record.userId.startsWith('USR-LOCAL'))
+      ) {
         return { found: false, source: 'NOT_FOUND' };
       }
       const position = record.positionId

@@ -84,7 +84,7 @@ export class CurrencyConversionService {
           quoteCurrency,
           accountCurrency,
           isRateEstimated: false,
-          status: mode === 'LIVE' ? 'DATA_UNAVAILABLE' : 'AVAILABLE',
+          status: 'DATA_UNAVAILABLE',
         };
       }
 
@@ -259,8 +259,38 @@ export class CurrencyConversionService {
     const finalPipValue = parseFloat((conv1Lot.pipValue * finalLots).toFixed(2));
     const effectiveRiskUSD = parseFloat((stopDistancePips * finalPipValue).toFixed(2));
 
-    // Calculate required margin
-    const notionalUSD = finalLots * config.contractSize * entryPrice;
+    // Calculate required margin in account currency (USD):
+    // - quoteAsset === USD (e.g. EURUSD, XAUUSD, BTCUSD): notionalUSD = lots * contractSize * entryPrice
+    // - baseAsset === USD (e.g. USDJPY, USDCAD, USDCHF): notionalUSD = lots * contractSize
+    // - Cross pairs (e.g. EURGBP, EURJPY): notionalUSD = lots * contractSize * baseToUsdRate
+    let notionalUSD = 0;
+    if (config.quoteAsset === accountCurrency) {
+      notionalUSD = finalLots * config.contractSize * entryPrice;
+    } else if (config.baseAsset === accountCurrency) {
+      notionalUSD = finalLots * config.contractSize;
+    } else {
+      const baseBridge = marketDataProvider.getQuote(`${config.baseAsset}${accountCurrency}`, mode);
+      if (baseBridge && baseBridge.mid > 0) {
+        notionalUSD = finalLots * config.contractSize * baseBridge.mid;
+      } else {
+        const invBaseBridge = marketDataProvider.getQuote(`${accountCurrency}${config.baseAsset}`, mode);
+        if (!invBaseBridge || invBaseBridge.mid <= 0) {
+          return {
+            lots: 0,
+            riskAmountUSD: riskAmount,
+            stopDistancePips,
+            pipValueUSD: finalPipValue,
+            requiredMarginUSD: 0,
+            marginLevelAfterTrade: 0,
+            isValid: false,
+            errorCode: 'CONVERSION_RATE_UNAVAILABLE',
+            errorMessage: `Cannot determine base-to-${accountCurrency} margin conversion rate for ${symbol} in ${mode} mode.`,
+          };
+        }
+        notionalUSD = (finalLots * config.contractSize) / invBaseBridge.mid;
+      }
+    }
+
     const requiredMargin = parseFloat((notionalUSD / Math.max(1, leverage)).toFixed(2));
     const marginLevel = requiredMargin > 0 ? parseFloat(((accountBalance / requiredMargin) * 100).toFixed(2)) : 9999;
 

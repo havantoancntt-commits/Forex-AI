@@ -55,6 +55,64 @@ export class InstitutionalUserRepository {
     return newUser;
   }
 
+  private async enrichPostgresUser(row: any): Promise<UserProfile> {
+    let role: UserProfile['role'] = 'trader';
+    let vipTier: UserProfile['vipTier'] = 'FREE';
+    let vipExpiresAt: number | undefined;
+
+    try {
+      const roleRes = await postgresBridge.query(
+        'SELECT role_id FROM user_roles WHERE user_id = $1 LIMIT 1',
+        [row.id]
+      );
+      if (roleRes.rows.length > 0 && roleRes.rows[0].role_id) {
+        role = roleRes.rows[0].role_id as UserProfile['role'];
+      }
+    } catch {
+      // ignore if user_roles row not present
+    }
+
+    try {
+      const subRes = await postgresBridge.query(
+        `SELECT p.tier, EXTRACT(EPOCH FROM s.current_period_end)*1000 AS "expiresMs"
+         FROM subscriptions s
+         JOIN plans p ON s.plan_id = p.id
+         WHERE s.user_id = $1 AND s.status = 'ACTIVE' AND s.current_period_end > NOW()
+         ORDER BY s.current_period_end DESC
+         LIMIT 1`,
+        [row.id]
+      );
+      if (subRes.rows.length > 0 && subRes.rows[0].tier) {
+        vipTier = subRes.rows[0].tier as UserProfile['vipTier'];
+        vipExpiresAt = Number(subRes.rows[0].expiresMs || 0) || undefined;
+      }
+    } catch {
+      // Fallback safely to local projection if subscriptions join unavailable
+    }
+
+    const localMatch = tradingDb.getUserById(row.id);
+    if (localMatch) {
+      if (vipTier === 'FREE' && localMatch.vipTier !== 'FREE') {
+        vipTier = localMatch.vipTier;
+        vipExpiresAt = localMatch.vipExpiresAt;
+      }
+      if (role === 'trader' && localMatch.role !== 'trader') {
+        role = localMatch.role;
+      }
+    }
+
+    return {
+      id: row.id,
+      email: row.email,
+      fullName: row.fullName,
+      passwordHash: row.passwordHash,
+      role,
+      vipTier,
+      vipExpiresAt,
+      createdAt: Date.now(),
+    };
+  }
+
   public async findByEmail(email: string): Promise<UserProfile | null> {
     const formattedEmail = email.toLowerCase().trim();
     if (postgresBridge.isPostgresActive()) {
@@ -64,16 +122,7 @@ export class InstitutionalUserRepository {
           [formattedEmail]
         );
         if (res.rows.length > 0) {
-          const row = res.rows[0];
-          return {
-            id: row.id,
-            email: row.email,
-            fullName: row.fullName,
-            passwordHash: row.passwordHash,
-            role: 'trader',
-            vipTier: 'FREE',
-            createdAt: Date.now(),
-          };
+          return this.enrichPostgresUser(res.rows[0]);
         }
         return null;
       } catch (err: any) {
@@ -96,16 +145,7 @@ export class InstitutionalUserRepository {
           [userId]
         );
         if (res.rows.length > 0) {
-          const row = res.rows[0];
-          return {
-            id: row.id,
-            email: row.email,
-            fullName: row.fullName,
-            passwordHash: row.passwordHash,
-            role: 'trader',
-            vipTier: 'FREE',
-            createdAt: Date.now(),
-          };
+          return this.enrichPostgresUser(res.rows[0]);
         }
         return null;
       } catch (err: any) {
@@ -122,6 +162,8 @@ export class InstitutionalUserRepository {
 }
 
 export class InstitutionalPositionRepository {
+  private static readonly UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
   public async getOpenPositions(userId?: string): Promise<StoredPosition[]> {
     if (postgresBridge.isPostgresActive()) {
       try {
@@ -135,7 +177,8 @@ export class InstitutionalPositionRepository {
                     strategy_name as "strategyName", signal_id as "signalId"
              FROM positions
              WHERE user_id = $1 AND status = 'OPEN'
-             ORDER BY open_time DESC`
+             ORDER BY open_time DESC
+             LIMIT 200`
           : `SELECT id, user_id as "userId", trading_account_id as "accountId", symbol, side as "type", lots,
                     open_price as "openPrice", current_price as "currentPrice", stop_loss as "stopLoss",
                     take_profit as "takeProfit", take_profit_2 as "takeProfit2", take_profit_3 as "takeProfit3",
@@ -145,9 +188,11 @@ export class InstitutionalPositionRepository {
                     strategy_name as "strategyName", signal_id as "signalId"
              FROM positions
              WHERE status = 'OPEN'
-             ORDER BY open_time DESC`;
-        const params = userId ? [userId] : [];
-        const res: QueryResult = await postgresBridge.query(queryText, params);
+             ORDER BY open_time DESC
+             LIMIT 200`;
+        const res: QueryResult = userId
+          ? await postgresBridge.withUserTransaction(userId, client => client.query(queryText, [userId]))
+          : await postgresBridge.query(queryText, []);
         return res.rows.map(r => ({
           ...r,
           openTime: Number(r.openTime),
@@ -181,40 +226,45 @@ export class InstitutionalPositionRepository {
     }
     if (postgresBridge.isPostgresActive() && effectiveUserId) {
       try {
-        await postgresBridge.query(
-          `INSERT INTO positions (
-            id, user_id, symbol, side, lots, open_price, current_price,
-            stop_loss, take_profit, trailing_stop_active, trailing_stop_pips,
-            is_break_even, floating_pnl, pnl_pips, commission, swap, status, strategy_name, open_time
-          ) VALUES (
-            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'OPEN', $16, TO_TIMESTAMP($17 / 1000.0)
-          ) ON CONFLICT (id) DO UPDATE SET
-            current_price = EXCLUDED.current_price,
-            floating_pnl = EXCLUDED.floating_pnl,
-            pnl_pips = EXCLUDED.pnl_pips,
-            stop_loss = EXCLUDED.stop_loss,
-            take_profit = EXCLUDED.take_profit,
-            is_break_even = EXCLUDED.is_break_even,
-            updated_at = NOW()`,
-          [
-            effectiveUserId,
-            pos.symbol,
-            pos.type,
-            pos.lots,
-            pos.openPrice,
-            pos.currentPrice,
-            pos.stopLoss,
-            pos.takeProfit,
-            pos.trailingStopActive,
-            pos.trailingStopPips || 15,
-            pos.isBreakEven,
-            pos.pnl,
-            pos.pnlPips,
-            pos.commission,
-            pos.swap,
-            pos.strategyName || 'Quantitative Strategy',
-            pos.openTime,
-          ]
+        const positionUuid =
+          pos.id && InstitutionalPositionRepository.UUID_REGEX.test(pos.id) ? pos.id : crypto.randomUUID();
+        await postgresBridge.withUserTransaction(effectiveUserId, client =>
+          client.query(
+            `INSERT INTO positions (
+              id, user_id, symbol, side, lots, open_price, current_price,
+              stop_loss, take_profit, trailing_stop_active, trailing_stop_pips,
+              is_break_even, floating_pnl, pnl_pips, commission, swap, status, strategy_name, open_time
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'OPEN', $17, TO_TIMESTAMP($18 / 1000.0)
+            ) ON CONFLICT (id) DO UPDATE SET
+              current_price = EXCLUDED.current_price,
+              floating_pnl = EXCLUDED.floating_pnl,
+              pnl_pips = EXCLUDED.pnl_pips,
+              stop_loss = EXCLUDED.stop_loss,
+              take_profit = EXCLUDED.take_profit,
+              is_break_even = EXCLUDED.is_break_even,
+              updated_at = NOW()`,
+            [
+              positionUuid,
+              effectiveUserId,
+              pos.symbol,
+              pos.type,
+              pos.lots,
+              pos.openPrice,
+              pos.currentPrice,
+              pos.stopLoss,
+              pos.takeProfit,
+              pos.trailingStopActive,
+              pos.trailingStopPips || 15,
+              pos.isBreakEven,
+              pos.pnl,
+              pos.pnlPips,
+              pos.commission,
+              pos.swap,
+              pos.strategyName || 'Quantitative Strategy',
+              pos.openTime,
+            ]
+          )
         );
         // In production, PostgreSQL is the ONLY authoritative source of truth. No dual-write.
         if (isProduction()) return;
@@ -246,7 +296,8 @@ export class InstitutionalTradeJournalRepository {
                     market_regime as "marketRegime", ai_score as "aiTradeScore"
              FROM trades
              WHERE user_id = $1
-             ORDER BY close_time DESC`
+             ORDER BY close_time DESC
+             LIMIT 500`
           : `SELECT id, user_id as "userId", trading_account_id as "accountId", symbol, side as "type",
                     entry_price as "entryPrice", exit_price as "exitPrice", stop_loss as "stopLoss",
                     take_profit as "takeProfit", EXTRACT(EPOCH FROM open_time)*1000 as "openTime",
@@ -256,9 +307,11 @@ export class InstitutionalTradeJournalRepository {
                     exit_reason as "exitReason", strategy_name as "strategyName",
                     market_regime as "marketRegime", ai_score as "aiTradeScore"
              FROM trades
-             ORDER BY close_time DESC`;
-        const params = userId ? [userId] : [];
-        const res: QueryResult = await postgresBridge.query(queryText, params);
+             ORDER BY close_time DESC
+             LIMIT 500`;
+        const res: QueryResult = userId
+          ? await postgresBridge.withUserTransaction(userId, client => client.query(queryText, [userId]))
+          : await postgresBridge.query(queryText, []);
         return res.rows.map(r => ({
           ...r,
           positionId: `POS-${r.id.slice(0, 8)}`,
@@ -301,40 +354,42 @@ export class InstitutionalTradeJournalRepository {
     }
     if (postgresBridge.isPostgresActive() && effectiveUserId) {
       try {
-        await postgresBridge.query(
-          `INSERT INTO trades (
-            id, user_id, symbol, side, entry_price, exit_price, stop_loss, take_profit,
-            open_time, close_time, duration_ms, lots, commission, swap, gross_pnl, net_pnl,
-            pnl_pips, pnl_percent, r_multiple, exit_reason, strategy_name, market_regime, ai_score
-          ) VALUES (
-            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
-            TO_TIMESTAMP($8 / 1000.0), TO_TIMESTAMP($9 / 1000.0), $10, $11, $12, $13, $14, $15,
-            $16, $17, $18, $19, $20, $21, $22
-          )`,
-          [
-            effectiveUserId,
-            entry.symbol,
-            entry.type,
-            entry.entryPrice,
-            entry.exitPrice,
-            entry.stopLoss || null,
-            entry.takeProfit || null,
-            entry.openTime,
-            entry.closeTime,
-            entry.durationMs,
-            entry.lots,
-            entry.commission,
-            entry.swap,
-            entry.grossPnl,
-            entry.pnl,
-            entry.pnlPips,
-            entry.pnlPercent,
-            entry.rMultiple,
-            entry.exitReason,
-            entry.strategyName,
-            entry.marketRegime,
-            entry.aiTradeScore ?? null,
-          ]
+        await postgresBridge.withUserTransaction(effectiveUserId, client =>
+          client.query(
+            `INSERT INTO trades (
+              id, user_id, symbol, side, entry_price, exit_price, stop_loss, take_profit,
+              open_time, close_time, duration_ms, lots, commission, swap, gross_pnl, net_pnl,
+              pnl_pips, pnl_percent, r_multiple, exit_reason, strategy_name, market_regime, ai_score
+            ) VALUES (
+              gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
+              TO_TIMESTAMP($8 / 1000.0), TO_TIMESTAMP($9 / 1000.0), $10, $11, $12, $13, $14, $15,
+              $16, $17, $18, $19, $20, $21, $22
+            )`,
+            [
+              effectiveUserId,
+              entry.symbol,
+              entry.type,
+              entry.entryPrice,
+              entry.exitPrice,
+              entry.stopLoss || null,
+              entry.takeProfit || null,
+              entry.openTime,
+              entry.closeTime,
+              entry.durationMs,
+              entry.lots,
+              entry.commission,
+              entry.swap,
+              entry.grossPnl,
+              entry.pnl,
+              entry.pnlPips,
+              entry.pnlPercent,
+              entry.rMultiple,
+              entry.exitReason,
+              entry.strategyName,
+              entry.marketRegime,
+              entry.aiTradeScore ?? null,
+            ]
+          )
         );
         if (isProduction()) return;
       } catch (err: any) {
@@ -354,19 +409,26 @@ export class InstitutionalTradeJournalRepository {
     userId?: string,
     isAdmin: boolean = false
   ): Promise<void> {
+    if (!isAdmin && (!userId || userId.trim() === '')) {
+      throw new Error('UNAUTHORIZED_DELETE_REQUIRES_SCOPE: Trade deletion requires either an authenticated userId or admin privilege.');
+    }
     if (!postgresBridge.isPostgresActive()) return;
     try {
       if (options.mode === 'all') {
-        if (isAdmin || !userId) {
+        if (isAdmin && !userId) {
           await postgresBridge.query('DELETE FROM trades');
-        } else {
-          await postgresBridge.query('DELETE FROM trades WHERE user_id = $1', [userId]);
+        } else if (userId) {
+          await postgresBridge.withUserTransaction(userId, client =>
+            client.query('DELETE FROM trades WHERE user_id = $1', [userId])
+          );
         }
       } else if (options.mode === 'selected' && Array.isArray(options.tradeIds) && options.tradeIds.length > 0) {
-        if (isAdmin || !userId) {
+        if (isAdmin) {
           await postgresBridge.query('DELETE FROM trades WHERE id::text = ANY($1::text[])', [options.tradeIds]);
-        } else {
-          await postgresBridge.query('DELETE FROM trades WHERE id::text = ANY($1::text[]) AND user_id::text = $2', [options.tradeIds, userId]);
+        } else if (userId) {
+          await postgresBridge.withUserTransaction(userId, client =>
+            client.query('DELETE FROM trades WHERE id::text = ANY($1::text[]) AND user_id::text = $2', [options.tradeIds, userId])
+          );
         }
       }
     } catch (err: any) {
@@ -525,11 +587,25 @@ export class InstitutionalTradingAccountRepository {
       }
     }
 
-    // Local / Dev check
-    if (accountId.includes(userId) || accountId === `ACC-${userId}` || !accountId.startsWith('ACC-')) {
+    // Local / Dev check (fail closed when production or mismatched account owner)
+    if (isProduction()) {
+      return {
+        authorized: false,
+        error: 'DATABASE_UNAVAILABLE: Authoritative account ownership verification requires PostgreSQL in production.',
+      };
+    }
+    if (
+      accountId === `ACC-${userId}` ||
+      accountId === userId ||
+      accountId === 'ACC-DEFAULT' ||
+      accountId === 'ACC-LOCAL-TEST'
+    ) {
       return { authorized: true };
     }
-    return { authorized: true };
+    return {
+      authorized: false,
+      error: `FORBIDDEN: Account ownership verification failed. User ${userId} is not authorized for account ${accountId}.`,
+    };
   }
 }
 

@@ -305,8 +305,8 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
   }, [effectiveTpPips, effectiveSlPips]);
 
   const requiredMargin = useMemo(() => {
-    return calculateRequiredMarginUSD(activeSymbol, lots, currentLivePrice, 100);
-  }, [activeSymbol, lots, currentLivePrice]);
+    return calculateRequiredMarginUSD(activeSymbol, lots, currentLivePrice, 100, quotes);
+  }, [activeSymbol, lots, currentLivePrice, quotes]);
 
   const remainingFreeMargin = Math.max(0, account.freeMargin - requiredMargin);
 

@@ -23,7 +23,7 @@ import { marketDataProvider } from './server/domain/market/marketDataProvider';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = express();

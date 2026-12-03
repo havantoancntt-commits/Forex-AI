@@ -227,8 +227,8 @@ export class CopyTradingEngine {
           pos.currentPrice = newPrice;
           pos.pnlPips = Number(pipDelta.toFixed(1));
           const conv = currencyConversionService.getPipValue(pos.symbol, pos.userLots, 'USD', 'LIVE');
-          const pipVal = conv.pipValue > 0 ? conv.pipValue : pos.userLots * 10;
-          pos.pnlUSD = Number((pipDelta * pipVal).toFixed(2));
+          if (conv.status !== 'AVAILABLE' || conv.pipValue <= 0) continue;
+          pos.pnlUSD = Number((pipDelta * conv.pipValue).toFixed(2));
 
           // Check SL Hit
           if (pos.stopLoss) {

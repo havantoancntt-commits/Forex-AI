@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   ForexPairQuote,
   AISignal,
@@ -223,19 +223,43 @@ function isLegacyTestRemnant(entry: any): boolean {
 
 const TradingContext = createContext<TradingContextType | undefined>(undefined);
 
-// Safe Fetch with AbortController timeout and no-store cache policy for real-time market ticks
-async function safeFetchJson<T>(url: string, fallback: T, timeoutMs = 3500): Promise<T> {
+// Single-flight deduplication registry for concurrent GET requests
+const inFlightGetRequests = new Map<string, Promise<any>>();
+
+// Safe Fetch with AbortController timeout covering BOTH headers AND .json() body + single-flight GET deduplication
+async function safeFetchJson<T>(url: string, fallback: T, timeoutMs = 4500): Promise<T> {
+  const existing = inFlightGetRequests.get(url);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+
+  const reqPromise = (async (): Promise<T> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      if (!res.ok) return fallback;
+      const data = await res.json();
+      return data ?? fallback;
+    } catch {
+      return fallback;
+    } finally {
+      clearTimeout(timeoutId);
+      inFlightGetRequests.delete(url);
+    }
+  })();
+
+  inFlightGetRequests.set(url, reqPromise);
+  return reqPromise;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000): Promise<Response> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    return await fetch(url, { ...init, signal: init.signal || controller.signal });
+  } finally {
     clearTimeout(timeoutId);
-    if (!res.ok) return fallback;
-    const data = await res.json();
-    return data ?? fallback;
-  } catch {
-    clearTimeout(timeoutId);
-    return fallback;
   }
 }
 
@@ -1913,7 +1937,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const userRaw = typeof window !== 'undefined' ? localStorage.getItem('forexai_current_user') : null;
       const currentUserId = userRaw ? JSON.parse(userRaw)?.id || 'active_trader' : 'active_trader';
-      const res = await fetch(`/api/backup/snapshots?userId=${encodeURIComponent(currentUserId)}`);
+      const res = await fetchWithTimeout(`/api/backup/snapshots?userId=${encodeURIComponent(currentUserId)}`, { method: 'GET' }, 5000);
       if (res.ok) {
         const data = await res.json();
         if (data.snapshots && Array.isArray(data.snapshots)) {
@@ -1958,16 +1982,20 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           },
         };
 
-        const res = await fetch('/api/backup/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userId: currentUserId,
-            payload,
-            isAutoSnapshot: options?.isAutoSnapshot,
-            snapshotName: options?.snapshotName,
-          }),
-        });
+        const res = await fetchWithTimeout(
+          '/api/backup/sync',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: currentUserId,
+              payload,
+              isAutoSnapshot: options?.isAutoSnapshot,
+              snapshotName: options?.snapshotName,
+            }),
+          },
+          6000
+        );
 
         if (res.ok) {
           const data = await res.json();
@@ -2470,111 +2498,180 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [addAuditLog, playNotificationSound]);
 
-  // Periodic Auto-Sync to Cloud Vault every 30 seconds (paused while offline)
+  // Periodic Auto-Sync to Cloud Vault every 30 seconds (paused while offline or backgrounded)
   useEffect(() => {
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       fetchSnapshotsList();
     }
     const syncInterval = setInterval(() => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncToCloudVault();
     }, 30000);
     return () => clearInterval(syncInterval);
   }, [fetchSnapshotsList, syncToCloudVault]);
 
-  const selectedQuote = quotes.find(q => q.symbol === selectedSymbol) || quotes[0];
-  const pendingOrdersCount = signals.filter(s => s.status === 'WAITING').length;
-  const highQualitySignalsCount = signals.filter(s => s.action !== 'NO_TRADE' && (s.confidenceScore ?? 0) >= 75).length;
+  const selectedQuote = useMemo(() => quotes.find(q => q.symbol === selectedSymbol) || quotes[0], [quotes, selectedSymbol]);
+  const pendingOrdersCount = useMemo(() => signals.filter(s => s.status === 'WAITING').length, [signals]);
+  const highQualitySignalsCount = useMemo(
+    () => signals.filter(s => s.action !== 'NO_TRADE' && (s.confidenceScore ?? 0) >= 75).length,
+    [signals]
+  );
+
+  const contextValue = useMemo<TradingContextType>(
+    () => ({
+      language,
+      setLanguage,
+      isLanguageModalOpen,
+      setIsLanguageModalOpen,
+      isDataVaultModalOpen,
+      setIsDataVaultModalOpen,
+      isGlobalShareModalOpen,
+      setIsGlobalShareModalOpen,
+      isAppInstallModalOpen,
+      setIsAppInstallModalOpen,
+      backupStatus,
+      snapshots,
+      createCheckpointSnapshot,
+      restoreCheckpointSnapshot,
+      syncToCloudVault,
+      exportFullBackupJson,
+      exportJournalCsvFile,
+      importBackupJsonFile,
+      emergencyReconcile,
+      t,
+      quotes,
+      selectedSymbol,
+      setSelectedSymbol,
+      selectedQuote,
+      currencyStrengths,
+      marketSessions,
+      isMarketClockModalOpen,
+      setIsMarketClockModalOpen,
+      timeframe,
+      setTimeframe,
+      signals,
+      positions,
+      account,
+      riskSettings,
+      updateRiskSettings,
+      systemHealth,
+      executionMode,
+      setExecutionMode,
+      accountMode,
+      setAccountMode,
+      economicNews,
+      journalLogs,
+      recentlyDeletedTrades,
+      isSmartCleanupModalOpen,
+      setIsSmartCleanupModalOpen,
+      deleteHistoryEntries,
+      smartDeleteHistory,
+      undoLastHistoryDelete,
+      clearAllHistory,
+      restoreDeletedTrades,
+      activeTab,
+      setActiveTab,
+      isEmergencyModalOpen,
+      setIsEmergencyModalOpen,
+      isOnboardingOpen,
+      setIsOnboardingOpen,
+      isLiveConfirmModalOpen,
+      setIsLiveConfirmModalOpen,
+      isDiagnosticsModalOpen,
+      setIsDiagnosticsModalOpen,
+      pwaLifecycle,
+      syncTradingAccountState,
+      isOrderModalOpen,
+      setIsOrderModalOpen,
+      orderModalConfig,
+      openOrderModal,
+      closeOrderModal,
+      theme,
+      toggleTheme,
+      audioAlertsEnabled,
+      setAudioAlertsEnabled,
+      playNotificationSound,
+      executeOrder,
+      executeOrderDetailed,
+      verifyOrderStatus,
+      closePosition,
+      closeAllPositions,
+      modifyPosition,
+      triggerEmergencyStop,
+      refreshMarketData,
+      pendingOrdersCount,
+      highQualitySignalsCount,
+      recentAuditLogs,
+      addAuditLog,
+    }),
+    [
+      language,
+      setLanguage,
+      isLanguageModalOpen,
+      isDataVaultModalOpen,
+      isGlobalShareModalOpen,
+      isAppInstallModalOpen,
+      backupStatus,
+      snapshots,
+      createCheckpointSnapshot,
+      restoreCheckpointSnapshot,
+      syncToCloudVault,
+      exportFullBackupJson,
+      exportJournalCsvFile,
+      importBackupJsonFile,
+      emergencyReconcile,
+      t,
+      quotes,
+      selectedSymbol,
+      selectedQuote,
+      currencyStrengths,
+      marketSessions,
+      isMarketClockModalOpen,
+      timeframe,
+      signals,
+      positions,
+      account,
+      riskSettings,
+      updateRiskSettings,
+      systemHealth,
+      executionMode,
+      accountMode,
+      economicNews,
+      journalLogs,
+      recentlyDeletedTrades,
+      isSmartCleanupModalOpen,
+      deleteHistoryEntries,
+      smartDeleteHistory,
+      undoLastHistoryDelete,
+      clearAllHistory,
+      restoreDeletedTrades,
+      activeTab,
+      isEmergencyModalOpen,
+      isOnboardingOpen,
+      isLiveConfirmModalOpen,
+      isDiagnosticsModalOpen,
+      pwaLifecycle,
+      syncTradingAccountState,
+      isOrderModalOpen,
+      orderModalConfig,
+      openOrderModal,
+      closeOrderModal,
+      theme,
+      toggleTheme,
+      audioAlertsEnabled,
+      playNotificationSound,
+      verifyOrderStatus,
+      refreshMarketData,
+      pendingOrdersCount,
+      highQualitySignalsCount,
+      recentAuditLogs,
+      addAuditLog,
+    ]
+  );
 
   return (
-    <TradingContext.Provider
-      value={{
-        language,
-        setLanguage,
-        isLanguageModalOpen,
-        setIsLanguageModalOpen,
-        isDataVaultModalOpen,
-        setIsDataVaultModalOpen,
-        isGlobalShareModalOpen,
-        setIsGlobalShareModalOpen,
-        isAppInstallModalOpen,
-        setIsAppInstallModalOpen,
-        backupStatus,
-        snapshots,
-        createCheckpointSnapshot,
-        restoreCheckpointSnapshot,
-        syncToCloudVault,
-        exportFullBackupJson,
-        exportJournalCsvFile,
-        importBackupJsonFile,
-        emergencyReconcile,
-        t,
-        quotes,
-        selectedSymbol,
-        setSelectedSymbol,
-        selectedQuote,
-        currencyStrengths,
-        marketSessions,
-        isMarketClockModalOpen,
-        setIsMarketClockModalOpen,
-        timeframe,
-        setTimeframe,
-        signals,
-        positions,
-        account,
-        riskSettings,
-        updateRiskSettings,
-        systemHealth,
-        executionMode,
-        setExecutionMode,
-        accountMode,
-        setAccountMode,
-        economicNews,
-        journalLogs,
-        recentlyDeletedTrades,
-        isSmartCleanupModalOpen,
-        setIsSmartCleanupModalOpen,
-        deleteHistoryEntries,
-        smartDeleteHistory,
-        undoLastHistoryDelete,
-        clearAllHistory,
-        restoreDeletedTrades,
-        activeTab,
-        setActiveTab,
-        isEmergencyModalOpen,
-        setIsEmergencyModalOpen,
-        isOnboardingOpen,
-        setIsOnboardingOpen,
-        isLiveConfirmModalOpen,
-        setIsLiveConfirmModalOpen,
-        isDiagnosticsModalOpen,
-        setIsDiagnosticsModalOpen,
-        pwaLifecycle,
-        syncTradingAccountState,
-        isOrderModalOpen,
-        setIsOrderModalOpen,
-        orderModalConfig,
-        openOrderModal,
-        closeOrderModal,
-        theme,
-        toggleTheme,
-        audioAlertsEnabled,
-        setAudioAlertsEnabled,
-        playNotificationSound,
-        executeOrder,
-        executeOrderDetailed,
-        verifyOrderStatus,
-        closePosition,
-        closeAllPositions,
-        modifyPosition,
-        triggerEmergencyStop,
-        refreshMarketData,
-        pendingOrdersCount,
-        highQualitySignalsCount,
-        recentAuditLogs,
-        addAuditLog,
-      }}
-    >
+    <TradingContext.Provider value={contextValue}>
       {children}
     </TradingContext.Provider>
   );

@@ -48,12 +48,13 @@ const TIMEFRAME_MS_MAP: Record<string, number> = {
   W1: 604_800_000,
 };
 
-function formatCandleSourceLabel(candleSource: string, isLoading: boolean): string {
-  if (isLoading || candleSource === 'LOADING' || candleSource === 'RETRYING') {
+function formatCandleSourceLabel(candleSource: string, isLoading: boolean, hasCandles = false): string {
+  if (!hasCandles && (isLoading || candleSource === 'LOADING' || candleSource === 'RETRYING')) {
     return 'SYNCING...';
   }
   if (candleSource === 'CACHED_OFFLINE') return 'CACHED (OFFLINE)';
   if (candleSource === 'UNAVAILABLE') return 'UNAVAILABLE';
+  if (candleSource === 'LOADING' || candleSource === 'RETRYING') return 'SYNCING...';
   return candleSource.replace(/_/g, ' ');
 }
 
@@ -303,7 +304,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   }, [priceRange]);
 
   // Current Pip Spread calculation
-  const spreadPips = selectedQuote?.spreadPips || 0.6;
+  const spreadPips = typeof selectedQuote?.spreadPips === 'number' ? selectedQuote.spreadPips : null;
   const isPositive24h = (selectedQuote?.changePercent24h || 0) >= 0;
 
   return (
@@ -326,7 +327,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
               {selectedQuote?.displayName || selectedSymbol}
             </h2>
             <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/50 font-mono">
-              {formatCandleSourceLabel(candleSource, isLoading)}
+              {formatCandleSourceLabel(candleSource, isLoading, displayCandles.length > 0)}
             </span>
           </div>
 
@@ -345,7 +346,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
               {selectedQuote ? selectedQuote.changePercent24h.toFixed(2) : '0.00'}%
             </span>
             <span className="text-[10px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/20 px-1.5 py-0.5 rounded hidden sm:inline">
-              {spreadPips}p
+              {spreadPips !== null ? `${spreadPips}p` : '--'}
             </span>
           </div>
         </div>
@@ -1505,7 +1506,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             <span>
               RTT:{' '}
               <strong className={systemHealth.latencyMs <= 120 ? 'text-white' : 'text-amber-400'}>
-                {systemHealth.latencyMs}ms
+                {systemHealth.latencyMs > 0 ? `${systemHealth.latencyMs}ms` : '--'}
               </strong>
             </span>
           </div>
