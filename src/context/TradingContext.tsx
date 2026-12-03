@@ -2491,6 +2491,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [addAuditLog, playNotificationSound]);
 
+  const syncToCloudVaultRef = useRef(syncToCloudVault);
+  useEffect(() => {
+    syncToCloudVaultRef.current = syncToCloudVault;
+  }, [syncToCloudVault]);
+
   // Periodic Auto-Sync to Cloud Vault every 30 seconds (paused while offline or backgrounded)
   useEffect(() => {
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -2499,10 +2504,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const syncInterval = setInterval(() => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      syncToCloudVault();
+      syncToCloudVaultRef.current();
     }, 30000);
     return () => clearInterval(syncInterval);
-  }, [fetchSnapshotsList, syncToCloudVault]);
+  }, [fetchSnapshotsList]);
 
   const selectedQuote = useMemo(() => quotes.find(q => q.symbol === selectedSymbol) || quotes[0], [quotes, selectedSymbol]);
   const pendingOrdersCount = useMemo(() => signals.filter(s => s.status === 'WAITING').length, [signals]);

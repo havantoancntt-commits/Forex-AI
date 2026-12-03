@@ -37,10 +37,19 @@ export const PositionsTab: React.FC = () => {
   const [showCloseAllConfirm, setShowCloseAllConfirm] = useState<boolean>(false);
   const [partialModalPos, setPartialModalPos] = useState<Position | null>(null);
   const [closingIds, setClosingIds] = useState<Record<string, boolean>>({});
+  const [modifyingIds, setModifyingIds] = useState<Record<string, boolean>>({});
+  const [isClosingAll, setIsClosingAll] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const handleQuickClose = async (posId: string, ratio = 1.0) => {
-    if (closingIds[posId]) return;
+  const getPriceStepForSymbol = (symbol: string): string => {
+    const s = symbol.toUpperCase();
+    if (s.includes('JPY') || s === 'SOLUSD') return '0.001';
+    if (s === 'XAUUSD' || s === 'BTCUSD' || s === 'ETHUSD') return '0.01';
+    return '0.0001';
+  };
+
+  const handleQuickClose = async (posId: string, ratio = 1.0): Promise<boolean> => {
+    if (closingIds[posId]) return false;
     setActionError(null);
     setClosingIds(prev => ({ ...prev, [posId]: true }));
     try {
@@ -48,6 +57,7 @@ export const PositionsTab: React.FC = () => {
       if (!ok) {
         setActionError('Không thể đóng lệnh lúc này. Vui lòng thử lại hoặc kiểm tra Nhật ký thực thi.');
       }
+      return ok;
     } finally {
       setClosingIds(prev => {
         const next = { ...prev };
@@ -60,28 +70,83 @@ export const PositionsTab: React.FC = () => {
   const totalFloatingPnl = positions.reduce((acc, p) => acc + p.pnl, 0);
 
   const handleOpenModifyModal = (pos: Position) => {
+    setActionError(null);
     setEditingPosition(pos);
     setModSl(pos.stopLoss);
     setModTp(pos.takeProfit);
   };
 
   const handleSaveModification = async () => {
-    if (!editingPosition) return;
-    await modifyPosition(editingPosition.id, { stopLoss: modSl, takeProfit: modTp });
-    setEditingPosition(null);
+    if (!editingPosition || modifyingIds[editingPosition.id]) return;
+    const posId = editingPosition.id;
+    setActionError(null);
+    setModifyingIds(prev => ({ ...prev, [posId]: true }));
+    try {
+      const ok = await modifyPosition(posId, { stopLoss: modSl, takeProfit: modTp });
+      if (ok) {
+        setEditingPosition(null);
+      } else {
+        setActionError('Không thể cập nhật SL/TP. Kiểm tra khoảng cách giá hợp lệ.');
+      }
+    } finally {
+      setModifyingIds(prev => {
+        const next = { ...prev };
+        delete next[posId];
+        return next;
+      });
+    }
   };
 
   const handleSetBreakEven = async (pos: Position) => {
-    await modifyPosition(pos.id, { stopLoss: pos.openPrice, isBreakEven: true });
+    if (modifyingIds[pos.id]) return;
+    setActionError(null);
+    setModifyingIds(prev => ({ ...prev, [pos.id]: true }));
+    try {
+      const ok = await modifyPosition(pos.id, { stopLoss: pos.openPrice, isBreakEven: true });
+      if (!ok) {
+        setActionError('Không thể dời SL về hòa vốn lúc này.');
+      }
+    } finally {
+      setModifyingIds(prev => {
+        const next = { ...prev };
+        delete next[pos.id];
+        return next;
+      });
+    }
   };
 
   const handleToggleTrailing = async (pos: Position) => {
-    await modifyPosition(pos.id, { trailingStopActive: !pos.trailingStopActive });
+    if (modifyingIds[pos.id]) return;
+    setActionError(null);
+    setModifyingIds(prev => ({ ...prev, [pos.id]: true }));
+    try {
+      const ok = await modifyPosition(pos.id, { trailingStopActive: !pos.trailingStopActive });
+      if (!ok) {
+        setActionError('Không thể cập nhật Trailing Stop lúc này.');
+      }
+    } finally {
+      setModifyingIds(prev => {
+        const next = { ...prev };
+        delete next[pos.id];
+        return next;
+      });
+    }
   };
 
   const handleConfirmCloseAll = async () => {
-    await closeAllPositions();
-    setShowCloseAllConfirm(false);
+    if (isClosingAll) return;
+    setActionError(null);
+    setIsClosingAll(true);
+    try {
+      const ok = await closeAllPositions();
+      if (ok) {
+        setShowCloseAllConfirm(false);
+      } else {
+        setActionError('Không thể đóng toàn bộ vị thế. Vui lòng thử lại.');
+      }
+    } finally {
+      setIsClosingAll(false);
+    }
   };
 
   return (
@@ -306,7 +371,10 @@ export const PositionsTab: React.FC = () => {
                       {!pos.isBreakEven ? (
                         <button
                           onClick={() => handleSetBreakEven(pos)}
-                          className="h-10 px-2.5 rounded-xl bg-[#00FF88]/10 hover:bg-[#00FF88]/20 text-[#00FF88] border border-[#00FF88]/30 hover:border-[#00FF88]/60 text-xs font-mono font-bold transition-all flex items-center justify-center gap-1.5 active:scale-95 shadow-xs whitespace-nowrap"
+                          disabled={Boolean(modifyingIds[pos.id])}
+                          className={`h-10 px-2.5 rounded-xl bg-[#00FF88]/10 hover:bg-[#00FF88]/20 text-[#00FF88] border border-[#00FF88]/30 hover:border-[#00FF88]/60 text-xs font-mono font-bold transition-all flex items-center justify-center gap-1.5 active:scale-95 shadow-xs whitespace-nowrap ${
+                            modifyingIds[pos.id] ? 'opacity-60 cursor-not-allowed' : ''
+                          }`}
                           title="Dời Cắt Lỗ Về Giá Vào (Hòa Vốn)"
                         >
                           <ShieldCheck className="w-4 h-4 text-[#00FF88] shrink-0" />
@@ -315,11 +383,12 @@ export const PositionsTab: React.FC = () => {
                       ) : (
                         <button
                           onClick={() => handleToggleTrailing(pos)}
+                          disabled={Boolean(modifyingIds[pos.id])}
                           className={`h-10 px-2.5 rounded-xl border text-xs font-mono font-bold transition-all flex items-center justify-center gap-1.5 active:scale-95 whitespace-nowrap ${
                             pos.trailingStopActive
                               ? 'bg-[#38bdf8]/15 text-[#38bdf8] border-[#38bdf8]/40'
                               : 'bg-white/5 text-white/70 border-white/10 hover:text-white'
-                          }`}
+                          } ${modifyingIds[pos.id] ? 'opacity-60 cursor-not-allowed' : ''}`}
                           title="Bật/Tắt Trailing Stop"
                         >
                           <Zap className="w-4 h-4 text-[#38bdf8] shrink-0" />
@@ -404,33 +473,36 @@ export const PositionsTab: React.FC = () => {
 
             <div className="grid grid-cols-3 gap-2">
               <button
+                disabled={Boolean(closingIds[partialModalPos.id])}
                 onClick={async () => {
-                  await closePosition(partialModalPos.id, 0.25);
-                  setPartialModalPos(null);
+                  const ok = await handleQuickClose(partialModalPos.id, 0.25);
+                  if (ok) setPartialModalPos(null);
                 }}
-                className="py-3 rounded-xl bg-white/5 hover:bg-white/10 text-white font-bold border border-white/10 hover:border-[#38bdf8] transition-all flex flex-col items-center gap-1 active:scale-95"
+                className="py-3 rounded-xl bg-white/5 hover:bg-white/10 text-white font-bold border border-white/10 hover:border-[#38bdf8] transition-all flex flex-col items-center gap-1 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="text-sm font-black text-[#38bdf8]">25%</span>
                 <span className="text-[10px] text-white/50">{(partialModalPos.lots * 0.25).toFixed(2)} Lots</span>
               </button>
 
               <button
+                disabled={Boolean(closingIds[partialModalPos.id])}
                 onClick={async () => {
-                  await closePosition(partialModalPos.id, 0.50);
-                  setPartialModalPos(null);
+                  const ok = await handleQuickClose(partialModalPos.id, 0.50);
+                  if (ok) setPartialModalPos(null);
                 }}
-                className="py-3 rounded-xl bg-[#00FF88]/10 hover:bg-[#00FF88]/20 text-[#00FF88] font-bold border border-[#00FF88]/30 hover:border-[#00FF88] transition-all flex flex-col items-center gap-1 active:scale-95"
+                className="py-3 rounded-xl bg-[#00FF88]/10 hover:bg-[#00FF88]/20 text-[#00FF88] font-bold border border-[#00FF88]/30 hover:border-[#00FF88] transition-all flex flex-col items-center gap-1 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="text-sm font-black text-[#00FF88]">50%</span>
                 <span className="text-[10px] text-white/50">{(partialModalPos.lots * 0.50).toFixed(2)} Lots</span>
               </button>
 
               <button
+                disabled={Boolean(closingIds[partialModalPos.id])}
                 onClick={async () => {
-                  await closePosition(partialModalPos.id, 0.75);
-                  setPartialModalPos(null);
+                  const ok = await handleQuickClose(partialModalPos.id, 0.75);
+                  if (ok) setPartialModalPos(null);
                 }}
-                className="py-3 rounded-xl bg-white/5 hover:bg-white/10 text-white font-bold border border-white/10 hover:border-[#38bdf8] transition-all flex flex-col items-center gap-1 active:scale-95"
+                className="py-3 rounded-xl bg-white/5 hover:bg-white/10 text-white font-bold border border-white/10 hover:border-[#38bdf8] transition-all flex flex-col items-center gap-1 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="text-sm font-black text-[#38bdf8]">75%</span>
                 <span className="text-[10px] text-white/50">{(partialModalPos.lots * 0.75).toFixed(2)} Lots</span>
@@ -468,7 +540,7 @@ export const PositionsTab: React.FC = () => {
                 </label>
                 <input
                   type="number"
-                  step="0.0001"
+                  step={getPriceStepForSymbol(editingPosition.symbol)}
                   value={modSl}
                   onChange={e => setModSl(Number(e.target.value))}
                   className="w-full bg-[#14161A] border border-white/10 rounded-xl p-2.5 text-white font-mono text-xs focus:border-[#FF3B3B] outline-none"
@@ -481,7 +553,7 @@ export const PositionsTab: React.FC = () => {
                 </label>
                 <input
                   type="number"
-                  step="0.0001"
+                  step={getPriceStepForSymbol(editingPosition.symbol)}
                   value={modTp}
                   onChange={e => setModTp(Number(e.target.value))}
                   className="w-full bg-[#14161A] border border-white/10 rounded-xl p-2.5 text-white font-mono text-xs focus:border-[#00FF88] outline-none"
@@ -492,15 +564,17 @@ export const PositionsTab: React.FC = () => {
             <div className="flex gap-2 pt-2 border-t border-white/10">
               <button
                 onClick={() => setEditingPosition(null)}
-                className="flex-1 py-2.5 rounded-xl bg-white/5 text-white/70 hover:text-white font-bold transition-all"
+                disabled={Boolean(modifyingIds[editingPosition.id])}
+                className="flex-1 py-2.5 rounded-xl bg-white/5 text-white/70 hover:text-white font-bold transition-all disabled:opacity-50"
               >
                 {t.common.cancel}
               </button>
               <button
                 onClick={handleSaveModification}
-                className="flex-1 py-2.5 rounded-xl bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-black uppercase tracking-wider shadow-[0_0_12px_rgba(0,255,136,0.35)] transition-all active:scale-95"
+                disabled={Boolean(modifyingIds[editingPosition.id])}
+                className="flex-1 py-2.5 rounded-xl bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#0A0B0D] font-black uppercase tracking-wider shadow-[0_0_12px_rgba(0,255,136,0.35)] transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {t.common.confirm}
+                {modifyingIds[editingPosition.id] ? t.common.loading : t.common.confirm}
               </button>
             </div>
           </div>
@@ -525,15 +599,17 @@ export const PositionsTab: React.FC = () => {
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => setShowCloseAllConfirm(false)}
-                className="flex-1 py-2.5 rounded-xl bg-white/5 text-white/70 hover:text-white font-bold transition-all"
+                disabled={isClosingAll}
+                className="flex-1 py-2.5 rounded-xl bg-white/5 text-white/70 hover:text-white font-bold transition-all disabled:opacity-50"
               >
                 {t.common.cancel}
               </button>
               <button
                 onClick={handleConfirmCloseAll}
-                className="flex-1 py-2.5 rounded-xl bg-[#FF3B3B] hover:bg-[#FF4D4D] text-white font-black uppercase tracking-wider shadow-[0_0_12px_rgba(255,59,59,0.35)] transition-all active:scale-95"
+                disabled={isClosingAll}
+                className="flex-1 py-2.5 rounded-xl bg-[#FF3B3B] hover:bg-[#FF4D4D] text-white font-black uppercase tracking-wider shadow-[0_0_12px_rgba(255,59,59,0.35)] transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {t.positions.closeMarket} ({positions.length})
+                {isClosingAll ? t.common.loading : `${t.positions.closeMarket} (${positions.length})`}
               </button>
             </div>
           </div>

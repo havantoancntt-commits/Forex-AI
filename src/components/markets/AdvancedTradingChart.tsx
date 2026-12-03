@@ -1522,7 +1522,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
                   : 'text-[#00F090]'
               }
             >
-              {formatCandleSourceLabel(candleSource, isLoading)}
+              {formatCandleSourceLabel(candleSource, isLoading, displayCandles.length > 0)}
             </strong>
           </span>
         </div>

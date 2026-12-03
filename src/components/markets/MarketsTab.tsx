@@ -48,9 +48,9 @@ export const MarketsTab: React.FC = () => {
   } = useTrading();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeCategory, setActiveCategory] = useState<'ALL' | 'MAJORS' | 'MINORS' | 'METALS'>('ALL');
+  const [activeCategory, setActiveCategory] = useState<'ALL' | 'MAJORS' | 'METALS' | 'CRYPTO'>('ALL');
 
-  const loadCandlesFnRef = useRef<(() => void) | null>(null);
+  const loadCandlesFnRef = useRef<((resetCircuit?: boolean) => void) | null>(null);
   const candlesRef = useRef<any[]>([]);
   const lastCandleResumeRef = useRef<number>(pwaLifecycle.lastResumeAt);
   const lastRecoverySyncRef = useRef<number>(systemHealth.lastRecoveryEvent?.completedAt || 0);
@@ -87,6 +87,7 @@ export const MarketsTab: React.FC = () => {
   useEffect(() => {
     let isMounted = true;
     let activeController: AbortController | null = null;
+    const supersededControllers = new WeakSet<AbortController>();
     let inFlightStartedAt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryAttempt = 0;
@@ -120,12 +121,16 @@ export const MarketsTab: React.FC = () => {
         .catch(() => {});
     }
 
-    const loadCandles = (isManualOrNewCycle = false, fromBackgroundTick = false) => {
+    const loadCandles = (isManualOrNewCycle = false, fromBackgroundTick = false, resetBreaker = false) => {
       if (!isMounted) return;
 
       // Prevent background timer from aborting healthy in-flight requests on slower mobile networks
       if (fromBackgroundTick && activeController && Date.now() - inFlightStartedAt < 9000) {
         return;
+      }
+
+      if (resetBreaker) {
+        pwaRequestManager.resetCircuit('candles');
       }
 
       if (isManualOrNewCycle) {
@@ -134,6 +139,7 @@ export const MarketsTab: React.FC = () => {
           clearTimeout(retryTimer);
           retryTimer = null;
         }
+        setCandleSyncError(false);
       }
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -144,6 +150,7 @@ export const MarketsTab: React.FC = () => {
       }
 
       if (activeController) {
+        supersededControllers.add(activeController);
         activeController.abort();
       }
       const controller = new AbortController();
@@ -165,7 +172,7 @@ export const MarketsTab: React.FC = () => {
           }
         )
         .then(data => {
-          if (!isMounted || controller.signal.aborted) return;
+          if (!isMounted || controller.signal.aborted || supersededControllers.has(controller)) return;
           if (data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
             const src = data.source || 'LIVE_OHLCV';
             retryAttempt = 0;
@@ -180,16 +187,16 @@ export const MarketsTab: React.FC = () => {
           throw new Error('EMPTY_CANDLES');
         })
         .catch(err => {
-          if (!isMounted) return;
+          if (!isMounted || supersededControllers.has(controller)) return;
           if (activeController === controller) {
             activeController = null;
           }
-          // Ignore aborts triggered by a newer request / unmount
-          if (err?.name === 'AbortError' && activeController !== null) {
+          if (err?.name === 'AbortError' && controller.signal.aborted) {
             return;
           }
+          const isCircuitOpen = typeof err?.message === 'string' && err.message.startsWith('CIRCUIT_OPEN:');
           if (retryAttempt < 3 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-            const baseDelay = [1200, 2600, 4800][retryAttempt] || 4800;
+            const baseDelay = isCircuitOpen ? 12500 : [1200, 2600, 4800][retryAttempt] || 4800;
             const jitter = Math.floor(Math.random() * 400);
             retryAttempt += 1;
             if (candlesRef.current.length === 0) {
@@ -198,7 +205,7 @@ export const MarketsTab: React.FC = () => {
             }
             if (retryTimer) clearTimeout(retryTimer);
             retryTimer = setTimeout(() => {
-              loadCandles(false, false);
+              loadCandles(false, false, false);
             }, baseDelay + jitter);
             return;
           }
@@ -214,13 +221,13 @@ export const MarketsTab: React.FC = () => {
         });
     };
 
-    loadCandlesFnRef.current = () => loadCandles(true, false);
-    loadCandles(true, false);
+    loadCandlesFnRef.current = (resetCircuit = false) => loadCandles(true, false, resetCircuit);
+    loadCandles(true, false, false);
 
     // Background sync every 15 seconds (aligned with backend cache TTL and mobile battery)
     const syncInterval = setInterval(() => {
       if (isMounted && !document.hidden && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-        loadCandles(false, true);
+        loadCandles(false, true, false);
       }
     }, 15000);
 
@@ -229,7 +236,10 @@ export const MarketsTab: React.FC = () => {
       loadCandlesFnRef.current = null;
       clearInterval(syncInterval);
       if (retryTimer) clearTimeout(retryTimer);
-      if (activeController) activeController.abort();
+      if (activeController) {
+        supersededControllers.add(activeController);
+        activeController.abort();
+      }
     };
   }, [selectedSymbol, timeframe]);
 
@@ -259,7 +269,7 @@ export const MarketsTab: React.FC = () => {
     }
   }, [systemHealth.lastRecoveryEvent?.completedAt]);
 
-  // Filter quotes
+  // Filter quotes aligned with real backend PAIR_CONFIGS instruments
   const filteredQuotes = quotes.filter(q => {
     const matchesSearch = q.symbol.toLowerCase().includes(searchQuery.toLowerCase()) ||
       q.displayName.toLowerCase().includes(searchQuery.toLowerCase());
@@ -268,10 +278,10 @@ export const MarketsTab: React.FC = () => {
       return ['EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF', 'USDCAD', 'AUDUSD'].includes(q.symbol);
     }
     if (activeCategory === 'METALS') {
-      return ['XAUUSD'].includes(q.symbol);
+      return ['XAUUSD', 'XAGUSD'].includes(q.symbol);
     }
-    if (activeCategory === 'MINORS') {
-      return ['EURJPY', 'GBPJPY'].includes(q.symbol);
+    if (activeCategory === 'CRYPTO') {
+      return ['BTCUSD', 'ETHUSD', 'SOLUSD'].includes(q.symbol);
     }
     return true;
   });
@@ -315,31 +325,37 @@ export const MarketsTab: React.FC = () => {
     : 0;
 
   const handleExecuteOrderPad = async () => {
-    if (!selectedQuote) return;
+    if (!selectedQuote || isSubmitting) return;
     setIsSubmitting(true);
-    await executeOrder({
-      symbol: selectedQuote.symbol,
-      type: orderType,
-      lots: customLots,
-      stopLoss: calculatedSlPrice,
-      takeProfit: calculatedTpPrice,
-      strategyName: 'Manual / Terminal Direct',
-    });
-    setIsSubmitting(false);
+    try {
+      await executeOrder({
+        symbol: selectedQuote.symbol,
+        type: orderType,
+        lots: customLots,
+        stopLoss: calculatedSlPrice,
+        takeProfit: calculatedTpPrice,
+        strategyName: 'Manual / Terminal Direct',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleInstantTrade = async (type: 'BUY' | 'SELL') => {
-    if (!selectedQuote) return;
+    if (!selectedQuote || isSubmitting) return;
     setIsSubmitting(true);
-    await executeOrder({
-      symbol: selectedQuote.symbol,
-      type,
-      lots: customLots,
-      stopLoss: calculatedSlPrice,
-      takeProfit: calculatedTpPrice,
-      strategyName: 'Instant Chart Execution',
-    });
-    setIsSubmitting(false);
+    try {
+      await executeOrder({
+        symbol: selectedQuote.symbol,
+        type,
+        lots: customLots,
+        stopLoss: calculatedSlPrice,
+        takeProfit: calculatedTpPrice,
+        strategyName: 'Instant Chart Execution',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -350,7 +366,7 @@ export const MarketsTab: React.FC = () => {
       {/* 2. Category Filter & Search Bar */}
       <div className="flex flex-col sm:flex-row gap-2.5 items-center justify-between">
         <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0">
-          {(['ALL', 'MAJORS', 'MINORS', 'METALS'] as const).map(cat => (
+          {(['ALL', 'MAJORS', 'METALS', 'CRYPTO'] as const).map(cat => (
             <button
               key={cat}
               onClick={() => setActiveCategory(cat)}
@@ -360,7 +376,7 @@ export const MarketsTab: React.FC = () => {
                   : 'bg-[#0E1013] text-white/50 hover:text-white border-white/10 hover:border-white/20'
               }`}
             >
-              {cat === 'ALL' ? t.markets.allPairs : cat === 'MAJORS' ? t.markets.majors : cat === 'MINORS' ? t.markets.minors : t.markets.metals}
+              {cat === 'ALL' ? t.markets.allPairs : cat === 'MAJORS' ? t.markets.majors : cat === 'METALS' ? t.markets.metals : 'Crypto Spot'}
             </button>
           ))}
         </div>
@@ -384,8 +400,8 @@ export const MarketsTab: React.FC = () => {
         candleSource={candleSource}
         syncError={candleSyncError}
         onInstantTrade={handleInstantTrade}
-        onCandleClose={() => loadCandlesFnRef.current?.()}
-        onRetrySync={() => loadCandlesFnRef.current?.()}
+        onCandleClose={() => loadCandlesFnRef.current?.(false)}
+        onRetrySync={() => loadCandlesFnRef.current?.(true)}
       />
 
       {/* 4. Currency Strength Heatmap & Order Book Depth Row */}

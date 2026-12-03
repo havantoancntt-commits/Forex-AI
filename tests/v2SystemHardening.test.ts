@@ -14,8 +14,10 @@ import { riskEngine } from '../server/domain/risk/riskEngine';
 import { currencyConversionService } from '../server/domain/market/currencyConversionService';
 import { brokerManager, OandaAdapter } from '../server/domain/broker/brokerAdapter';
 import { orderService } from '../server/domain/trading/orderService';
-import { marketDataProvider, canonicalSymbolKey } from '../server/domain/market/marketDataProvider';
+import { marketDataProvider, canonicalSymbolKey, PAIR_CONFIGS } from '../server/domain/market/marketDataProvider';
 import { marketRouter } from '../server/api/marketRouter';
+import { authRouter } from '../server/api/authRouter';
+import { tradingRouter } from '../server/api/tradingRouter';
 import { agentsRouter } from '../server/api/agentsRouter';
 import { MemoryRateLimiter } from '../server/security/rateLimiter';
 import { securityHeadersMiddleware } from '../server/security/headers';
@@ -575,6 +577,111 @@ describe('V2 System Hardening Audit Verification (Sprints 1–6)', () => {
       });
       expect(cycle.symbol).toBe('EURUSD');
       expect(cycle.stageOutputs.length).toBe(6);
+    });
+
+    it('serves valid OHLCV candles for every instrument in PAIR_CONFIGS (MAJORS, METALS, CRYPTO)', async () => {
+      const app = express();
+      app.use('/api/v1/market', marketRouter);
+
+      await withEphemeralServer(app, async baseUrl => {
+        for (const sym of Object.keys(PAIR_CONFIGS)) {
+          const res = await fetch(`${baseUrl}/api/v1/market/candles?symbol=${encodeURIComponent(sym)}&timeframe=H1`);
+          expect(res.status).toBe(200);
+          const json = await res.json();
+          expect(json.symbol).toBe(sym);
+          expect(Array.isArray(json.candles)).toBe(true);
+          expect(json.candles.length).toBeGreaterThanOrEqual(30);
+        }
+      });
+    });
+
+    it('completes full authenticated DEMO order lifecycle: demo-session -> submit -> status -> modify -> close', async () => {
+      const app = express();
+      app.use(express.json());
+      app.use('/api/auth', authRouter);
+      app.use('/api/trading', tradingRouter);
+
+      // Seed fresh EURUSD quote so riskEngine has fresh Bid/Ask & 1.5+ R:R
+      marketDataProvider.ingestValidatedTick({
+        symbol: 'EURUSD',
+        bid: 1.095,
+        ask: 1.0951,
+        provider: 'VITEST_DEMO_ECN',
+        providerTimestamp: Date.now(),
+        dataSource: 'DEMO_BASELINE',
+        sourceClassification: 'DEMO',
+        isSyntheticSpread: false,
+        isAuthoritativeExecutionPrice: true,
+      });
+
+      await withEphemeralServer(app, async baseUrl => {
+        const sessionRes = await fetch(`${baseUrl}/api/auth/demo-session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        expect(sessionRes.status).toBe(200);
+        const sessionData = await sessionRes.json();
+        const token = sessionData.token as string;
+        expect(token).toBeTruthy();
+
+        const authHeaders = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        };
+
+        const idemKey = `E2E-TEST-${Date.now()}`;
+        const submitRes = await fetch(`${baseUrl}/api/trading/order`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            idempotencyKey: idemKey,
+            symbol: 'EURUSD',
+            type: 'BUY',
+            lots: 0.1,
+            orderType: 'MARKET',
+            stopLoss: 1.092,
+            takeProfit: 1.102,
+            accountMode: 'demo',
+          }),
+        });
+        expect(submitRes.status).toBe(200);
+        const submitJson = await submitRes.json();
+        expect(submitJson.success).toBe(true);
+        const positionId = submitJson.position?.id as string;
+        expect(positionId).toBeTruthy();
+
+        const statusRes = await fetch(
+          `${baseUrl}/api/trading/orders/status?idempotencyKey=${encodeURIComponent(idemKey)}`,
+          { headers: authHeaders }
+        );
+        expect(statusRes.status).toBe(200);
+        const statusJson = await statusRes.json();
+        expect(statusJson.found).toBe(true);
+
+        const modRes = await fetch(`${baseUrl}/api/trading/modify-position`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            positionId,
+            stopLoss: 1.093,
+            takeProfit: 1.103,
+            isBreakEven: false,
+          }),
+        });
+        expect(modRes.status).toBe(200);
+        const modJson = await modRes.json();
+        expect(modJson.success).toBe(true);
+
+        const closeRes = await fetch(`${baseUrl}/api/trading/close`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ positionId }),
+        });
+        expect(closeRes.status).toBe(200);
+        const closeJson = await closeRes.json();
+        expect(closeJson.success).toBe(true);
+      });
     });
   });
 });
