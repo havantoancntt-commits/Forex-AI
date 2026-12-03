@@ -11,6 +11,7 @@ import { economicCalendarService } from '../domain/market/economicCalendarServic
 import { authenticateUser, requireRole, AuthenticatedRequest } from '../middleware/auth';
 
 import { getWsGatewayStats } from '../realtime/wsServer';
+import { getSseGatewayStats } from './marketRouter';
 import { ProductionTruthPolicy } from '../domain/ProductionTruthPolicy';
 
 export const systemRouter = Router();
@@ -23,6 +24,7 @@ systemRouter.get('/health', (_req: Request, res: Response) => {
   const isPostgresActive = postgresBridge.isPostgresActive();
   const gateway = marketDataProvider.getGatewayHealth();
   const wsStats = getWsGatewayStats();
+  const sseStats = getSseGatewayStats();
   const brokerConns = brokerManager.getConnections();
 
   res.json({
@@ -39,6 +41,7 @@ systemRouter.get('/health', (_req: Request, res: Response) => {
     services: {
       marketDataFeed: gateway.overallStatus,
       websocketGateway: wsStats.transportReady ? 'READY' : 'STOPPED',
+      sseGateway: sseStats.transportReady ? 'READY' : 'STOPPED',
       riskEngine: 'ACTIVE',
       orderEngine: 'ACTIVE',
       brokerConnection: brokerManager.hasActiveLiveBroker()
@@ -61,10 +64,11 @@ systemRouter.get('/diagnostics', (_req: Request, res: Response) => {
   const isPostgresActive = postgresBridge.isPostgresActive();
   const gateway = marketDataProvider.getGatewayHealth();
   const wsStats = getWsGatewayStats();
+  const sseStats = getSseGatewayStats();
   const execDiag = orderService.getExecutionDiagnostics();
   const brokerConns = brokerManager.getConnections();
-  const reconReports = brokerReconciliationEngine.getAllReports();
-  const lockedAccounts = reconReports.filter(r => r.safetyLockEngaged).map(r => r.accountId);
+  const brokerCapabilities = brokerManager.getCapabilitiesSummary();
+  const reconDiag = brokerReconciliationEngine.getDiagnostics();
 
   const authSummary = {
     jwtSecretConfigured: Boolean(process.env.JWT_SECRET),
@@ -77,6 +81,9 @@ systemRouter.get('/diagnostics', (_req: Request, res: Response) => {
     systemHealth: gateway.overallStatus === 'DISCONNECTED' ? 'DEGRADED' : 'HEALTHY',
     environment: process.env.NODE_ENV || 'development',
     version: '3.1.0-QUANTUM',
+    appVersion: '3.1.0-QUANTUM',
+    pwaVersion: '3.1.0-QUANTUM',
+    backendVersion: '3.1.0-QUANTUM',
     uptimeSeconds: Math.floor(process.uptime()),
     memoryUsageMB: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
     database: {
@@ -88,9 +95,11 @@ systemRouter.get('/diagnostics', (_req: Request, res: Response) => {
     },
     marketFeed: gateway,
     websocket: wsStats,
+    sse: sseStats,
     broker: {
       activeConnectionsCount: brokerConns.length,
       hasVerifiedLiveBroker: brokerManager.hasActiveLiveBroker(),
+      capabilities: brokerCapabilities,
       connections: brokerConns.map(c => ({
         id: c.id,
         platform: c.platform,
@@ -99,15 +108,26 @@ systemRouter.get('/diagnostics', (_req: Request, res: Response) => {
         status: c.status,
         pingMs: c.pingMs,
         isVerifiedLive: c.isVerifiedLive,
+        verificationMode: c.verificationMode || 'SANDBOX_ADAPTER',
+        capabilities: c.capabilities,
         lastConnected: c.lastConnected,
       })),
     },
     execution: execDiag,
+    accountSync: {
+      snapshotVersion: orderService.getSnapshotVersion(),
+      authoritativeServerSync: true,
+      timestamp: Date.now(),
+    },
     auth: authSummary,
     reconciliation: {
-      reportsCount: reconReports.length,
-      lockedAccountsCount: lockedAccounts.length,
-      lockedAccounts,
+      status: reconDiag.status,
+      lastReconciliationAt: reconDiag.lastReconciliationAt,
+      reportsCount: reconDiag.totalReports,
+      lockedAccountsCount: reconDiag.lockedAccountsCount,
+      lockedAccounts: reconDiag.lockedAccounts,
+      errorCodes: reconDiag.errorCodes,
+      latestReports: reconDiag.latestReports,
     },
     timestamp: Date.now(),
   });

@@ -400,7 +400,7 @@ export function calculateCurrencyStrengths(mode: DataMode = 'LIVE'): Record<stri
 
   // Derive strength based on real change percentages
   for (const [sym, quote] of Object.entries(quotes)) {
-    if (quote.feedStatus !== 'LIVE' && quote.feedStatus !== 'DEMO') continue;
+    if (quote.feedStatus !== 'LIVE' && quote.feedStatus !== 'REFERENCE_DATA' && quote.feedStatus !== 'DEMO') continue;
     const delta = quote.change24hPercent || 0;
 
     if (sym === 'EURUSD') {

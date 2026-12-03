@@ -33,6 +33,7 @@ import {
 import { Language, TranslationDict, translations } from '../i18n/translations';
 import { getPipValuePerLotUSD } from '../utils/tradingMath';
 import { usePwaLifecycle, PwaLifecycleState } from '../pwa/usePwaLifecycle';
+import { pwaRecoveryCoordinator, RecoveryReason } from '../pwa/recoveryCoordinator';
 import { MarketStreamClient, MarketTransportKind } from '../services/marketStreamClient';
 
 export interface ExecuteOrderParams {
@@ -58,6 +59,10 @@ export interface OrderExecutionClientResult {
   rejectionCode?: string;
   orderId?: string;
   orderReference?: string;
+  idempotencyKey?: string;
+  state?: string;
+  executionStatus?: string;
+  unknownExecution?: boolean;
   openPrice?: number;
   latencyMs?: number;
 }
@@ -137,6 +142,7 @@ interface TradingContextType {
   playNotificationSound: (type: 'success' | 'alert' | 'halt') => void;
   executeOrder: (params: ExecuteOrderParams) => Promise<boolean>;
   executeOrderDetailed: (params: ExecuteOrderParams) => Promise<OrderExecutionClientResult>;
+  verifyOrderStatus: (lookup: { idempotencyKey?: string; orderId?: string; orderReference?: string }) => Promise<{ found: boolean; order?: any; position?: any; source?: string }>;
   closePosition: (positionId: string, partialRatio?: number) => Promise<boolean>;
   closeAllPositions: () => Promise<boolean>;
   modifyPosition: (positionId: string, params: { stopLoss?: number; takeProfit?: number; isBreakEven?: boolean; trailingStopActive?: boolean }) => Promise<boolean>;
@@ -367,6 +373,13 @@ function mapServerQuotesToFrontend(
 
     const nextFeedStatus = q.feedStatus || cached?.feedStatus;
     const nextConnStatus = q.connectionStatus || cached?.connectionStatus;
+    const nextSourceClassification = q.sourceClassification || cached?.sourceClassification;
+    const nextIsSyntheticSpread =
+      typeof q.isSyntheticSpread === 'boolean' ? q.isSyntheticSpread : cached?.isSyntheticSpread;
+    const nextIsAuthoritative =
+      typeof q.isAuthoritativeExecutionPrice === 'boolean'
+        ? q.isAuthoritativeExecutionPrice
+        : cached?.isAuthoritativeExecutionPrice;
 
     if (
       cached &&
@@ -377,6 +390,9 @@ function mapServerQuotesToFrontend(
       cached.tickDirection === tickDirection &&
       cached.feedStatus === nextFeedStatus &&
       cached.connectionStatus === nextConnStatus &&
+      cached.sourceClassification === nextSourceClassification &&
+      cached.isSyntheticSpread === nextIsSyntheticSpread &&
+      cached.isAuthoritativeExecutionPrice === nextIsAuthoritative &&
       !hasDepthChange
     ) {
       result.push(cached);
@@ -410,8 +426,13 @@ function mapServerQuotesToFrontend(
       session: q.session || 'London/NY Overlap',
       lastUpdated: q.timestamp || q.lastUpdated || Date.now(),
       receivedAt: q.receivedAt || q.timestamp || Date.now(),
+      providerTimestamp: typeof q.providerTimestamp === 'number' ? q.providerTimestamp : cached?.providerTimestamp,
+      dataAgeMs: typeof q.dataAgeMs === 'number' ? q.dataAgeMs : cached?.dataAgeMs,
       sequence: typeof q.sequence === 'number' ? q.sequence : cached?.sequence,
       feedStatus: nextFeedStatus,
+      sourceClassification: nextSourceClassification,
+      isSyntheticSpread: nextIsSyntheticSpread,
+      isAuthoritativeExecutionPrice: nextIsAuthoritative,
       connectionStatus: nextConnStatus,
       dataSource: q.dataSource || cached?.dataSource,
       provider: q.provider || cached?.provider,
@@ -461,15 +482,27 @@ function isDemoJwtToken(token?: string | null): boolean {
   }
 }
 
-async function ensureTradingAuthHeaders(accountMode: AccountMode, preferredSessionId?: string): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-  };
-  if (typeof window === 'undefined') return headers;
+function isJwtTokenExpired(token?: string | null, leewaySeconds = 30): boolean {
+  if (!token || token.split('.').length !== 3) return true;
+  try {
+    const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64));
+    if (typeof payload?.exp !== 'number') return false;
+    return payload.exp <= Math.floor(Date.now() / 1000) + leewaySeconds;
+  } catch {
+    return true;
+  }
+}
 
-  let token = localStorage.getItem('forexai_auth_token');
-  if (!token && accountMode !== 'live') {
+let demoSessionInFlightPromise: Promise<string | null> | null = null;
+
+async function mintOrReuseDemoToken(preferredSessionId?: string): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (demoSessionInFlightPromise) {
+    return demoSessionInFlightPromise;
+  }
+
+  demoSessionInFlightPromise = (async () => {
     const sessionId = preferredSessionId || extractStoredDemoSessionId(null);
     try {
       const resp = await fetch('/api/auth/demo-session', {
@@ -480,14 +513,44 @@ async function ensureTradingAuthHeaders(accountMode: AccountMode, preferredSessi
       if (resp.ok) {
         const data = await resp.json();
         if (data?.token) {
-          token = data.token;
           localStorage.setItem('forexai_auth_token', data.token);
           if (data.user) {
             localStorage.setItem('forexai_demo_user', JSON.stringify(data.user));
           }
+          return data.token as string;
         }
       }
-    } catch {}
+    } catch {
+      // ignore
+    }
+    return null;
+  })().finally(() => {
+    demoSessionInFlightPromise = null;
+  });
+
+  return demoSessionInFlightPromise;
+}
+
+async function ensureTradingAuthHeaders(accountMode: AccountMode, preferredSessionId?: string): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+  };
+  if (typeof window === 'undefined') return headers;
+
+  let token = localStorage.getItem('forexai_auth_token');
+  const hasRegisteredUser = Boolean(localStorage.getItem('forexai_current_user'));
+
+  if (token && isJwtTokenExpired(token)) {
+    const expiredDemoId = preferredSessionId || extractStoredDemoSessionId(token);
+    const wasDemo = isDemoJwtToken(token);
+    localStorage.removeItem('forexai_auth_token');
+    token = null;
+    if (accountMode !== 'live' && (wasDemo || !hasRegisteredUser)) {
+      token = await mintOrReuseDemoToken(expiredDemoId);
+    }
+  } else if (!token && accountMode !== 'live') {
+    token = await mintOrReuseDemoToken(preferredSessionId);
   }
 
   if (token) {
@@ -511,11 +574,19 @@ async function authorizedTradingFetch(
     },
   });
 
-  const canRecoverDemoSession = accountMode !== 'live' && (isDemoJwtToken(existingToken) || !existingToken || !localStorage.getItem('forexai_user'));
+  const hasRegisteredUser = typeof window !== 'undefined' && Boolean(localStorage.getItem('forexai_current_user'));
+  const canRecoverDemoSession = accountMode !== 'live' && (isDemoJwtToken(existingToken) || !existingToken || !hasRegisteredUser);
   if (res.status === 401 && canRecoverDemoSession && typeof window !== 'undefined') {
     const preservedSessionId = extractStoredDemoSessionId(existingToken);
     localStorage.removeItem('forexai_auth_token');
-    const refreshedHeaders = await ensureTradingAuthHeaders(accountMode, preservedSessionId);
+    const refreshedToken = await mintOrReuseDemoToken(preservedSessionId);
+    const refreshedHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    if (refreshedToken) {
+      refreshedHeaders['Authorization'] = `Bearer ${refreshedToken}`;
+    }
     res = await fetch(url, {
       ...init,
       headers: {
@@ -823,6 +894,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const prevQuotesObjMapRef = useRef<Map<string, ForexPairQuote>>(new Map());
   const isFetchingRef = useRef<boolean>(false);
   const isSyncingAccountRef = useRef<boolean>(false);
+  const lastAccountSnapshotVersionRef = useRef<number>(0);
   const streamClientRef = useRef<MarketStreamClient | null>(null);
   const accountModeRef = useRef<AccountMode>(accountMode);
   const prevSignalsSigRef = useRef<string>('');
@@ -951,8 +1023,18 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    // 5. Account Diffing
-    if (unifiedRes.account) {
+    // 5 & 6. Account & Positions Diffing (guarded by monotonic snapshotVersion when provided)
+    const incomingVer = typeof unifiedRes.snapshotVersion === 'number' ? unifiedRes.snapshotVersion : 0;
+    const isFreshVersion =
+      incomingVer <= 0 ||
+      lastAccountSnapshotVersionRef.current <= 0 ||
+      incomingVer >= lastAccountSnapshotVersionRef.current;
+
+    if (isFreshVersion && incomingVer > lastAccountSnapshotVersionRef.current) {
+      lastAccountSnapshotVersionRef.current = incomingVer;
+    }
+
+    if (isFreshVersion && unifiedRes.account) {
       const accSignature = `${unifiedRes.account.balance}:${unifiedRes.account.equity}:${unifiedRes.account.marginFree ?? unifiedRes.account.freeMargin}:${unifiedRes.account.dailyPnl}`;
       if (accSignature !== prevAccountSigRef.current) {
         prevAccountSigRef.current = accSignature;
@@ -961,12 +1043,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ...unifiedRes.account,
           freeMargin: unifiedRes.account.freeMargin ?? unifiedRes.account.marginFree ?? prev.freeMargin,
           openPositionsCount: unifiedRes.positions?.length || 0,
+          isProvisionalEquity: false,
+          snapshotVersion: incomingVer > 0 ? incomingVer : prev.snapshotVersion,
         }));
       }
     }
 
-    // 6. Positions Diffing
-    if (unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
+    if (isFreshVersion && unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
       const cleanPositions = unifiedRes.positions.filter((p: any) => !isLegacyTestRemnant(p));
       const posSignature = cleanPositions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
       if (posSignature !== prevPositionsSigRef.current) {
@@ -1097,44 +1180,59 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       clearTimeout(timeoutId);
 
       let syncedTimestamp = 0;
+      let latestSnapshotVersion = lastAccountSnapshotVersionRef.current;
 
       if (accountRes.status === 'fulfilled' && accountRes.value.ok) {
         const data = await accountRes.value.json().catch(() => null);
         if (data?.success) {
-          syncedTimestamp = Date.now();
+          const incomingVersion = typeof data.snapshotVersion === 'number' ? data.snapshotVersion : 0;
+          const isStaleOutOfOrder =
+            incomingVersion > 0 &&
+            lastAccountSnapshotVersionRef.current > 0 &&
+            incomingVersion < lastAccountSnapshotVersionRef.current;
 
-          if (data.account) {
-            const accSig = `${data.account.balance}:${data.account.equity}:${data.account.marginFree ?? data.account.freeMargin}:${data.account.dailyPnl}`;
-            if (accSig !== prevAccountSigRef.current) {
-              prevAccountSigRef.current = accSig;
-              setAccount(prev => ({
-                ...prev,
-                ...data.account,
-                freeMargin: data.account.freeMargin ?? data.account.marginFree ?? prev.freeMargin,
-                openPositionsCount: Array.isArray(data.positions) ? data.positions.length : prev.openPositionsCount,
-              }));
+          if (!isStaleOutOfOrder) {
+            syncedTimestamp = Date.now();
+            if (incomingVersion > lastAccountSnapshotVersionRef.current) {
+              lastAccountSnapshotVersionRef.current = incomingVersion;
+              latestSnapshotVersion = incomingVersion;
             }
-          }
 
-          if (Array.isArray(data.positions)) {
-            const cleanPositions = data.positions.filter((p: any) => !isLegacyTestRemnant(p));
-            const posSig = cleanPositions.length === 0
-              ? '__EMPTY__'
-              : cleanPositions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
-            if (posSig !== prevPositionsSigRef.current) {
-              prevPositionsSigRef.current = posSig;
-              setPositions(cleanPositions);
+            if (data.account) {
+              const accSig = `${data.account.balance}:${data.account.equity}:${data.account.marginFree ?? data.account.freeMargin}:${data.account.dailyPnl}:${incomingVersion}`;
+              if (accSig !== prevAccountSigRef.current) {
+                prevAccountSigRef.current = accSig;
+                setAccount(prev => ({
+                  ...prev,
+                  ...data.account,
+                  freeMargin: data.account.freeMargin ?? data.account.marginFree ?? prev.freeMargin,
+                  openPositionsCount: Array.isArray(data.positions) ? data.positions.length : prev.openPositionsCount,
+                  isProvisionalEquity: false,
+                  snapshotVersion: incomingVersion > 0 ? incomingVersion : prev.snapshotVersion,
+                }));
+              }
             }
-          }
 
-          if (Array.isArray(data.journalLogs)) {
-            const cleanJournal = data.journalLogs.filter((j: any) => !isLegacyTestRemnant(j));
-            const jrnSig = cleanJournal.length === 0
-              ? '__EMPTY__'
-              : cleanJournal.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
-            if (jrnSig !== prevJournalSigRef.current) {
-              prevJournalSigRef.current = jrnSig;
-              setJournalLogs(cleanJournal);
+            if (Array.isArray(data.positions)) {
+              const cleanPositions = data.positions.filter((p: any) => !isLegacyTestRemnant(p));
+              const posSig = cleanPositions.length === 0
+                ? '__EMPTY__'
+                : cleanPositions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
+              if (posSig !== prevPositionsSigRef.current) {
+                prevPositionsSigRef.current = posSig;
+                setPositions(cleanPositions);
+              }
+            }
+
+            if (Array.isArray(data.journalLogs)) {
+              const cleanJournal = data.journalLogs.filter((j: any) => !isLegacyTestRemnant(j));
+              const jrnSig = cleanJournal.length === 0
+                ? '__EMPTY__'
+                : cleanJournal.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+              if (jrnSig !== prevJournalSigRef.current) {
+                prevJournalSigRef.current = jrnSig;
+                setJournalLogs(cleanJournal);
+              }
             }
           }
         }
@@ -1144,8 +1242,12 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (brokerRes.status === 'fulfilled' && brokerRes.value.ok) {
         const bData = await brokerRes.value.json().catch(() => null);
         const conns = Array.isArray(bData?.connections) ? bData.connections : [];
-        const hasVerifiedLive = conns.some((c: any) => c.status === 'CONNECTED_LIVE' || c.isVerifiedLive);
-        const hasAnyConnected = conns.some((c: any) => c.status === 'CONNECTED_LIVE' || c.status === 'CONNECTED_DEMO');
+        const hasVerifiedLive = conns.some(
+          (c: any) => (c.status === 'CONNECTED' && c.isVerifiedLive) || c.status === 'CONNECTED_LIVE'
+        );
+        const hasAnyConnected = conns.some(
+          (c: any) => c.status === 'CONNECTED' || c.status === 'CONNECTED_LIVE' || c.status === 'CONNECTED_DEMO'
+        );
         nextBrokerStatus = hasVerifiedLive ? 'CONNECTED' : hasAnyConnected ? 'STANDBY' : 'DISCONNECTED';
       }
 
@@ -1154,6 +1256,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ...prev,
           brokerStatus: nextBrokerStatus ?? prev.brokerStatus,
           lastAccountUpdate: syncedTimestamp > 0 ? syncedTimestamp : prev.lastAccountUpdate,
+          snapshotVersion: latestSnapshotVersion > 0 ? latestSnapshotVersion : prev.snapshotVersion,
         }));
       }
     } catch {
@@ -1188,13 +1291,27 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     syncAccountRef.current = syncTradingAccountState;
   }, [syncTradingAccountState]);
 
-  const handlePwaResume = useCallback((reason: 'visibility' | 'focus' | 'online' | 'pageshow') => {
-    streamClientRef.current?.reconnectNow();
-    refreshMarketDataRef.current();
-    syncAccountRef.current();
-    if (reason === 'online') {
-      addAuditLog('Mạng đã khôi phục — đang đồng bộ lại WebSocket & trạng thái tài khoản.', 'success');
-    }
+  useEffect(() => {
+    pwaRecoveryCoordinator.setExecutor(async () => {
+      streamClientRef.current?.ensureConnected();
+      streamClientRef.current?.requestRefresh();
+      await Promise.allSettled([refreshMarketDataRef.current(), syncAccountRef.current()]);
+    });
+    return () => {
+      pwaRecoveryCoordinator.dispose();
+    };
+  }, []);
+
+  const handlePwaResume = useCallback((reason: RecoveryReason) => {
+    pwaRecoveryCoordinator.trigger(reason).then(ev => {
+      setSystemHealth(prev => ({
+        ...prev,
+        lastRecoveryEvent: ev,
+      }));
+      if (reason === 'online' && ev.outcome === 'SUCCESS') {
+        addAuditLog('Mạng đã khôi phục — đã đồng bộ lại luồng dữ liệu & tài khoản.', 'success');
+      }
+    }).catch(() => {});
   }, [addAuditLog]);
 
   const pwaLifecycle = usePwaLifecycle(handlePwaResume);
@@ -1226,18 +1343,28 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     streamClientRef.current = client;
     client.start();
 
+    // Dedicated controlled polling loop (3000ms) active ONLY when stream degrades to POLLING transport
+    const pollingFallbackTimer = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (streamClientRef.current?.getTransport() === 'POLLING') {
+        refreshMarketDataRef.current();
+      }
+    }, 3000);
+
     // Lightweight periodic reconciliation (signals/news/account) — skipped when offline or backgrounded
     const syncTimer = setInterval(() => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const transport = streamClientRef.current?.getTransport();
-      if (transport !== 'WEBSOCKET' && transport !== 'SSE') {
+      if (transport !== 'WEBSOCKET' && transport !== 'SSE' && transport !== 'POLLING') {
         refreshMarketDataRef.current();
       }
       syncAccountRef.current();
     }, 10000);
 
     return () => {
+      clearInterval(pollingFallbackTimer);
       clearInterval(syncTimer);
       client.dispose();
       streamClientRef.current = null;
@@ -1286,6 +1413,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           floatingPnl: parseFloat(totalFloating.toFixed(2)),
           equity: parseFloat((prevAcc.balance + totalFloating).toFixed(2)),
           freeMargin: parseFloat((prevAcc.balance + totalFloating - prevAcc.margin).toFixed(2)),
+          isProvisionalEquity: true,
         }));
         return updatedPositions;
       }
@@ -1293,7 +1421,44 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, [quotes]);
 
-  // Execute Order with detailed structured result & 401 token auto-recovery
+  // Verify Order Status against authoritative server execution ledger
+  const verifyOrderStatus = useCallback(
+    async (lookup: {
+      idempotencyKey?: string;
+      orderId?: string;
+      orderReference?: string;
+    }): Promise<{ found: boolean; order?: any; position?: any; source?: string }> => {
+      try {
+        const params = new URLSearchParams();
+        if (lookup.idempotencyKey) params.set('idempotencyKey', lookup.idempotencyKey);
+        if (lookup.orderId) params.set('orderId', lookup.orderId);
+        if (lookup.orderReference) params.set('orderReference', lookup.orderReference);
+        if (!params.toString()) return { found: false };
+
+        const res = await authorizedTradingFetch(
+          `/api/trading/orders/status?${params.toString()}`,
+          { method: 'GET' },
+          accountModeRef.current
+        );
+        if (!res.ok) return { found: false };
+        const data = await res.json().catch(() => null);
+        if (data?.found) {
+          return {
+            found: true,
+            order: data.order,
+            position: data.position,
+            source: data.source,
+          };
+        }
+        return { found: false };
+      } catch {
+        return { found: false };
+      }
+    },
+    []
+  );
+
+  // Execute Order with detailed structured result, 401 auto-recovery, and timeout UNKNOWN_EXECUTION_STATE guard
   const executeOrderDetailed = async (params: ExecuteOrderParams): Promise<OrderExecutionClientResult> => {
     if (riskSettings.isTradingHalted) {
       const msg = 'Hệ thống đang HALTED bởi Risk Guardian. Vui lòng tắt Emergency Halt trước khi đặt lệnh.';
@@ -1303,16 +1468,15 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const quote = quotes.find(q => q.symbol === params.symbol);
+    const openPrice = quote ? (params.type === 'BUY' ? quote.ask : quote.bid) : 0;
+    const idempotencyKey =
+      params.idempotencyKey ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `ORD-${Date.now()}-${params.symbol}`);
 
     try {
-      const quote = quotes.find(q => q.symbol === params.symbol);
-      const openPrice = quote ? (params.type === 'BUY' ? quote.ask : quote.bid) : 0;
-      const idempotencyKey =
-        params.idempotencyKey ||
-        (typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `ORD-${Date.now()}-${params.symbol}`);
-
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
 
@@ -1335,6 +1499,25 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const latencyMs = Math.max(1, Math.round(endedAt - startedAt));
       const data = await res.json().catch(() => null);
 
+      if (res.status === 202 || data?.state === 'PENDING_RECONCILIATION' || data?.executionStatus === 'UNKNOWN_EXECUTION_STATE') {
+        const unknownMsg =
+          data?.error ||
+          'Trạng thái khớp lệnh chưa xác định (UNKNOWN_EXECUTION_STATE). Đã tạm khóa gửi trùng để đối soát.';
+        addAuditLog(`Order Pending Reconciliation: ${unknownMsg}`, 'warn');
+        return {
+          success: false,
+          unknownExecution: true,
+          state: 'PENDING_RECONCILIATION',
+          executionStatus: 'UNKNOWN_EXECUTION_STATE',
+          idempotencyKey,
+          orderId: data?.orderId,
+          orderReference: data?.orderReference,
+          rejectionCode: data?.rejectionCode || 'UNKNOWN_EXECUTION_STATE',
+          error: unknownMsg,
+          latencyMs,
+        };
+      }
+
       if (res.ok && data?.success) {
         const execPrice = data.position?.openPrice || openPrice;
         addAuditLog(
@@ -1347,6 +1530,9 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           success: true,
           orderId: data.orderId,
           orderReference: data.orderReference,
+          idempotencyKey,
+          state: data.state || 'FILLED',
+          executionStatus: data.executionStatus || 'FILLED',
           openPrice: execPrice,
           latencyMs,
         };
@@ -1358,20 +1544,55 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return {
         success: false,
         error: errorMsg,
+        idempotencyKey,
+        state: data?.state || 'REJECTED',
+        executionStatus: data?.executionStatus || 'REJECTED',
         rejectionCode: data?.rejectionCode || data?.code,
         latencyMs,
       };
     } catch (err: any) {
       const isTimeout = err?.name === 'AbortError';
-      const errorMsg = isTimeout
-        ? 'Quá thời gian chờ phản hồi từ Execution Engine (Timeout 8s).'
-        : (err?.message || 'Lỗi kết nối mạng khi gửi lệnh.');
+      if (isTimeout) {
+        // Never assume timeout == failure! Check server order status once by idempotencyKey before reporting UNKNOWN
+        const probe = await verifyOrderStatus({ idempotencyKey });
+        if (probe.found && probe.order) {
+          const st = String(probe.order.executionStatus || probe.order.state || '').toUpperCase();
+          if (st === 'FILLED' || st === 'ORDER_FILLED') {
+            await Promise.allSettled([refreshMarketData(), syncTradingAccountState()]);
+            playNotificationSound('success');
+            return {
+              success: true,
+              orderId: probe.order.orderId,
+              orderReference: probe.order.orderReference,
+              idempotencyKey,
+              state: 'FILLED',
+              executionStatus: 'FILLED',
+              openPrice: probe.position?.openPrice || probe.order.executionPrice || openPrice,
+            };
+          }
+        }
+        const unknownMsg =
+          'Quá thời gian chờ phản hồi từ Execution Engine (Timeout 8s). Lệnh chuyển sang UNKNOWN_EXECUTION_STATE — vui lòng xác minh trước khi đặt lệnh mới.';
+        addAuditLog(`Order Timeout (Pending Verification): ${unknownMsg}`, 'warn');
+        return {
+          success: false,
+          unknownExecution: true,
+          state: 'PENDING_RECONCILIATION',
+          executionStatus: 'UNKNOWN_EXECUTION_STATE',
+          idempotencyKey,
+          rejectionCode: 'UNKNOWN_EXECUTION_STATE',
+          error: unknownMsg,
+        };
+      }
+
+      const errorMsg = err?.message || 'Lỗi kết nối mạng khi gửi lệnh.';
       addAuditLog(`Order Execution Failed: ${errorMsg}`, 'danger');
       playNotificationSound('halt');
       return {
         success: false,
         error: errorMsg,
-        rejectionCode: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        idempotencyKey,
+        rejectionCode: 'NETWORK_ERROR',
       };
     }
   };
@@ -2189,6 +2410,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         playNotificationSound,
         executeOrder,
         executeOrderDetailed,
+        verifyOrderStatus,
         closePosition,
         closeAllPositions,
         modifyPosition,

@@ -63,7 +63,7 @@ export class AISignalService {
       if (!q || !cfg) continue;
 
       // Never emit synthetic signals when live price is unavailable
-      if (q.mid <= 0 || q.feedStatus === 'DATA_UNAVAILABLE' || q.feedStatus === 'WEEKEND_CLOSED') {
+      if (q.mid <= 0 || q.feedStatus === 'DATA_UNAVAILABLE' || q.feedStatus === 'UNAVAILABLE' || q.feedStatus === 'WEEKEND_CLOSED') {
         continue;
       }
 

@@ -1,14 +1,24 @@
 import { EventEmitter } from 'events';
-import { brokerManager, BrokerAccountInfo, BrokerPosition } from './brokerAdapter';
-import { tradingDb, StoredPosition } from '../../infrastructure/database/tradingDb';
-import { pgStorage } from '../../infrastructure/database/pgAdapter';
+import { brokerManager, BrokerPosition } from './brokerAdapter';
+import { tradingDb } from '../../infrastructure/database/tradingDb';
 
 export type ReconciliationStatus = 'IN_SYNC' | 'DEGRADED' | 'OUT_OF_SYNC' | 'ERROR';
 
+export type ReconciliationErrorCode =
+  | 'BALANCE_DRIFT'
+  | 'EQUITY_DRIFT'
+  | 'MISSING_IN_BROKER'
+  | 'GHOST_ON_BROKER'
+  | 'LOT_MISMATCH'
+  | 'ORPHAN_PENDING_ORDER'
+  | 'BROKER_UNREACHABLE';
+
 export interface PositionMismatch {
-  type: 'MISSING_IN_BROKER' | 'GHOST_ON_BROKER' | 'LOT_MISMATCH' | 'SIDE_MISMATCH' | 'PRICE_DISCREPANCY';
+  type: 'MISSING_IN_BROKER' | 'GHOST_ON_BROKER' | 'LOT_MISMATCH' | 'SIDE_MISMATCH' | 'PRICE_DISCREPANCY' | 'ORDER_DISCREPANCY';
+  code?: ReconciliationErrorCode;
   positionId?: string;
   brokerPositionId?: string;
+  orderId?: string;
   symbol: string;
   internalValue: any;
   brokerValue: any;
@@ -16,12 +26,27 @@ export interface PositionMismatch {
   description: string;
 }
 
+export interface PendingOrderInspectItem {
+  orderId: string;
+  idempotencyKey?: string;
+  accountId: string;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  lots: number;
+  brokerOrderId?: string;
+  executionStatus: string;
+}
+
+export interface OrderReconciliationInspector {
+  getPendingOrdersForAccount(accountId: string): PendingOrderInspectItem[];
+}
+
 export interface AccountReconciliationReport {
   accountId: string;
   brokerId: string;
   timestamp: number;
   status: ReconciliationStatus;
-  balanceDiscrepancy: number; // brokerBalance - internalBalance
+  balanceDiscrepancy: number;
   equityDiscrepancy: number;
   internalBalance: number;
   brokerBalance: number;
@@ -29,6 +54,8 @@ export interface AccountReconciliationReport {
   brokerEquity: number;
   internalPositionCount: number;
   brokerPositionCount: number;
+  pendingOrdersCount: number;
+  errorCodes: ReconciliationErrorCode[];
   mismatches: PositionMismatch[];
   safetyLockEngaged: boolean;
   resolutionActionTaken?: string;
@@ -40,10 +67,18 @@ export class BrokerReconciliationEngine extends EventEmitter {
   private discrepancyThresholdUsd = 0.05;
   private isRunning = false;
   private intervalTimer: NodeJS.Timeout | null = null;
+  private lastReconciliationAt = 0;
+  private orderInspector: OrderReconciliationInspector | null = null;
 
   constructor() {
     super();
-    this.startPeriodicReconciliation(30000); // Check every 30 seconds
+    if (!process.env.VITEST) {
+      this.startPeriodicReconciliation(30000);
+    }
+  }
+
+  public registerOrderInspector(inspector: OrderReconciliationInspector): void {
+    this.orderInspector = inspector;
   }
 
   public startPeriodicReconciliation(intervalMs: number = 30000) {
@@ -56,6 +91,7 @@ export class BrokerReconciliationEngine extends EventEmitter {
         console.error('[ReconciliationEngine] Periodic reconciliation error:', err);
       }
     }, intervalMs);
+    this.intervalTimer.unref?.();
   }
 
   public stopPeriodicReconciliation() {
@@ -66,16 +102,10 @@ export class BrokerReconciliationEngine extends EventEmitter {
     this.isRunning = false;
   }
 
-  /**
-   * Check if an account is locked due to state desynchronization
-   */
   public isAccountLocked(accountId: string): boolean {
     return this.lockedAccounts.has(accountId);
   }
 
-  /**
-   * Explicitly lock account due to safety desynchronization or emergency drill
-   */
   public lockAccount(accountId: string, reason: string = 'Safety Lock Engaged'): void {
     this.lockedAccounts.add(accountId);
     tradingDb.addAuditLog(
@@ -85,15 +115,12 @@ export class BrokerReconciliationEngine extends EventEmitter {
     this.emit('account_locked', { accountId, reason, timestamp: Date.now() });
   }
 
-  /**
-   * Schedule reconciliation for an account when an ambiguous order state is detected
-   */
   public scheduleReconciliation(accountId: string, orderId?: string): void {
     tradingDb.addAuditLog(
       `[Reconciliation] Lên lịch đối soát trạng thái broker cho tài khoản ${accountId}${orderId ? ` (Lệnh: ${orderId})` : ''}`,
       'warning'
     );
-    setTimeout(async () => {
+    const t = setTimeout(async () => {
       try {
         const conns = brokerManager.getConnections();
         const target = conns.find(c => c.accountNumber === accountId || c.accountInfo?.accountId === accountId);
@@ -104,11 +131,9 @@ export class BrokerReconciliationEngine extends EventEmitter {
         console.warn(`[ReconciliationEngine] Scheduled reconciliation failed for ${accountId}:`, err);
       }
     }, 1000);
+    t.unref?.();
   }
 
-  /**
-   * Unlock account after manual resolution
-   */
   public unlockAccount(accountId: string, adminReason: string = 'Manual Unlock by Admin'): boolean {
     if (this.lockedAccounts.has(accountId)) {
       this.lockedAccounts.delete(accountId);
@@ -122,9 +147,6 @@ export class BrokerReconciliationEngine extends EventEmitter {
     return false;
   }
 
-  /**
-   * Reconcile all connected broker accounts
-   */
   public async reconcileAllAccounts(): Promise<AccountReconciliationReport[]> {
     const connections = brokerManager.getConnections();
     const reports: AccountReconciliationReport[] = [];
@@ -139,16 +161,17 @@ export class BrokerReconciliationEngine extends EventEmitter {
     return reports;
   }
 
-  /**
-   * Perform comprehensive reconciliation for a single account
-   */
   public async reconcileAccount(accountId: string, brokerId: string): Promise<AccountReconciliationReport> {
     const mismatches: PositionMismatch[] = [];
+    const errorCodeSet = new Set<ReconciliationErrorCode>();
     const now = Date.now();
+    this.lastReconciliationAt = now;
 
-    // 1. Fetch live broker data
+    // 1. Fetch broker account, positions, and orders
     const brokerAccount = brokerManager.getAccount(accountId);
     const brokerPositions = brokerManager.getPositions(accountId);
+    const brokerOrders = await brokerManager.getOrders(accountId).catch(() => []);
+    const pendingInternalOrders = this.orderInspector?.getPendingOrdersForAccount(accountId) || [];
 
     // 2. Fetch internal DB data
     const internalAccount = tradingDb.getAccount();
@@ -157,6 +180,7 @@ export class BrokerReconciliationEngine extends EventEmitter {
     });
 
     if (!brokerAccount) {
+      errorCodeSet.add('BROKER_UNREACHABLE');
       const errorReport: AccountReconciliationReport = {
         accountId,
         brokerId,
@@ -170,15 +194,18 @@ export class BrokerReconciliationEngine extends EventEmitter {
         brokerEquity: 0,
         internalPositionCount: internalPositions.length,
         brokerPositionCount: 0,
+        pendingOrdersCount: pendingInternalOrders.length,
+        errorCodes: Array.from(errorCodeSet),
         mismatches: [{
           type: 'MISSING_IN_BROKER',
+          code: 'BROKER_UNREACHABLE',
           symbol: 'ALL',
           internalValue: 'CONNECTED',
           brokerValue: 'NOT_FOUND',
           severity: 'CRITICAL',
           description: `Broker account ${accountId} could not be resolved from active broker connection.`,
         }],
-        safetyLockEngaged: false,
+        safetyLockEngaged: this.lockedAccounts.has(accountId),
       };
       this.lastReports.set(accountId, errorReport);
       return errorReport;
@@ -189,13 +216,28 @@ export class BrokerReconciliationEngine extends EventEmitter {
     const equityDiff = parseFloat((brokerAccount.equity - internalAccount.equity).toFixed(2));
 
     if (Math.abs(balanceDiff) > this.discrepancyThresholdUsd) {
+      errorCodeSet.add('BALANCE_DRIFT');
       mismatches.push({
         type: 'PRICE_DISCREPANCY',
+        code: 'BALANCE_DRIFT',
         symbol: 'USD',
         internalValue: internalAccount.balance,
         brokerValue: brokerAccount.balance,
         severity: Math.abs(balanceDiff) > 10.0 ? 'CRITICAL' : 'WARNING',
         description: `Balance discrepancy detected: Internal $${internalAccount.balance} vs Broker $${brokerAccount.balance} (Delta: $${balanceDiff})`,
+      });
+    }
+
+    if (Math.abs(equityDiff) > 1.0 && Math.abs(equityDiff - balanceDiff) > 1.0) {
+      errorCodeSet.add('EQUITY_DRIFT');
+      mismatches.push({
+        type: 'PRICE_DISCREPANCY',
+        code: 'EQUITY_DRIFT',
+        symbol: 'USD',
+        internalValue: internalAccount.equity,
+        brokerValue: brokerAccount.equity,
+        severity: Math.abs(equityDiff) > 25.0 ? 'CRITICAL' : 'WARNING',
+        description: `Equity discrepancy detected: Internal $${internalAccount.equity} vs Broker $${brokerAccount.equity} (Delta: $${equityDiff})`,
       });
     }
 
@@ -211,8 +253,10 @@ export class BrokerReconciliationEngine extends EventEmitter {
     for (const ip of internalPositions) {
       const directMatch = brokerPosMap.get(ip.id) || brokerPosMap.get(`${ip.symbol}-${ip.type}-${ip.lots}`);
       if (!directMatch) {
+        errorCodeSet.add('MISSING_IN_BROKER');
         mismatches.push({
           type: 'MISSING_IN_BROKER',
+          code: 'MISSING_IN_BROKER',
           positionId: ip.id,
           symbol: ip.symbol,
           internalValue: `${ip.type} ${ip.lots} lots @ ${ip.openPrice}`,
@@ -220,29 +264,33 @@ export class BrokerReconciliationEngine extends EventEmitter {
           severity: 'CRITICAL',
           description: `Position ${ip.id} (${ip.symbol} ${ip.lots} lots) exists in internal DB but was not acknowledged by broker.`,
         });
-      } else {
-        if (Math.abs(directMatch.lots - ip.lots) > 0.001) {
-          mismatches.push({
-            type: 'LOT_MISMATCH',
-            positionId: ip.id,
-            brokerPositionId: directMatch.id,
-            symbol: ip.symbol,
-            internalValue: ip.lots,
-            brokerValue: directMatch.lots,
-            severity: 'CRITICAL',
-            description: `Lot size mismatch for ${ip.symbol}: DB=${ip.lots} vs Broker=${directMatch.lots}`,
-          });
-        }
+      } else if (Math.abs(directMatch.lots - ip.lots) > 0.001) {
+        errorCodeSet.add('LOT_MISMATCH');
+        mismatches.push({
+          type: 'LOT_MISMATCH',
+          code: 'LOT_MISMATCH',
+          positionId: ip.id,
+          brokerPositionId: directMatch.id,
+          symbol: ip.symbol,
+          internalValue: ip.lots,
+          brokerValue: directMatch.lots,
+          severity: 'CRITICAL',
+          description: `Lot size mismatch for ${ip.symbol}: DB=${ip.lots} vs Broker=${directMatch.lots}`,
+        });
       }
     }
 
-    // 5. Check for Ghost Positions on Broker (exists on broker but missing in DB)
+    // 5. Check for Ghost Positions on Broker
     const internalPosIdSet = new Set(internalPositions.map(p => p.id));
     for (const bp of brokerPositions) {
-      const hasMatch = internalPosIdSet.has(bp.id) || internalPositions.some(p => p.symbol === bp.symbol && p.type === bp.side && Math.abs(p.lots - bp.lots) < 0.001);
+      const hasMatch =
+        internalPosIdSet.has(bp.id) ||
+        internalPositions.some(p => p.symbol === bp.symbol && p.type === bp.side && Math.abs(p.lots - bp.lots) < 0.001);
       if (!hasMatch) {
+        errorCodeSet.add('GHOST_ON_BROKER');
         mismatches.push({
           type: 'GHOST_ON_BROKER',
+          code: 'GHOST_ON_BROKER',
           brokerPositionId: bp.id,
           symbol: bp.symbol,
           internalValue: 'NONE',
@@ -253,26 +301,46 @@ export class BrokerReconciliationEngine extends EventEmitter {
       }
     }
 
-    // 6. Determine Status & Safety Lock Engagement
-    const hasCritical = mismatches.some(m => m.severity === 'CRITICAL');
-    const status: ReconciliationStatus = mismatches.length === 0
-      ? 'IN_SYNC'
-      : hasCritical
-        ? 'OUT_OF_SYNC'
-        : 'DEGRADED';
+    // 6. Reconcile Pending/Unknown Internal Orders against Broker Orders
+    for (const po of pendingInternalOrders) {
+      const matchedBrokerOrder = brokerOrders.find(
+        bo =>
+          (po.brokerOrderId && bo.brokerOrderId === po.brokerOrderId) ||
+          (po.idempotencyKey && bo.clientOrderId === po.idempotencyKey)
+      );
+      if (!matchedBrokerOrder || matchedBrokerOrder.status !== 'FILLED') {
+        errorCodeSet.add('ORPHAN_PENDING_ORDER');
+        mismatches.push({
+          type: 'ORDER_DISCREPANCY',
+          code: 'ORPHAN_PENDING_ORDER',
+          orderId: po.orderId,
+          symbol: po.symbol,
+          internalValue: po.executionStatus,
+          brokerValue: matchedBrokerOrder ? matchedBrokerOrder.status : 'UNCONFIRMED_ON_BROKER',
+          severity: 'CRITICAL',
+          description: `Order ${po.orderId} (${po.symbol} ${po.side} ${po.lots}) remains in ${po.executionStatus} without confirmed broker settlement.`,
+        });
+      }
+    }
 
-    let safetyLockEngaged = false;
+    // 7. Determine Status & Safety Lock Engagement
+    const hasCritical = mismatches.some(m => m.severity === 'CRITICAL');
+    const status: ReconciliationStatus =
+      mismatches.length === 0 ? 'IN_SYNC' : hasCritical ? 'OUT_OF_SYNC' : 'DEGRADED';
+
+    let safetyLockEngaged = this.lockedAccounts.has(accountId);
     if (status === 'OUT_OF_SYNC') {
       this.lockedAccounts.add(accountId);
       safetyLockEngaged = true;
 
       tradingDb.addAuditLog(
-        `[RECONCILIATION CRITICAL] Phát hiện bất đồng bộ trạng thái tài khoản ${accountId}. Đã kích hoạt chốt khóa an toàn (Safety Lock). Mismatches: ${mismatches.length}`,
+        `[RECONCILIATION CRITICAL] Phát hiện bất đồng bộ trạng thái tài khoản ${accountId}. Đã kích hoạt chốt khóa an toàn (Safety Lock). ErrorCodes: ${Array.from(errorCodeSet).join(', ')}`,
         'critical'
       );
-      this.emit('reconciliation_out_of_sync', { accountId, mismatches, timestamp: now });
-    } else if (status === 'IN_SYNC' && this.lockedAccounts.has(accountId)) {
+      this.emit('reconciliation_out_of_sync', { accountId, mismatches, errorCodes: Array.from(errorCodeSet), timestamp: now });
+    } else if (status === 'IN_SYNC' && pendingInternalOrders.length === 0 && this.lockedAccounts.has(accountId)) {
       this.lockedAccounts.delete(accountId);
+      safetyLockEngaged = false;
     }
 
     const report: AccountReconciliationReport = {
@@ -288,6 +356,8 @@ export class BrokerReconciliationEngine extends EventEmitter {
       brokerEquity: brokerAccount.equity,
       internalPositionCount: internalPositions.length,
       brokerPositionCount: brokerPositions.length,
+      pendingOrdersCount: pendingInternalOrders.length,
+      errorCodes: Array.from(errorCodeSet),
       mismatches,
       safetyLockEngaged,
     };
@@ -297,18 +367,45 @@ export class BrokerReconciliationEngine extends EventEmitter {
     return report;
   }
 
-  /**
-   * Get latest reconciliation report for an account
-   */
   public getLatestReport(accountId: string): AccountReconciliationReport | undefined {
     return this.lastReports.get(accountId);
   }
 
-  /**
-   * Get all latest reconciliation reports
-   */
   public getAllReports(): AccountReconciliationReport[] {
     return Array.from(this.lastReports.values());
+  }
+
+  public getDiagnostics() {
+    const reports = this.getAllReports();
+    const errorCodes = Array.from(new Set(reports.flatMap(r => r.errorCodes || [])));
+    const overallStatus: ReconciliationStatus =
+      this.lockedAccounts.size > 0 || reports.some(r => r.status === 'OUT_OF_SYNC')
+        ? 'OUT_OF_SYNC'
+        : reports.some(r => r.status === 'ERROR')
+        ? 'ERROR'
+        : reports.some(r => r.status === 'DEGRADED')
+        ? 'DEGRADED'
+        : 'IN_SYNC';
+
+    return {
+      status: overallStatus,
+      lastReconciliationAt: this.lastReconciliationAt,
+      lockedAccounts: Array.from(this.lockedAccounts),
+      lockedAccountsCount: this.lockedAccounts.size,
+      errorCodes,
+      totalReports: reports.length,
+      latestReports: reports.map(r => ({
+        accountId: r.accountId,
+        status: r.status,
+        timestamp: r.timestamp,
+        balanceDiscrepancy: r.balanceDiscrepancy,
+        equityDiscrepancy: r.equityDiscrepancy,
+        pendingOrdersCount: r.pendingOrdersCount,
+        mismatchCount: r.mismatches.length,
+        errorCodes: r.errorCodes,
+        safetyLockEngaged: r.safetyLockEngaged,
+      })),
+    };
   }
 }
 

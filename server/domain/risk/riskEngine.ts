@@ -26,7 +26,9 @@ export interface OrderRiskAssessment {
     | 'RISK_RR_RATIO_INSUFFICIENT'
     | 'RISK_MARKET_CLOSED'
     | 'RISK_CORRELATION_LIMIT'
-    | 'RISK_SPREAD_TOO_HIGH';
+    | 'RISK_SPREAD_TOO_HIGH'
+    | 'NON_AUTHORITATIVE_QUOTE'
+    | 'MARKET_DATA_STALE';
   riskMetrics: {
     estimatedRiskUSD: number;
     riskPercentOfEquity: number;
@@ -169,11 +171,25 @@ export class InstitutionalRiskEngine {
       };
     }
 
-    if (dataMode === 'LIVE' && Date.now() - quote.timestamp > 10000) {
+    if (
+      dataMode === 'LIVE' &&
+      (quote.sourceClassification === 'AGGREGATED_REFERENCE' ||
+        quote.isSyntheticSpread ||
+        quote.isAuthoritativeExecutionPrice === false)
+    ) {
+      return {
+        approved: false,
+        rejectionReason: `NON_AUTHORITATIVE_QUOTE: Live quote for ${order.symbol} comes from ${quote.sourceClassification || 'AGGREGATED_REFERENCE'} (${quote.dataSource || quote.provider}) with synthetic spread and cannot be used for live execution.`,
+        rejectionCode: 'NON_AUTHORITATIVE_QUOTE',
+        riskMetrics: this.emptyMetrics(),
+      };
+    }
+
+    if (dataMode === 'LIVE' && Date.now() - (quote.receivedAt || quote.timestamp) > 10000) {
       return {
         approved: false,
         rejectionReason: `Live quote for ${order.symbol} is stale (>10s old). Order blocked to prevent stale fill.`,
-        rejectionCode: 'RISK_SPREAD_TOO_HIGH',
+        rejectionCode: 'MARKET_DATA_STALE',
         riskMetrics: this.emptyMetrics(),
       };
     }

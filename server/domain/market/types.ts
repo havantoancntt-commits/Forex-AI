@@ -1,11 +1,20 @@
 export type DataMode = 'LIVE' | 'DEMO' | 'SIMULATED';
 
+export type QuoteSourceClassification =
+  | 'BROKER_BID_ASK'
+  | 'CRYPTO_EXCHANGE'
+  | 'AGGREGATED_REFERENCE'
+  | 'DEMO'
+  | 'SIMULATED';
+
 export type FeedStatus =
   | 'LIVE'
   | 'DELAYED'
   | 'STALE'
   | 'DISCONNECTED'
   | 'INVALID'
+  | 'UNAVAILABLE'
+  | 'REFERENCE_DATA'
   | 'DEMO'
   | 'SIMULATED'
   | 'DATA_UNAVAILABLE'
@@ -28,6 +37,9 @@ export interface MarketQuote {
   normalizedSymbol?: string;
   provider?: string;
   broker?: string;
+  sourceClassification: QuoteSourceClassification;
+  isSyntheticSpread: boolean;
+  isAuthoritativeExecutionPrice: boolean;
   bid: number;
   ask: number;
   mid: number;
@@ -41,18 +53,34 @@ export interface MarketQuote {
   volume24h: number;
   volume24hSource: VolumeSource;
   timestamp: number;
+  providerTimestamp?: number;
   receivedAt?: number;
+  dataAgeMs?: number;
   sequence?: number;
   dataMode: DataMode;
   feedStatus: FeedStatus;
   connectionStatus?: 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED' | 'DEGRADED';
-  dataSource?: 'BINANCE_WS' | 'BINANCE_REST' | 'YAHOO_FINANCE' | 'OPEN_ER_API' | 'GOLD_API' | 'BROKER_STREAM' | 'DEMO_BASELINE' | 'NONE';
+  dataSource?: 'BINANCE_WS' | 'BINANCE_REST' | 'YAHOO_FINANCE' | 'OPEN_ER_API' | 'GOLD_API' | 'BROKER_STREAM' | 'OANDA_STREAM' | 'DEMO_BASELINE' | 'NONE';
   depth: MarketDepth;
   regime: 'Strong Bullish Trend' | 'Strong Bearish Trend' | 'Range / Consolidation' | 'High Volatility Spike' | 'Market Closed';
 }
 
+export interface ProviderHealthState {
+  name: string;
+  classification: QuoteSourceClassification;
+  status: 'HEALTHY' | 'DEGRADED' | 'CIRCUIT_OPEN' | 'DISABLED';
+  consecutiveFailures: number;
+  circuitOpenUntil: number;
+  lastSuccessAt: number;
+  lastFailureAt: number;
+  lastError: string | null;
+  requestCount: number;
+  errorCount: number;
+  rateLimitIntervalMs: number;
+}
+
 export interface MarketGatewayHealth {
-  overallStatus: 'LIVE' | 'DELAYED' | 'DEGRADED' | 'DISCONNECTED' | 'WEEKEND_CLOSED';
+  overallStatus: 'LIVE' | 'DELAYED' | 'DEGRADED' | 'DISCONNECTED' | 'WEEKEND_CLOSED' | 'REFERENCE_ONLY';
   cryptoWsConnected: boolean;
   cryptoLiveConnected: boolean;
   brokerLiveConnected: boolean;
@@ -61,17 +89,28 @@ export interface MarketGatewayHealth {
   rejectedTicksCount: number;
   deduplicatedTicksCount: number;
   reconnectAttempts: number;
+  pollingIntervalsMs: {
+    cryptoRestMs: number;
+    forexRefMs: number;
+  };
   freshnessThresholdsMs: {
     delayedAfterMs: number;
     staleAfterMs: number;
     disconnectedAfterMs: number;
   };
+  providers: Record<string, ProviderHealthState>;
   symbols: Record<
     string,
     {
       feedStatus: FeedStatus;
+      sourceClassification: QuoteSourceClassification;
+      isSyntheticSpread: boolean;
+      isAuthoritativeExecutionPrice: boolean;
       provider: string;
+      dataSource?: string;
       ageMs: number;
+      lastProviderTickAt: number;
+      lastServerReceiveAt: number;
       sequence: number;
       bid: number;
       ask: number;

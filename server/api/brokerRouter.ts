@@ -12,6 +12,7 @@ brokerRouter.get('/connections', authenticateUser, (req: AuthenticatedRequest, r
   const userId = req.user?.userId;
   res.json({
     connections: brokerManager.getConnections(userId),
+    capabilities: brokerManager.getCapabilitiesSummary(userId),
     timestamp: Date.now(),
   });
 });
@@ -66,6 +67,7 @@ brokerRouter.post('/test-connection', authenticateUser, async (req: Authenticate
       error: 'BROKER_NOT_CONFIGURED: Account number/ID, server, and password or API token are required.',
       pingMs: 0,
       isVerifiedLive: false,
+      verificationMode: 'UNCONFIGURED',
     });
   }
 
@@ -92,6 +94,8 @@ brokerRouter.post('/test-connection', authenticateUser, async (req: Authenticate
       accountId: effectiveAccount,
       pingMs: 0,
       isVerifiedLive: false,
+      verificationMode: testResult.status.verificationMode || 'UNCONFIGURED',
+      capabilities: testResult.status.capabilities,
       error: testResult.error || 'BROKER_CONNECTION_FAILED',
       rejectionCode: testResult.rejectionCode,
     });
@@ -106,9 +110,14 @@ brokerRouter.post('/test-connection', authenticateUser, async (req: Authenticate
     accountId: testResult.status.accountNumber,
     pingMs: testResult.status.pingMs,
     isVerifiedLive: testResult.status.isVerifiedLive,
+    verificationMode: testResult.status.verificationMode || 'SANDBOX_ADAPTER',
+    capabilities: testResult.status.capabilities,
     serverTime: new Date().toISOString(),
     tradingPermissions: ['FOREX_SPOT', 'METALS_SPOT', 'INDEX_CFD'],
-    executionType: 'Adapter Handshake Verified (Sandbox/Bridge Mode)',
+    executionType:
+      testResult.status.verificationMode === 'REAL_GATEWAY'
+        ? 'Real Broker Gateway Connected'
+        : 'Sandbox Adapter Handshake Verified (No Live Gateway)',
   });
 });
 

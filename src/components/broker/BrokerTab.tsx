@@ -13,6 +13,17 @@ import {
 
 type BrokerPlatform = 'MT5' | 'cTrader' | 'OANDA' | 'FIX';
 
+interface BrokerCapabilitiesView {
+  liveTradingSupported: boolean;
+  streamingQuotes: boolean;
+  supportedOrderTypes: string[];
+  supportedSymbols: string[];
+  minLot: number;
+  maxLot: number;
+  verificationMode: 'REAL_GATEWAY' | 'SANDBOX_ADAPTER' | 'UNCONFIGURED';
+  gatewayEndpointConfigured: boolean;
+}
+
 interface BrokerConnectionView {
   id: string;
   brokerName: string;
@@ -23,6 +34,8 @@ interface BrokerConnectionView {
   status: string;
   pingMs: number;
   isVerifiedLive?: boolean;
+  verificationMode?: 'REAL_GATEWAY' | 'SANDBOX_ADAPTER' | 'UNCONFIGURED';
+  capabilities?: BrokerCapabilitiesView;
   lastHeartbeat: number;
 }
 
@@ -45,13 +58,28 @@ export const BrokerTab: React.FC = () => {
   const [isReconciling, setIsReconciling] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+  const isTokenExpired = (token?: string | null): boolean => {
+    if (!token || token.split('.').length !== 3) return false;
+    try {
+      const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(b64));
+      return typeof payload?.exp === 'number' && payload.exp <= Math.floor(Date.now() / 1000) + 30;
+    } catch {
+      return false;
+    }
+  };
+
+  const getAuthHeaders = useCallback(async (forceRefreshDemo = false): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     };
     let token = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
-    if (!token && accountMode !== 'live') {
+    if (token && isTokenExpired(token)) {
+      if (typeof window !== 'undefined') localStorage.removeItem('forexai_auth_token');
+      token = null;
+    }
+    if ((forceRefreshDemo || !token) && accountMode !== 'live') {
       try {
         const res = await fetch('/api/auth/demo-session', {
           method: 'POST',
@@ -63,6 +91,7 @@ export const BrokerTab: React.FC = () => {
           if (d?.token) {
             token = d.token;
             localStorage.setItem('forexai_auth_token', d.token);
+            if (d.user) localStorage.setItem('forexai_demo_user', JSON.stringify(d.user));
           }
         }
       } catch {
@@ -75,10 +104,25 @@ export const BrokerTab: React.FC = () => {
     return headers;
   }, [accountMode]);
 
+  const authorizedBrokerFetch = useCallback(async (url: string, init: RequestInit): Promise<Response> => {
+    let headers = await getAuthHeaders(false);
+    let res = await fetch(url, {
+      ...init,
+      headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
+    });
+    if (res.status === 401 && accountMode !== 'live') {
+      headers = await getAuthHeaders(true);
+      res = await fetch(url, {
+        ...init,
+        headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
+      });
+    }
+    return res;
+  }, [accountMode, getAuthHeaders]);
+
   const fetchConnections = useCallback(async () => {
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/broker/connections', { headers, cache: 'no-store' });
+      const res = await authorizedBrokerFetch('/api/broker/connections', { method: 'GET', cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.connections)) {
@@ -87,7 +131,7 @@ export const BrokerTab: React.FC = () => {
     } catch {
       // keep empty list when disconnected
     }
-  }, [getAuthHeaders]);
+  }, [authorizedBrokerFetch]);
 
   useEffect(() => {
     fetchConnections();
@@ -111,10 +155,8 @@ export const BrokerTab: React.FC = () => {
 
     setIsTesting(true);
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/broker/test-connection', {
+      const res = await authorizedBrokerFetch('/api/broker/test-connection', {
         method: 'POST',
-        headers,
         body: JSON.stringify({
           platform: selectedPlatform,
           brokerType: PLATFORMS.find(p => p.id === selectedPlatform)?.name || selectedPlatform,
@@ -127,9 +169,10 @@ export const BrokerTab: React.FC = () => {
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        const msg = `${data.status} (${data.pingMs}ms) — ${data.executionType || 'Verified'}. Verified Live: ${data.isVerifiedLive ? 'YES' : 'NO (Sandbox/Bridge)'}.`;
+        const modeTag = data.verificationMode || (data.isVerifiedLive ? 'REAL_GATEWAY' : 'SANDBOX_ADAPTER');
+        const msg = `${data.status} (${data.pingMs}ms) — ${data.executionType || 'Verified'} · Mode: ${modeTag} · Live Trading: ${data.capabilities?.liveTradingSupported ? 'ENABLED' : 'DEMO/SANDBOX ONLY'}.`;
         setStatusFeedback({ ok: true, text: msg });
-        addAuditLog(`Broker handshake verified: ${selectedPlatform} (${data.pingMs}ms)`, 'success');
+        addAuditLog(`Broker handshake verified: ${selectedPlatform} (${data.pingMs}ms, ${modeTag})`, 'success');
       } else {
         const err = data?.error || `Kết nối thất bại (HTTP ${res.status})`;
         setStatusFeedback({ ok: false, text: err });
@@ -153,10 +196,8 @@ export const BrokerTab: React.FC = () => {
     }
     setIsConnecting(true);
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/broker/connect', {
+      const res = await authorizedBrokerFetch('/api/broker/connect', {
         method: 'POST',
-        headers,
         body: JSON.stringify({
           platform: selectedPlatform,
           brokerName: PLATFORMS.find(p => p.id === selectedPlatform)?.name || selectedPlatform,
@@ -171,7 +212,7 @@ export const BrokerTab: React.FC = () => {
       if (res.ok && data?.success) {
         setStatusFeedback({
           ok: true,
-          text: `Đã kết nối ${selectedPlatform} (${data.status?.status || 'CONNECTED'}).`,
+          text: `Đã kết nối ${selectedPlatform} (${data.status?.status || 'CONNECTED'} · ${data.status?.verificationMode || 'SANDBOX_ADAPTER'}).`,
         });
         addAuditLog(`Broker connected: ${selectedPlatform} #${accountNumber.trim()}`, 'success');
         await Promise.allSettled([fetchConnections(), syncTradingAccountState()]);
@@ -190,10 +231,8 @@ export const BrokerTab: React.FC = () => {
 
   const handleDisconnect = async (id: string) => {
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/broker/disconnect', {
+      const res = await authorizedBrokerFetch('/api/broker/disconnect', {
         method: 'POST',
-        headers,
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
@@ -208,10 +247,8 @@ export const BrokerTab: React.FC = () => {
   const handleReconcile = async () => {
     setIsReconciling(true);
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/broker/reconcile', {
+      const res = await authorizedBrokerFetch('/api/broker/reconcile', {
         method: 'POST',
-        headers,
         body: JSON.stringify({}),
       });
       const data = await res.json().catch(() => null);
@@ -313,7 +350,12 @@ export const BrokerTab: React.FC = () => {
           {PLATFORMS.map(b => {
             const isSelected = selectedPlatform === b.id;
             const activeConn = connections.find(c => c.platform === b.id);
-            const isUp = activeConn && (activeConn.status === 'CONNECTED_LIVE' || activeConn.status === 'CONNECTED_DEMO');
+            const isUp =
+              activeConn &&
+              (activeConn.status === 'CONNECTED' ||
+                activeConn.status === 'CONNECTED_LIVE' ||
+                activeConn.status === 'CONNECTED_DEMO');
+            const vMode = activeConn?.verificationMode || activeConn?.capabilities?.verificationMode;
             return (
               <div
                 key={b.id}
@@ -324,18 +366,27 @@ export const BrokerTab: React.FC = () => {
                     : 'bg-[#0E1013] hover:bg-[#16171A] border-white/5 text-white/70'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between mb-1 gap-2">
                   <span className="font-bold text-white text-xs">{b.name}</span>
                   <span
                     className={`text-[10px] px-1.5 py-0.5 rounded bg-[#0A0B0D] border border-white/10 font-bold ${
                       isUp ? 'text-[#00FF88]' : 'text-white/40'
                     }`}
                   >
-                    {isUp ? `${activeConn.pingMs}ms · ${activeConn.status}` : 'DISCONNECTED'}
+                    {isUp
+                      ? `${activeConn.pingMs}ms · ${activeConn.status}${vMode ? ` · ${vMode}` : ''}`
+                      : 'DISCONNECTED'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-white/40 font-sans">
-                  <span>{b.type}</span>
+                  <span>
+                    {b.type}
+                    {activeConn?.capabilities && (
+                      <span className="ml-1.5 text-[10px] font-mono text-white/50">
+                        · {activeConn.capabilities.liveTradingSupported ? 'LIVE READY' : 'SANDBOX'}
+                      </span>
+                    )}
+                  </span>
                   {activeConn && (
                     <button
                       type="button"

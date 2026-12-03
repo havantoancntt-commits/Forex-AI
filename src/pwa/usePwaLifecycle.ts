@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { pwaRecoveryCoordinator, RecoveryReason } from './recoveryCoordinator';
 
 export type SwLifecycleStatus = 'IDLE' | 'REGISTERED' | 'UPDATE_AVAILABLE' | 'OFFLINE_READY' | 'UNSUPPORTED' | 'ERROR';
 
@@ -18,9 +19,10 @@ export const PWA_APP_VERSION = '3.1.0-QUANTUM';
 
 /**
  * Institutional PWA Lifecycle & Android Foreground/Network Recovery Hook
- * Safely registers the Service Worker without silent mid-trade force reloads.
+ * Safely registers the Service Worker without timer leaks or mid-trade force reloads,
+ * and routes foreground/network wakeups through the centralized RecoveryCoordinator.
  */
-export function usePwaLifecycle(onResumeOrRecover?: (reason: 'visibility' | 'focus' | 'online' | 'pageshow') => void): PwaLifecycleState {
+export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => void): PwaLifecycleState {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -29,8 +31,8 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: 'visibility' | 'foc
   const [offlineReady, setOfflineReady] = useState<boolean>(false);
   const [lastResumeAt, setLastResumeAt] = useState<number>(Date.now());
   const updateSwFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const swUpdateIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const resumeCallbackRef = useRef(onResumeOrRecover);
-  const lastRecoverTriggerRef = useRef<number>(0);
 
   useEffect(() => {
     resumeCallbackRef.current = onResumeOrRecover;
@@ -53,14 +55,16 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: 'visibility' | 'foc
           },
           onRegisteredSW(_swUrl, registration) {
             setSwStatus(prev => (prev === 'IDLE' ? 'REGISTERED' : prev));
+            if (swUpdateIntervalRef.current) {
+              clearInterval(swUpdateIntervalRef.current);
+              swUpdateIntervalRef.current = null;
+            }
             if (registration) {
-              // Periodic silent SW update check every 30 minutes
-              const intervalId = setInterval(() => {
+              swUpdateIntervalRef.current = setInterval(() => {
                 if (navigator.onLine) {
                   registration.update().catch(() => {});
                 }
               }, 30 * 60 * 1000);
-              return () => clearInterval(intervalId);
             }
           },
           onRegisterError() {
@@ -74,18 +78,25 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: 'visibility' | 'foc
     } else {
       setSwStatus('UNSUPPORTED');
     }
+
+    return () => {
+      if (swUpdateIntervalRef.current) {
+        clearInterval(swUpdateIntervalRef.current);
+        swUpdateIntervalRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const triggerRecover = (reason: 'visibility' | 'focus' | 'online' | 'pageshow') => {
-      const now = Date.now();
-      // Debounce rapid burst transitions (e.g. Android focus + visibilitychange together)
-      if (now - lastRecoverTriggerRef.current < 1200) return;
-      lastRecoverTriggerRef.current = now;
-      setLastResumeAt(now);
-      resumeCallbackRef.current?.(reason);
+    const triggerRecover = (reason: RecoveryReason) => {
+      setLastResumeAt(Date.now());
+      if (resumeCallbackRef.current) {
+        resumeCallbackRef.current(reason);
+      } else {
+        pwaRecoveryCoordinator.trigger(reason).catch(() => {});
+      }
     };
 
     const handleOnline = () => {

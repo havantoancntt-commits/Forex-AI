@@ -6,6 +6,8 @@ import {
   FeedStatus,
   MarketDepth,
   MarketGatewayHealth,
+  QuoteSourceClassification,
+  ProviderHealthState,
 } from './types';
 
 export const PAIR_CONFIGS: Record<string, PairConfig> = {
@@ -152,6 +154,14 @@ export const FRESHNESS_THRESHOLDS_MS = {
   disconnectedAfterMs: 45000,
 } as const;
 
+const CRYPTO_REST_POLL_MS = Math.max(3000, Number(process.env.CRYPTO_REST_POLL_MS || 5000));
+const CRYPTO_WS_SUPPLEMENT_MS = Math.max(8000, Number(process.env.CRYPTO_WS_SUPPLEMENT_MS || 12000));
+const FX_REF_POLL_MS = Math.max(5000, Number(process.env.FX_REF_POLL_MS || 10000));
+const FX_ER_CACHE_MS = Math.max(30000, Number(process.env.FX_ER_CACHE_MS || 60000));
+const PROVIDER_CIRCUIT_THRESHOLD = 3;
+const MAX_PROVIDER_BACKOFF_MS = 120000;
+const FX_FETCH_CONCURRENCY = 3;
+
 export function normalizeSymbolPair(symbol: string): string {
   const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const cfg = PAIR_CONFIGS[clean];
@@ -162,6 +172,51 @@ export function normalizeSymbolPair(symbol: string): string {
     return `${clean.slice(0, 3)}/${clean.slice(3, 6)}`;
   }
   return symbol.toUpperCase();
+}
+
+export function classifyDataSource(
+  dataSource: NonNullable<MarketQuote['dataSource']>
+): {
+  sourceClassification: QuoteSourceClassification;
+  isSyntheticSpread: boolean;
+  isAuthoritativeExecutionPrice: boolean;
+} {
+  switch (dataSource) {
+    case 'BROKER_STREAM':
+    case 'OANDA_STREAM':
+      return {
+        sourceClassification: 'BROKER_BID_ASK',
+        isSyntheticSpread: false,
+        isAuthoritativeExecutionPrice: true,
+      };
+    case 'BINANCE_WS':
+    case 'BINANCE_REST':
+      return {
+        sourceClassification: 'CRYPTO_EXCHANGE',
+        isSyntheticSpread: false,
+        isAuthoritativeExecutionPrice: true,
+      };
+    case 'YAHOO_FINANCE':
+    case 'OPEN_ER_API':
+    case 'GOLD_API':
+      return {
+        sourceClassification: 'AGGREGATED_REFERENCE',
+        isSyntheticSpread: true,
+        isAuthoritativeExecutionPrice: false,
+      };
+    case 'DEMO_BASELINE':
+      return {
+        sourceClassification: 'DEMO',
+        isSyntheticSpread: true,
+        isAuthoritativeExecutionPrice: false,
+      };
+    default:
+      return {
+        sourceClassification: 'AGGREGATED_REFERENCE',
+        isSyntheticSpread: true,
+        isAuthoritativeExecutionPrice: false,
+      };
+  }
 }
 
 export function validateIncomingTick(params: {
@@ -186,11 +241,9 @@ export function validateIncomingTick(params: {
   }
   const mid = (bid + ask) / 2;
   const spreadRatio = (ask - bid) / mid;
-  // Reject absurd spreads > 5% on major pairs/crypto
   if (spreadRatio > 0.05) {
     return { valid: false, reason: 'EXCESSIVE_SPREAD' };
   }
-  // Reject extreme single-tick fat-finger outlier (>25% move in one tick vs prior valid mid)
   if (previousMid && previousMid > 0) {
     const deltaRatio = Math.abs(mid - previousMid) / previousMid;
     if (deltaRatio > 0.25) {
@@ -202,13 +255,18 @@ export function validateIncomingTick(params: {
 
 /**
  * Institutional Centralized Market Data Gateway
- * Strictly separates LIVE and DEMO registries.
- * Enforces canonical normalization, tick validation, deduplication, and freshness decay.
+ * Strictly classifies BROKER_BID_ASK vs CRYPTO_EXCHANGE vs AGGREGATED_REFERENCE vs DEMO.
+ * Enforces single-flight fetching, rate limits, circuit breakers, AbortController cancellation,
+ * tick validation, deduplication, and freshness decay.
  */
 export class InstitutionalMarketDataProvider extends EventEmitter {
   private liveQuotes = new Map<string, MarketQuote>();
   private demoQuotes = new Map<string, MarketQuote>();
   private sequenceCounters = new Map<string, number>();
+  private providerHealth = new Map<string, ProviderHealthState>();
+  private lastProviderAttemptMs = new Map<string, number>();
+  private activeAbortControllers = new Set<AbortController>();
+
   private cryptoPollInterval: NodeJS.Timeout | null = null;
   private fxPollInterval: NodeJS.Timeout | null = null;
   private freshnessInterval: NodeJS.Timeout | null = null;
@@ -216,21 +274,24 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   private binanceWsReconnectTimer: NodeJS.Timeout | null = null;
   private binanceWsWatchdogTimer: NodeJS.Timeout | null = null;
   private binanceWsReconnectAttempts = 0;
+
   private isCryptoWsConnected = false;
   private isCryptoLiveConnected = false;
   private brokerLiveFeedConnected = false;
   private lastCryptoTickMs = 0;
   private lastForexFetchMs = 0;
-  private isFetchingCrypto = false;
-  private isFetchingForex = false;
+
+  private activeCryptoFetchPromise: Promise<void> | null = null;
+  private activeForexFetchPromise: Promise<void> | null = null;
   private activeForceRefreshPromise: Promise<void> | null = null;
+
   private cachedErRates: { rates: Record<string, number>; fetchedAt: number } | null = null;
   private lastCryptoRestSyncMs = 0;
   private rejectedTicksCount = 0;
   private deduplicatedTicksCount = 0;
   private stopped = false;
 
-  // Initial reference baselines ONLY for initial synchronous DEMO state before first live sync
+  // Initial reference baselines ONLY for initial synchronous DEMO state before first sync
   private demoReferencePrices: Record<string, number> = {
     XAUUSD: 3584.20,
     EURUSD: 1.08500,
@@ -245,13 +306,118 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
 
   constructor() {
     super();
+    this.initializeProviderHealth();
     this.initializeQuotes();
     this.startFeedEngine();
   }
 
+  private initializeProviderHealth() {
+    const providers: Array<[string, QuoteSourceClassification, number]> = [
+      ['BINANCE_WS', 'CRYPTO_EXCHANGE', 0],
+      ['BINANCE_REST', 'CRYPTO_EXCHANGE', CRYPTO_REST_POLL_MS],
+      ['YAHOO_FINANCE', 'AGGREGATED_REFERENCE', FX_REF_POLL_MS],
+      ['OPEN_ER_API', 'AGGREGATED_REFERENCE', FX_ER_CACHE_MS],
+      ['GOLD_API', 'AGGREGATED_REFERENCE', FX_REF_POLL_MS],
+      ['BROKER_STREAM', 'BROKER_BID_ASK', 0],
+    ];
+    for (const [name, classification, rateLimitIntervalMs] of providers) {
+      this.providerHealth.set(name, {
+        name,
+        classification,
+        status: name === 'BROKER_STREAM' ? 'DISABLED' : 'HEALTHY',
+        consecutiveFailures: 0,
+        circuitOpenUntil: 0,
+        lastSuccessAt: 0,
+        lastFailureAt: 0,
+        lastError: null,
+        requestCount: 0,
+        errorCount: 0,
+        rateLimitIntervalMs,
+      });
+    }
+  }
+
+  public isProviderCircuitOpen(providerName: string, now: number = Date.now()): boolean {
+    const state = this.providerHealth.get(providerName);
+    if (!state) return false;
+    if (state.circuitOpenUntil > now) {
+      return true;
+    }
+    if (state.status === 'CIRCUIT_OPEN' && state.circuitOpenUntil <= now) {
+      state.status = 'DEGRADED';
+    }
+    return false;
+  }
+
+  public canPollProvider(providerName: string, force = false, now: number = Date.now()): boolean {
+    if (this.isProviderCircuitOpen(providerName, now)) {
+      return false;
+    }
+    if (force) return true;
+    const state = this.providerHealth.get(providerName);
+    if (!state || state.rateLimitIntervalMs <= 0) return true;
+    const lastAttempt = this.lastProviderAttemptMs.get(providerName) || 0;
+    return now - lastAttempt >= state.rateLimitIntervalMs;
+  }
+
+  public recordProviderSuccess(providerName: string, now: number = Date.now()): void {
+    const state = this.providerHealth.get(providerName);
+    if (!state) return;
+    state.status = 'HEALTHY';
+    state.consecutiveFailures = 0;
+    state.circuitOpenUntil = 0;
+    state.lastSuccessAt = now;
+    state.lastError = null;
+  }
+
+  public recordProviderFailure(providerName: string, errorMessage: string, now: number = Date.now()): void {
+    const state = this.providerHealth.get(providerName);
+    if (!state) return;
+    state.consecutiveFailures += 1;
+    state.errorCount += 1;
+    state.lastFailureAt = now;
+    state.lastError = errorMessage;
+
+    if (state.consecutiveFailures >= PROVIDER_CIRCUIT_THRESHOLD) {
+      const backoffMs = Math.min(
+        MAX_PROVIDER_BACKOFF_MS,
+        15000 * Math.pow(2, state.consecutiveFailures - PROVIDER_CIRCUIT_THRESHOLD)
+      );
+      state.status = 'CIRCUIT_OPEN';
+      state.circuitOpenUntil = now + backoffMs;
+    } else {
+      state.status = 'DEGRADED';
+    }
+  }
+
+  public getProviderHealth(providerName: string): ProviderHealthState | undefined {
+    const state = this.providerHealth.get(providerName);
+    return state ? { ...state } : undefined;
+  }
+
+  private async fetchWithManagedTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number
+  ): Promise<Response> {
+    const controller = new AbortController();
+    this.activeAbortControllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+      return await fetch(url, {
+        ...init,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      this.activeAbortControllers.delete(controller);
+    }
+  }
+
   public isForexMarketOpen(): boolean {
     const now = new Date();
-    const day = now.getUTCDay(); // 0 = Sunday, 5 = Friday, 6 = Saturday
+    const day = now.getUTCDay();
     const hour = now.getUTCHours();
 
     if (day === 5 && hour >= 22) return false;
@@ -287,8 +453,11 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       this.liveQuotes.set(symbol, {
         symbol,
         normalizedSymbol,
-        provider: isForex ? 'NONE' : 'NONE',
+        provider: 'NONE',
         broker: 'NONE',
+        sourceClassification: isForex ? 'AGGREGATED_REFERENCE' : 'CRYPTO_EXCHANGE',
+        isSyntheticSpread: false,
+        isAuthoritativeExecutionPrice: false,
         bid: 0,
         ask: 0,
         mid: 0,
@@ -302,7 +471,9 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         volume24h: 0,
         volume24hSource: 'NOT_AVAILABLE',
         timestamp: now,
+        providerTimestamp: 0,
         receivedAt: now,
+        dataAgeMs: -1,
         sequence: 0,
         dataMode: 'LIVE',
         feedStatus: initialFeedStatus,
@@ -322,6 +493,9 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         normalizedSymbol,
         provider: 'DEMO_ENGINE',
         broker: 'PAPER_SIMULATOR',
+        sourceClassification: 'DEMO',
+        isSyntheticSpread: true,
+        isAuthoritativeExecutionPrice: false,
         bid: demoBid,
         ask: demoAsk,
         mid: demoMid,
@@ -335,7 +509,9 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         volume24h: 0,
         volume24hSource: 'NOT_AVAILABLE',
         timestamp: now,
+        providerTimestamp: now,
         receivedAt: now,
+        dataAgeMs: 0,
         sequence: 0,
         dataMode: 'DEMO',
         feedStatus: 'DEMO',
@@ -356,7 +532,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   /**
-   * Evaluates tick staleness for all LIVE quotes and degrades feedStatus when no fresh ticks arrive.
+   * Evaluates tick staleness for all quotes and degrades feedStatus when no fresh ticks arrive.
    */
   public evaluateFreshness(now: number = Date.now()): boolean {
     let changed = false;
@@ -371,6 +547,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
           quote.feedStatus = 'WEEKEND_CLOSED';
           quote.regime = 'Market Closed';
           quote.connectionStatus = 'DISCONNECTED';
+          quote.isAuthoritativeExecutionPrice = false;
           changed = true;
         }
         continue;
@@ -380,23 +557,27 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         continue;
       }
 
+      const lastUpdate = quote.receivedAt || quote.timestamp;
+      const ageMs = Math.max(0, now - lastUpdate);
+      quote.dataAgeMs = ageMs;
+
       if (
         quote.feedStatus === 'LIVE' ||
         quote.feedStatus === 'DELAYED' ||
-        quote.feedStatus === 'STALE'
+        quote.feedStatus === 'STALE' ||
+        quote.feedStatus === 'REFERENCE_DATA'
       ) {
-        const lastUpdate = quote.receivedAt || quote.timestamp;
-        const ageMs = Math.max(0, now - lastUpdate);
-
-        let nextStatus: FeedStatus = 'LIVE';
+        const isRef = quote.sourceClassification === 'AGGREGATED_REFERENCE';
+        let nextStatus: FeedStatus = isRef ? 'REFERENCE_DATA' : 'LIVE';
         let nextConn: MarketQuote['connectionStatus'] = 'CONNECTED';
+
         if (ageMs > FRESHNESS_THRESHOLDS_MS.disconnectedAfterMs) {
           nextStatus = 'DISCONNECTED';
           nextConn = 'DISCONNECTED';
         } else if (ageMs > FRESHNESS_THRESHOLDS_MS.staleAfterMs) {
           nextStatus = 'STALE';
           nextConn = 'DEGRADED';
-        } else if (ageMs > FRESHNESS_THRESHOLDS_MS.delayedAfterMs) {
+        } else if (!isRef && ageMs > FRESHNESS_THRESHOLDS_MS.delayedAfterMs) {
           nextStatus = 'DELAYED';
           nextConn = 'DEGRADED';
         }
@@ -416,7 +597,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   /**
-   * Canonical ingestion path with validation, deduplication, and sequence numbering.
+   * Canonical ingestion path with strict classification, validation, deduplication, and sequence numbering.
    */
   public ingestValidatedTick(params: {
     symbol: string;
@@ -433,6 +614,9 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     provider: string;
     broker?: string;
     dataSource: NonNullable<MarketQuote['dataSource']>;
+    sourceClassification?: QuoteSourceClassification;
+    isSyntheticSpread?: boolean;
+    isAuthoritativeExecutionPrice?: boolean;
     depth?: MarketDepth;
     providerTimestamp?: number;
     regime?: MarketQuote['regime'];
@@ -461,16 +645,37 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     }
 
     const now = Date.now();
+    const derivedClass = classifyDataSource(params.dataSource);
+    const sourceClassification = params.sourceClassification || derivedClass.sourceClassification;
+    const isSyntheticSpread =
+      typeof params.isSyntheticSpread === 'boolean'
+        ? params.isSyntheticSpread
+        : sourceClassification === 'AGGREGATED_REFERENCE' || sourceClassification === 'DEMO' || sourceClassification === 'SIMULATED';
+    const isAuthoritativeExecutionPrice =
+      typeof params.isAuthoritativeExecutionPrice === 'boolean'
+        ? params.isAuthoritativeExecutionPrice
+        : !isSyntheticSpread && (sourceClassification === 'BROKER_BID_ASK' || sourceClassification === 'CRYPTO_EXCHANGE');
+
+    const expectedFeedStatus: FeedStatus =
+      sourceClassification === 'AGGREGATED_REFERENCE'
+        ? 'REFERENCE_DATA'
+        : sourceClassification === 'DEMO'
+        ? 'DEMO'
+        : sourceClassification === 'SIMULATED'
+        ? 'SIMULATED'
+        : 'LIVE';
+
     const rawMid = params.mid && Number.isFinite(params.mid) ? params.mid : (roundedBid + roundedAsk) / 2;
     const mid = parseFloat(rawMid.toFixed(config.digits));
     const lastPrice = parseFloat((params.lastPrice && Number.isFinite(params.lastPrice) ? params.lastPrice : mid).toFixed(config.digits));
     const spread = parseFloat((roundedAsk - roundedBid).toFixed(config.digits));
     const spreadPips = parseFloat(Math.max(0.1, (roundedAsk - roundedBid) * config.pipMultiplier).toFixed(1));
+    const providerTimestamp = params.providerTimestamp || now;
 
     // Deduplicate identical consecutive ticks arriving within 800ms
     if (
       existing &&
-      existing.feedStatus === 'LIVE' &&
+      existing.feedStatus === expectedFeedStatus &&
       existing.bid === roundedBid &&
       existing.ask === roundedAsk &&
       existing.dataSource === params.dataSource &&
@@ -478,7 +683,9 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     ) {
       this.deduplicatedTicksCount++;
       existing.receivedAt = now;
-      existing.timestamp = params.providerTimestamp || now;
+      existing.providerTimestamp = providerTimestamp;
+      existing.timestamp = providerTimestamp;
+      existing.dataAgeMs = 0;
       return existing;
     }
 
@@ -491,7 +698,10 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       symbol,
       normalizedSymbol: normalizeSymbolPair(symbol),
       provider: params.provider,
-      broker: params.broker || 'DIRECT_FEED',
+      broker: params.broker || (sourceClassification === 'AGGREGATED_REFERENCE' ? 'REFERENCE_AGGREGATOR' : 'DIRECT_FEED'),
+      sourceClassification,
+      isSyntheticSpread,
+      isAuthoritativeExecutionPrice,
       bid: roundedBid,
       ask: roundedAsk,
       mid,
@@ -509,11 +719,13 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       change24hPercent: changePct,
       volume24h: Number.isFinite(params.volume24h) ? Number(params.volume24h) : existing?.volume24h || 0,
       volume24hSource: params.volume24hSource || existing?.volume24hSource || 'NOT_AVAILABLE',
-      timestamp: params.providerTimestamp || now,
+      timestamp: providerTimestamp,
+      providerTimestamp,
       receivedAt: now,
+      dataAgeMs: 0,
       sequence,
       dataMode: 'LIVE',
-      feedStatus: 'LIVE',
+      feedStatus: expectedFeedStatus,
       connectionStatus: 'CONNECTED',
       dataSource: params.dataSource,
       depth,
@@ -525,6 +737,8 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       ...updated,
       dataMode: 'DEMO',
       feedStatus: 'DEMO',
+      sourceClassification: 'DEMO',
+      isAuthoritativeExecutionPrice: false,
     });
 
     if (config.isForex) {
@@ -538,7 +752,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   /**
-   * Deduplicated force refresh for foreground resume / network recovery / user manual refresh
+   * Deduplicated force refresh for foreground resume / network recovery / manual refresh
    */
   public async forceRefresh(): Promise<void> {
     if (this.activeForceRefreshPromise) {
@@ -547,8 +761,8 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     this.activeForceRefreshPromise = (async () => {
       try {
         await Promise.allSettled([
-          this.fetchExternalLiveCryptoQuotes(),
-          this.fetchExternalLiveForexAndGoldQuotes(),
+          this.fetchExternalLiveCryptoQuotes(true),
+          this.fetchExternalLiveForexAndGoldQuotes(true),
         ]);
         this.evaluateFreshness(Date.now());
       } finally {
@@ -559,133 +773,162 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
   }
 
   /**
-   * Fetches real live ticker prices + real Level-2 Order Book depth from Binance Spot API
+   * Single-flight Crypto Spot Exchange REST fetcher (Binance Spot API) with circuit breaker
    */
-  private async fetchExternalLiveCryptoQuotes(): Promise<void> {
-    if (this.isFetchingCrypto) return;
-    this.isFetchingCrypto = true;
+  private async fetchExternalLiveCryptoQuotes(force = false): Promise<void> {
+    if (this.stopped) return;
+    if (this.activeCryptoFetchPromise) {
+      return this.activeCryptoFetchPromise;
+    }
 
-    try {
-      const now = Date.now();
-      if (this.isCryptoWsConnected && now - this.lastCryptoRestSyncMs < 5000) {
-        return;
-      }
+    const now = Date.now();
+    if (!force && this.isCryptoWsConnected && now - this.lastCryptoRestSyncMs < CRYPTO_WS_SUPPLEMENT_MS) {
+      return;
+    }
+    if (!this.canPollProvider('BINANCE_REST', force, now)) {
+      return;
+    }
+
+    this.activeCryptoFetchPromise = (async () => {
       this.lastCryptoRestSyncMs = now;
+      this.lastProviderAttemptMs.set('BINANCE_REST', now);
+      const pState = this.providerHealth.get('BINANCE_REST');
+      if (pState) pState.requestCount += 1;
 
-      const tickerPromise = fetch('https://api.binance.com/api/v3/ticker/24hr?symbols=["BTCUSDT","ETHUSDT","SOLUSDT"]', {
-        headers: { 'User-Agent': 'ForexAI-InstitutionalEngine/3.0' },
-        cache: 'no-store',
-        signal: AbortSignal.timeout(2500),
-      });
+      try {
+        const tickerPromise = this.fetchWithManagedTimeout(
+          'https://api.binance.com/api/v3/ticker/24hr?symbols=["BTCUSDT","ETHUSDT","SOLUSDT"]',
+          {
+            headers: { 'User-Agent': 'ForexAI-InstitutionalEngine/3.0' },
+            cache: 'no-store',
+          },
+          3000
+        );
 
-      const [tickerRes, btcDepthRes, ethDepthRes, solDepthRes] = this.isCryptoWsConnected
-        ? [await tickerPromise, null, null, null]
-        : await Promise.all([
-            tickerPromise,
-            fetch('https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=8', { cache: 'no-store', signal: AbortSignal.timeout(2200) }).catch(() => null),
-            fetch('https://api.binance.com/api/v3/depth?symbol=ETHUSDT&limit=8', { cache: 'no-store', signal: AbortSignal.timeout(2200) }).catch(() => null),
-            fetch('https://api.binance.com/api/v3/depth?symbol=SOLUSDT&limit=8', { cache: 'no-store', signal: AbortSignal.timeout(2200) }).catch(() => null),
-          ]);
+        const [tickerRes, btcDepthRes, ethDepthRes, solDepthRes] = this.isCryptoWsConnected
+          ? [await tickerPromise, null, null, null]
+          : await Promise.all([
+              tickerPromise,
+              this.fetchWithManagedTimeout('https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=8', { cache: 'no-store' }, 2500).catch(() => null),
+              this.fetchWithManagedTimeout('https://api.binance.com/api/v3/depth?symbol=ETHUSDT&limit=8', { cache: 'no-store' }, 2500).catch(() => null),
+              this.fetchWithManagedTimeout('https://api.binance.com/api/v3/depth?symbol=SOLUSDT&limit=8', { cache: 'no-store' }, 2500).catch(() => null),
+            ]);
 
-      if (!tickerRes.ok) {
+        if (!tickerRes.ok) {
+          this.recordProviderFailure('BINANCE_REST', `HTTP_${tickerRes.status}`);
+          if (!this.isCryptoWsConnected) {
+            this.isCryptoLiveConnected = false;
+            this.markCryptoDisconnected();
+          }
+          return;
+        }
+
+        const depthMap = new Map<string, MarketDepth>();
+        if (!this.isCryptoWsConnected) {
+          const depthResponses: Array<[string, Response | null]> = [
+            ['BTCUSD', btcDepthRes],
+            ['ETHUSD', ethDepthRes],
+            ['SOLUSD', solDepthRes],
+          ];
+
+          await Promise.all(
+            depthResponses.map(async ([sym, res]) => {
+              if (res && res.ok) {
+                try {
+                  const d = await res.json();
+                  if (Array.isArray(d?.bids) && Array.isArray(d?.asks)) {
+                    depthMap.set(sym, {
+                      status: 'AVAILABLE',
+                      bids: d.bids.slice(0, 6).map(([p, v]: [string, string]) => ({
+                        price: parseFloat(p),
+                        volume: parseFloat(parseFloat(v).toFixed(3)),
+                      })),
+                      asks: d.asks.slice(0, 6).map(([p, v]: [string, string]) => ({
+                        price: parseFloat(p),
+                        volume: parseFloat(parseFloat(v).toFixed(3)),
+                      })),
+                    });
+                  }
+                } catch {
+                  // Ignore malformed depth
+                }
+              }
+            })
+          );
+        }
+
+        const data = await tickerRes.json();
+        if (Array.isArray(data)) {
+          this.isCryptoLiveConnected = true;
+          this.recordProviderSuccess('BINANCE_REST');
+          let updatedAny = false;
+
+          for (const item of data) {
+            const sym = item.symbol === 'BTCUSDT' ? 'BTCUSD' : item.symbol === 'ETHUSDT' ? 'ETHUSD' : 'SOLUSD';
+            const existing = this.liveQuotes.get(sym);
+            const bidPrice = parseFloat(item.bidPrice) || parseFloat(item.lastPrice);
+            const askPrice = parseFloat(item.askPrice) || parseFloat(item.lastPrice);
+            const lastPrice = parseFloat(item.lastPrice);
+            const high = parseFloat(item.highPrice);
+            const low = parseFloat(item.lowPrice);
+            const change = parseFloat(item.priceChange);
+            const changePercent = parseFloat(item.priceChangePercent);
+            const volume = parseFloat(item.volume);
+
+            if (Number.isFinite(lastPrice) && lastPrice > 0) {
+              const bid = this.isCryptoWsConnected && existing?.bid ? existing.bid : bidPrice;
+              const ask = this.isCryptoWsConnected && existing?.ask ? existing.ask : askPrice;
+              const ingested = this.ingestValidatedTick({
+                symbol: sym,
+                bid,
+                ask,
+                lastPrice,
+                high24h: high,
+                low24h: low,
+                change24h: change,
+                change24hPercent: changePercent,
+                volume24h: volume,
+                volume24hSource: 'AGGREGATED_VOLUME',
+                provider: 'BINANCE_SPOT',
+                broker: 'BINANCE_ECN',
+                dataSource: this.isCryptoWsConnected ? 'BINANCE_WS' : 'BINANCE_REST',
+                sourceClassification: 'CRYPTO_EXCHANGE',
+                isSyntheticSpread: false,
+                isAuthoritativeExecutionPrice: true,
+                depth: depthMap.get(sym) || existing?.depth,
+                providerTimestamp: Number(item.closeTime) || Date.now(),
+              });
+              if (ingested) updatedAny = true;
+            }
+          }
+          if (updatedAny) {
+            this.emit('quoteBatch', { timestamp: Date.now() });
+          }
+        }
+      } catch (err: any) {
+        this.recordProviderFailure('BINANCE_REST', err?.message || 'FETCH_ERROR');
         if (!this.isCryptoWsConnected) {
           this.isCryptoLiveConnected = false;
           this.markCryptoDisconnected();
         }
-        return;
+      } finally {
+        this.activeCryptoFetchPromise = null;
       }
+    })();
 
-      const depthMap = new Map<string, MarketDepth>();
-      if (!this.isCryptoWsConnected) {
-        const depthResponses: Array<[string, Response | null]> = [
-          ['BTCUSD', btcDepthRes],
-          ['ETHUSD', ethDepthRes],
-          ['SOLUSD', solDepthRes],
-        ];
-
-        await Promise.all(
-          depthResponses.map(async ([sym, res]) => {
-            if (res && res.ok) {
-              try {
-                const d = await res.json();
-                if (Array.isArray(d?.bids) && Array.isArray(d?.asks)) {
-                  depthMap.set(sym, {
-                    status: 'AVAILABLE',
-                    bids: d.bids.slice(0, 6).map(([p, v]: [string, string]) => ({
-                      price: parseFloat(p),
-                      volume: parseFloat(parseFloat(v).toFixed(3)),
-                    })),
-                    asks: d.asks.slice(0, 6).map(([p, v]: [string, string]) => ({
-                      price: parseFloat(p),
-                      volume: parseFloat(parseFloat(v).toFixed(3)),
-                    })),
-                  });
-                }
-              } catch {
-                // Keep unavailable if malformed
-              }
-            }
-          })
-        );
-      }
-
-      const data = await tickerRes.json();
-      if (Array.isArray(data)) {
-        this.isCryptoLiveConnected = true;
-        let updatedAny = false;
-        for (const item of data) {
-          const sym = item.symbol === 'BTCUSDT' ? 'BTCUSD' : item.symbol === 'ETHUSDT' ? 'ETHUSD' : 'SOLUSD';
-          const existing = this.liveQuotes.get(sym);
-          const bidPrice = parseFloat(item.bidPrice) || parseFloat(item.lastPrice);
-          const askPrice = parseFloat(item.askPrice) || parseFloat(item.lastPrice);
-          const lastPrice = parseFloat(item.lastPrice);
-          const high = parseFloat(item.highPrice);
-          const low = parseFloat(item.lowPrice);
-          const change = parseFloat(item.priceChange);
-          const changePercent = parseFloat(item.priceChangePercent);
-          const volume = parseFloat(item.volume);
-
-          if (Number.isFinite(lastPrice) && lastPrice > 0) {
-            const bid = this.isCryptoWsConnected && existing?.bid ? existing.bid : bidPrice;
-            const ask = this.isCryptoWsConnected && existing?.ask ? existing.ask : askPrice;
-            const ingested = this.ingestValidatedTick({
-              symbol: sym,
-              bid,
-              ask,
-              lastPrice,
-              high24h: high,
-              low24h: low,
-              change24h: change,
-              change24hPercent: changePercent,
-              volume24h: volume,
-              volume24hSource: 'AGGREGATED_VOLUME',
-              provider: 'BINANCE_SPOT',
-              broker: 'BINANCE_ECN',
-              dataSource: this.isCryptoWsConnected ? 'BINANCE_WS' : 'BINANCE_REST',
-              depth: depthMap.get(sym) || existing?.depth,
-            });
-            if (ingested) updatedAny = true;
-          }
-        }
-        if (updatedAny) {
-          this.emit('quoteBatch', { timestamp: Date.now() });
-        }
-      }
-    } catch {
-      if (!this.isCryptoWsConnected) {
-        this.isCryptoLiveConnected = false;
-        this.markCryptoDisconnected();
-      }
-    } finally {
-      this.isFetchingCrypto = false;
-    }
+    return this.activeCryptoFetchPromise;
   }
 
   /**
-   * Fetches REAL live Spot Forex & Gold market prices from Yahoo Finance + Gold-API + Open-ER API
+   * Single-flight bounded-concurrency fetcher for Forex/Gold Reference Providers.
+   * Explicitly classifies aggregated external mid-prices as AGGREGATED_REFERENCE / REFERENCE_DATA
+   * with isSyntheticSpread=true and isAuthoritativeExecutionPrice=false.
    */
-  private async fetchExternalLiveForexAndGoldQuotes(): Promise<void> {
-    if (this.brokerLiveFeedConnected || this.isFetchingForex) return;
+  private async fetchExternalLiveForexAndGoldQuotes(force = false): Promise<void> {
+    if (this.stopped || this.brokerLiveFeedConnected) return;
+    if (this.activeForexFetchPromise) {
+      return this.activeForexFetchPromise;
+    }
 
     const isFxOpen = this.isForexMarketOpen();
     const now = Date.now();
@@ -698,134 +941,203 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
           live.connectionStatus = 'DISCONNECTED';
           live.regime = 'Market Closed';
           live.volume24hSource = 'NOT_AVAILABLE';
+          live.isAuthoritativeExecutionPrice = false;
         }
       }
       return;
     }
 
-    this.isFetchingForex = true;
-    try {
-      const symbols = Object.entries(YAHOO_FX_SYMBOLS);
-      const shouldRefreshEr = !this.cachedErRates || now - this.cachedErRates.fetchedAt > 60000;
+    const canYahoo = this.canPollProvider('YAHOO_FINANCE', force, now);
+    const canGold = this.canPollProvider('GOLD_API', force, now);
+    const shouldRefreshEr =
+      (!this.cachedErRates || now - this.cachedErRates.fetchedAt > FX_ER_CACHE_MS) &&
+      this.canPollProvider('OPEN_ER_API', force, now);
 
-      const [yahooResults, erRes, goldRes] = await Promise.all([
-        Promise.all(
-          symbols.map(async ([sym, yahooSym]) => {
-            try {
-              const r = await fetch(
-                `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1m&range=1d`,
-                {
-                  headers: { 'User-Agent': 'Mozilla/5.0' },
-                  cache: 'no-store',
-                  signal: AbortSignal.timeout(2200),
+    if (!canYahoo && !canGold && !shouldRefreshEr) {
+      return;
+    }
+
+    this.activeForexFetchPromise = (async () => {
+      try {
+        const symbols = Object.entries(YAHOO_FX_SYMBOLS);
+        const yahooResults: Array<{ sym: string; meta: any } | null> = [];
+
+        if (canYahoo) {
+          this.lastProviderAttemptMs.set('YAHOO_FINANCE', now);
+          const yahooState = this.providerHealth.get('YAHOO_FINANCE');
+          if (yahooState) yahooState.requestCount += 1;
+
+          // Bounded concurrency batching instead of unbounded fanout
+          for (let i = 0; i < symbols.length; i += FX_FETCH_CONCURRENCY) {
+            const batch = symbols.slice(i, i + FX_FETCH_CONCURRENCY);
+            const batchResults = await Promise.all(
+              batch.map(async ([sym, yahooSym]) => {
+                try {
+                  const r = await this.fetchWithManagedTimeout(
+                    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1m&range=1d`,
+                    { headers: { 'User-Agent': 'Mozilla/5.0' }, cache: 'no-store' },
+                    2500
+                  );
+                  if (!r.ok) return null;
+                  const json = await r.json();
+                  const meta = json?.chart?.result?.[0]?.meta;
+                  if (!meta || typeof meta.regularMarketPrice !== 'number' || meta.regularMarketPrice <= 0) {
+                    return null;
+                  }
+                  return { sym, meta };
+                } catch {
+                  return null;
                 }
-              );
-              if (!r.ok) return null;
-              const json = await r.json();
-              const meta = json?.chart?.result?.[0]?.meta;
-              if (!meta || typeof meta.regularMarketPrice !== 'number' || meta.regularMarketPrice <= 0) {
-                return null;
-              }
-              return { sym, meta };
-            } catch {
-              return null;
-            }
-          })
-        ),
-        shouldRefreshEr
-          ? fetch('https://open.er-api.com/v6/latest/USD', { cache: 'no-store', signal: AbortSignal.timeout(2200) })
-              .then(r => (r.ok ? r.json() : null))
-              .catch(() => null)
-          : Promise.resolve(null),
-        fetch('https://api.gold-api.com/price/XAU', { cache: 'no-store', signal: AbortSignal.timeout(2200) })
-          .then(r => (r.ok ? r.json() : null))
-          .catch(() => null),
-      ]);
+              })
+            );
+            yahooResults.push(...batchResults);
+          }
 
-      if (erRes?.rates) {
-        this.cachedErRates = { rates: erRes.rates, fetchedAt: now };
-      }
-
-      let updatedAny = false;
-
-      for (const entry of yahooResults) {
-        if (!entry) continue;
-        const { sym, meta } = entry;
-        const config = PAIR_CONFIGS[sym];
-        if (!config) continue;
-
-        let mid = Number(meta.regularMarketPrice);
-        if (sym === 'XAUUSD' && typeof goldRes?.price === 'number' && goldRes.price > 0) {
-          mid = Number(goldRes.price);
+          if (yahooResults.some(Boolean)) {
+            this.recordProviderSuccess('YAHOO_FINANCE');
+          } else {
+            this.recordProviderFailure('YAHOO_FINANCE', 'NO_VALID_QUOTES');
+          }
         }
 
-        const prevClose = Number(meta.chartPreviousClose || meta.previousClose || mid);
-        const high24h = Number(meta.regularMarketDayHigh || Math.max(mid, prevClose));
-        const low24h = Number(meta.regularMarketDayLow || Math.min(mid, prevClose));
-        const change24h = parseFloat((mid - prevClose).toFixed(config.digits));
-        const change24hPercent = prevClose > 0 ? parseFloat((((mid - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+        const [erRes, goldRes] = await Promise.all([
+          shouldRefreshEr
+            ? (() => {
+                this.lastProviderAttemptMs.set('OPEN_ER_API', now);
+                const s = this.providerHealth.get('OPEN_ER_API');
+                if (s) s.requestCount += 1;
+                return this.fetchWithManagedTimeout('https://open.er-api.com/v6/latest/USD', { cache: 'no-store' }, 2500)
+                  .then(r => (r.ok ? r.json() : null))
+                  .catch(() => null);
+              })()
+            : Promise.resolve(null),
+          canGold
+            ? (() => {
+                this.lastProviderAttemptMs.set('GOLD_API', now);
+                const s = this.providerHealth.get('GOLD_API');
+                if (s) s.requestCount += 1;
+                return this.fetchWithManagedTimeout('https://api.gold-api.com/price/XAU', { cache: 'no-store' }, 2500)
+                  .then(r => (r.ok ? r.json() : null))
+                  .catch(() => null);
+              })()
+            : Promise.resolve(null),
+        ]);
 
-        this.applySpotForexQuote(sym, mid, high24h, low24h, change24h, change24hPercent, now, 'YAHOO_FINANCE');
-        updatedAny = true;
-      }
+        if (shouldRefreshEr) {
+          if (erRes?.rates) {
+            this.cachedErRates = { rates: erRes.rates, fetchedAt: now };
+            this.recordProviderSuccess('OPEN_ER_API');
+          } else {
+            this.recordProviderFailure('OPEN_ER_API', 'OPEN_ER_FETCH_FAILED');
+          }
+        }
 
-      // Cross-fill any missing FX symbol using real Open-ER API rates
-      const rates = this.cachedErRates?.rates;
-      if (rates) {
-        const erFallbacks: Array<[string, number | undefined]> = [
-          ['EURUSD', rates.EUR ? 1 / rates.EUR : undefined],
-          ['GBPUSD', rates.GBP ? 1 / rates.GBP : undefined],
-          ['AUDUSD', rates.AUD ? 1 / rates.AUD : undefined],
-          ['USDJPY', rates.JPY],
-          ['USDCAD', rates.CAD],
-        ];
-        for (const [sym, rate] of erFallbacks) {
-          const existing = this.liveQuotes.get(sym);
-          if (rate && rate > 0 && (!existing || existing.feedStatus !== 'LIVE' || now - (existing.receivedAt || existing.timestamp) > 8000)) {
-            this.applySpotForexQuote(
-              sym,
-              rate,
-              existing?.high24h || rate,
-              existing?.low24h || rate,
-              existing?.change24h || 0,
-              existing?.change24hPercent || 0,
+        if (canGold) {
+          if (typeof goldRes?.price === 'number' && goldRes.price > 0) {
+            this.recordProviderSuccess('GOLD_API');
+          } else {
+            this.recordProviderFailure('GOLD_API', 'GOLD_API_FETCH_FAILED');
+          }
+        }
+
+        let updatedAny = false;
+
+        for (const entry of yahooResults) {
+          if (!entry) continue;
+          const { sym, meta } = entry;
+          const config = PAIR_CONFIGS[sym];
+          if (!config) continue;
+
+          // If a real broker stream started while fetch was in flight, never overwrite broker quote with reference data
+          const currentLive = this.liveQuotes.get(sym);
+          if (currentLive?.sourceClassification === 'BROKER_BID_ASK' && currentLive.feedStatus === 'LIVE') {
+            continue;
+          }
+
+          let mid = Number(meta.regularMarketPrice);
+          let source: NonNullable<MarketQuote['dataSource']> = 'YAHOO_FINANCE';
+          if (sym === 'XAUUSD' && typeof goldRes?.price === 'number' && goldRes.price > 0) {
+            mid = Number(goldRes.price);
+            source = 'GOLD_API';
+          }
+
+          const prevClose = Number(meta.chartPreviousClose || meta.previousClose || mid);
+          const high24h = Number(meta.regularMarketDayHigh || Math.max(mid, prevClose));
+          const low24h = Number(meta.regularMarketDayLow || Math.min(mid, prevClose));
+          const change24h = parseFloat((mid - prevClose).toFixed(config.digits));
+          const change24hPercent = prevClose > 0 ? parseFloat((((mid - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+          const providerTs = typeof meta.regularMarketTime === 'number' ? meta.regularMarketTime * 1000 : now;
+
+          this.applyAggregatedReferenceForexQuote(sym, mid, high24h, low24h, change24h, change24hPercent, providerTs, source);
+          updatedAny = true;
+        }
+
+        // Failover fill via Open-ER API when Yahoo failed or is missing symbols
+        const rates = this.cachedErRates?.rates;
+        if (rates) {
+          const erFallbacks: Array<[string, number | undefined]> = [
+            ['EURUSD', rates.EUR ? 1 / rates.EUR : undefined],
+            ['GBPUSD', rates.GBP ? 1 / rates.GBP : undefined],
+            ['AUDUSD', rates.AUD ? 1 / rates.AUD : undefined],
+            ['USDJPY', rates.JPY],
+            ['USDCAD', rates.CAD],
+          ];
+          for (const [sym, rate] of erFallbacks) {
+            const existing = this.liveQuotes.get(sym);
+            if (existing?.sourceClassification === 'BROKER_BID_ASK' && existing.feedStatus === 'LIVE') continue;
+            if (rate && rate > 0 && (!existing || existing.bid <= 0 || now - (existing.receivedAt || existing.timestamp) > FX_REF_POLL_MS)) {
+              this.applyAggregatedReferenceForexQuote(
+                sym,
+                rate,
+                existing?.high24h || rate,
+                existing?.low24h || rate,
+                existing?.change24h || 0,
+                existing?.change24hPercent || 0,
+                now,
+                'OPEN_ER_API'
+              );
+              updatedAny = true;
+            }
+          }
+        }
+
+        if (typeof goldRes?.price === 'number' && goldRes.price > 0) {
+          const p = Number(goldRes.price);
+          const existingGold = this.liveQuotes.get('XAUUSD');
+          if (!(existingGold?.sourceClassification === 'BROKER_BID_ASK' && existingGold.feedStatus === 'LIVE')) {
+            this.applyAggregatedReferenceForexQuote(
+              'XAUUSD',
+              p,
+              existingGold?.high24h || p,
+              existingGold?.low24h || p,
+              existingGold?.change24h || 0,
+              existingGold?.change24hPercent || 0,
               now,
-              'OPEN_ER_API'
+              'GOLD_API'
             );
             updatedAny = true;
           }
         }
-      }
 
-      if (goldRes?.price) {
-        const p = Number(goldRes.price);
-        if (p > 0) {
-          const existingGold = this.liveQuotes.get('XAUUSD');
-          this.applySpotForexQuote(
-            'XAUUSD',
-            p,
-            existingGold?.high24h || p,
-            existingGold?.low24h || p,
-            existingGold?.change24h || 0,
-            existingGold?.change24hPercent || 0,
-            now,
-            'GOLD_API'
-          );
-          updatedAny = true;
+        if (updatedAny) {
+          this.emit('quoteBatch', { timestamp: Date.now() });
         }
+      } catch (err: any) {
+        this.recordProviderFailure('YAHOO_FINANCE', err?.message || 'FOREX_REF_ERROR');
+      } finally {
+        this.activeForexFetchPromise = null;
       }
+    })();
 
-      if (updatedAny) {
-        this.emit('quoteBatch', { timestamp: now });
-      }
-    } catch {
-      // Leave status honest if network unreachable
-    } finally {
-      this.isFetchingForex = false;
-    }
+    return this.activeForexFetchPromise;
   }
 
-  private applySpotForexQuote(
+  /**
+   * Ingests aggregated reference mid prices.
+   * Explicitly tags quote as AGGREGATED_REFERENCE / REFERENCE_DATA with synthetic spread warning
+   * and blocks it from masquerading as an authoritative broker live execution quote.
+   */
+  public applyAggregatedReferenceForexQuote(
     symbol: string,
     midPrice: number,
     high24h: number,
@@ -833,7 +1145,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     change24h: number,
     change24hPercent: number,
     timestamp: number,
-    dataSource: NonNullable<MarketQuote['dataSource']>
+    dataSource: 'YAHOO_FINANCE' | 'OPEN_ER_API' | 'GOLD_API'
   ) {
     const config = PAIR_CONFIGS[symbol];
     if (!config || midPrice <= 0) return;
@@ -843,7 +1155,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     const bid = parseFloat((mid - spreadUnits / 2).toFixed(config.digits));
     const ask = parseFloat((mid + spreadUnits / 2).toFixed(config.digits));
 
-    this.ingestValidatedTick({
+    return this.ingestValidatedTick({
       symbol,
       bid,
       ask,
@@ -856,8 +1168,11 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       volume24h: 0,
       volume24hSource: 'NOT_AVAILABLE',
       provider: dataSource === 'GOLD_API' ? 'GOLD_API' : dataSource === 'OPEN_ER_API' ? 'OPEN_ER' : 'YAHOO_FINANCE',
-      broker: 'SPOT_FX_AGGREGATOR',
+      broker: 'REFERENCE_PRICE_FEED',
       dataSource,
+      sourceClassification: 'AGGREGATED_REFERENCE',
+      isSyntheticSpread: true,
+      isAuthoritativeExecutionPrice: false,
       providerTimestamp: timestamp,
     });
   }
@@ -871,13 +1186,14 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         existing.feedStatus = 'DISCONNECTED';
         existing.connectionStatus = 'DISCONNECTED';
         existing.volume24hSource = 'NOT_AVAILABLE';
+        existing.isAuthoritativeExecutionPrice = false;
         existing.timestamp = now;
       }
     }
   }
 
   /**
-   * Updates real live Forex quote from an authenticated broker adapter stream
+   * Updates real live Forex/CFD quote from an authenticated broker adapter stream (e.g. OANDA/MT5/FIX)
    */
   public updateBrokerLiveQuote(quote: Partial<MarketQuote> & { symbol: string; bid: number; ask: number }) {
     const symbol = quote.symbol.toUpperCase();
@@ -885,6 +1201,7 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     if (!config) return;
 
     this.brokerLiveFeedConnected = true;
+    this.recordProviderSuccess('BROKER_STREAM');
     const ingested = this.ingestValidatedTick({
       symbol,
       bid: quote.bid,
@@ -897,9 +1214,13 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       volume24hSource: quote.volume24h ? 'BROKER_VOLUME' : 'NOT_AVAILABLE',
       provider: quote.provider || 'BROKER_FIX_BRIDGE',
       broker: quote.broker || 'MT5_ECN_BRIDGE',
-      dataSource: 'BROKER_STREAM',
+      dataSource: quote.dataSource || 'BROKER_STREAM',
+      sourceClassification: 'BROKER_BID_ASK',
+      isSyntheticSpread: false,
+      isAuthoritativeExecutionPrice: true,
       depth: quote.depth,
       regime: quote.regime,
+      providerTimestamp: quote.providerTimestamp || quote.timestamp || Date.now(),
     });
 
     if (ingested) {
@@ -922,10 +1243,11 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     if (this.stopped || typeof WebSocket === 'undefined') return;
     let reconnectScheduled = false;
 
-    const scheduleReconnect = () => {
+    const scheduleReconnect = (reason = 'WS_CLOSED') => {
       if (this.stopped || reconnectScheduled) return;
       reconnectScheduled = true;
       this.isCryptoWsConnected = false;
+      this.recordProviderFailure('BINANCE_WS', reason);
       this.clearBinanceTimers();
       this.binanceWsReconnectAttempts = Math.min(this.binanceWsReconnectAttempts + 1, 8);
       const baseDelay = Math.min(30000, 1000 * Math.pow(2, this.binanceWsReconnectAttempts - 1));
@@ -961,15 +1283,15 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
         this.isCryptoLiveConnected = true;
         this.binanceWsReconnectAttempts = 0;
         this.lastCryptoTickMs = Date.now();
+        this.recordProviderSuccess('BINANCE_WS');
 
-        // Idle watchdog: if WS yields zero ticks for 15s, recycle cleanly
         this.binanceWsWatchdogTimer = setInterval(() => {
           if (this.stopped) return;
           if (this.isCryptoWsConnected && Date.now() - this.lastCryptoTickMs > 15000) {
             try {
               ws.close();
             } catch {
-              scheduleReconnect();
+              scheduleReconnect('WS_IDLE_TIMEOUT');
             }
           }
         }, 5000);
@@ -1009,6 +1331,9 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
                 provider: 'BINANCE_SPOT',
                 broker: 'BINANCE_ECN',
                 dataSource: 'BINANCE_WS',
+                sourceClassification: 'CRYPTO_EXCHANGE',
+                isSyntheticSpread: false,
+                isAuthoritativeExecutionPrice: true,
                 depth: existing?.depth,
               });
               if (ingested) {
@@ -1047,34 +1372,33 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       };
 
       ws.onerror = () => {
-        scheduleReconnect();
+        scheduleReconnect('WS_ERROR');
       };
 
       ws.onclose = () => {
-        scheduleReconnect();
+        scheduleReconnect('WS_CLOSED');
       };
     } catch {
-      scheduleReconnect();
+      scheduleReconnect('WS_INIT_ERROR');
     }
   }
 
   private startFeedEngine() {
-    // Avoid network background polling inside unit test workers unless explicitly desired
     const isTestEnv = Boolean(process.env.VITEST);
     if (isTestEnv) return;
 
     this.startBinanceWebSocketStream();
-    this.fetchExternalLiveCryptoQuotes().catch(() => {});
-    this.fetchExternalLiveForexAndGoldQuotes().catch(() => {});
+    this.fetchExternalLiveCryptoQuotes(true).catch(() => {});
+    this.fetchExternalLiveForexAndGoldQuotes(true).catch(() => {});
 
     this.cryptoPollInterval = setInterval(() => {
-      this.fetchExternalLiveCryptoQuotes().catch(() => {});
-    }, 1500);
+      this.fetchExternalLiveCryptoQuotes(false).catch(() => {});
+    }, CRYPTO_REST_POLL_MS);
     this.cryptoPollInterval.unref?.();
 
     this.fxPollInterval = setInterval(() => {
-      this.fetchExternalLiveForexAndGoldQuotes().catch(() => {});
-    }, 1500);
+      this.fetchExternalLiveForexAndGoldQuotes(false).catch(() => {});
+    }, FX_REF_POLL_MS);
     this.fxPollInterval.unref?.();
 
     this.freshnessInterval = setInterval(() => {
@@ -1089,6 +1413,16 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     if (this.cryptoPollInterval) clearInterval(this.cryptoPollInterval);
     if (this.fxPollInterval) clearInterval(this.fxPollInterval);
     if (this.freshnessInterval) clearInterval(this.freshnessInterval);
+
+    for (const controller of this.activeAbortControllers) {
+      try {
+        controller.abort();
+      } catch {
+        // ignore abort error
+      }
+    }
+    this.activeAbortControllers.clear();
+
     if (this.binanceWs) {
       try {
         this.binanceWs.close();
@@ -1107,19 +1441,27 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     const now = Date.now();
     const isFxOpen = this.isForexMarketOpen();
     const symbols: MarketGatewayHealth['symbols'] = {};
-    let liveCount = 0;
+    let liveAuthoritativeCount = 0;
+    let referenceDataCount = 0;
     let delayedCount = 0;
 
     for (const [sym, quote] of this.liveQuotes.entries()) {
       const lastTs = quote.receivedAt || quote.timestamp;
       const ageMs = quote.bid > 0 ? Math.max(0, now - lastTs) : -1;
-      if (quote.feedStatus === 'LIVE') liveCount++;
+      if (quote.feedStatus === 'LIVE') liveAuthoritativeCount++;
+      if (quote.feedStatus === 'REFERENCE_DATA') referenceDataCount++;
       if (quote.feedStatus === 'DELAYED') delayedCount++;
 
       symbols[sym] = {
         feedStatus: quote.feedStatus,
+        sourceClassification: quote.sourceClassification,
+        isSyntheticSpread: quote.isSyntheticSpread,
+        isAuthoritativeExecutionPrice: quote.isAuthoritativeExecutionPrice,
         provider: quote.provider || 'NONE',
+        dataSource: quote.dataSource,
         ageMs,
+        lastProviderTickAt: quote.providerTimestamp || quote.timestamp || 0,
+        lastServerReceiveAt: quote.receivedAt || 0,
         sequence: quote.sequence || 0,
         bid: quote.bid,
         ask: quote.ask,
@@ -1128,12 +1470,21 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
     }
 
     let overallStatus: MarketGatewayHealth['overallStatus'] = 'DISCONNECTED';
-    if (!isFxOpen && liveCount === 0) {
+    if (!isFxOpen && liveAuthoritativeCount === 0 && referenceDataCount === 0) {
       overallStatus = 'WEEKEND_CLOSED';
-    } else if (liveCount >= 3) {
+    } else if (liveAuthoritativeCount >= 3 && referenceDataCount === 0) {
       overallStatus = delayedCount > 0 ? 'DEGRADED' : 'LIVE';
-    } else if (liveCount > 0 || delayedCount > 0) {
-      overallStatus = delayedCount > 0 && liveCount === 0 ? 'DELAYED' : 'DEGRADED';
+    } else if (liveAuthoritativeCount > 0) {
+      overallStatus = 'DEGRADED';
+    } else if (referenceDataCount > 0) {
+      overallStatus = 'REFERENCE_ONLY';
+    } else if (delayedCount > 0) {
+      overallStatus = 'DELAYED';
+    }
+
+    const providers: Record<string, ProviderHealthState> = {};
+    for (const [name, pState] of this.providerHealth.entries()) {
+      providers[name] = { ...pState };
     }
 
     return {
@@ -1146,7 +1497,12 @@ export class InstitutionalMarketDataProvider extends EventEmitter {
       rejectedTicksCount: this.rejectedTicksCount,
       deduplicatedTicksCount: this.deduplicatedTicksCount,
       reconnectAttempts: this.binanceWsReconnectAttempts,
+      pollingIntervalsMs: {
+        cryptoRestMs: CRYPTO_REST_POLL_MS,
+        forexRefMs: FX_REF_POLL_MS,
+      },
       freshnessThresholdsMs: { ...FRESHNESS_THRESHOLDS_MS },
+      providers,
       symbols,
     };
   }

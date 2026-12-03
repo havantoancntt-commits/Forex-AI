@@ -18,12 +18,17 @@ export interface MarketStreamCallbacks {
   onStatusChange: (status: 'CONNECTED' | 'RECONNECTING' | 'ERROR', transport: MarketTransportKind) => void;
 }
 
+const WS_HANDSHAKE_TIMEOUT_MS = 3500;
+const SSE_HANDSHAKE_TIMEOUT_MS = 4500;
+const SSE_SILENT_WATCHDOG_MS = 20000;
+const WS_PROBE_FROM_FALLBACK_MS = 25000;
+
 /**
  * Single-Connection Centralized Frontend Market Stream Client
- * Transport preference:
- *   1. Native WebSocket `/ws/market?mode=...` with heartbeat ping/pong & exponential backoff + jitter
- *   2. Automatic SSE fallback `/api/market/stream?mode=...` if WebSocket fails twice
- *   3. Controlled REST fallback via caller when offline/recovering
+ * Transport degradation ladder:
+ *   1. Native WebSocket `/ws/market?mode=...` (with handshake timeout + heartbeat watchdog)
+ *   2. Automatic SSE fallback `/api/market/stream?mode=...` (with handshake timeout + idle watchdog)
+ *   3. Controlled Polling transport mode (with periodic WS upgrade probe)
  */
 export class MarketStreamClient {
   private mode: 'LIVE' | 'DEMO' = 'DEMO';
@@ -31,11 +36,14 @@ export class MarketStreamClient {
   private ws: WebSocket | null = null;
   private es: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private retryCount = 0;
   private wsFailures = 0;
+  private sseFailures = 0;
   private lastPingSentAt = 0;
   private lastMessageAt = 0;
+  private lastWsAttemptAt = 0;
   private disposed = false;
   private transport: MarketTransportKind = 'DISCONNECTED';
 
@@ -64,10 +72,29 @@ export class MarketStreamClient {
     this.reconnectNow();
   }
 
+  public isWsOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
+  public ensureConnected() {
+    if (this.disposed) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return;
+    }
+    if (this.es && this.es.readyState === EventSource.OPEN && this.transport === 'SSE') {
+      return;
+    }
+    if (this.transport === 'POLLING' && Date.now() - this.lastWsAttemptAt < WS_PROBE_FROM_FALLBACK_MS) {
+      return;
+    }
+    this.reconnectNow();
+  }
+
   public reconnectNow() {
     if (this.disposed) return;
     this.retryCount = 0;
     this.wsFailures = 0;
+    this.sseFailures = 0;
     this.teardownConnections();
     this.connect();
   }
@@ -86,6 +113,17 @@ export class MarketStreamClient {
     return this.transport;
   }
 
+  public getStats() {
+    return {
+      transport: this.transport,
+      wsOpen: this.isWsOpen(),
+      wsFailures: this.wsFailures,
+      sseFailures: this.sseFailures,
+      retryCount: this.retryCount,
+      lastMessageAt: this.lastMessageAt,
+    };
+  }
+
   public dispose() {
     this.disposed = true;
     this.teardownConnections();
@@ -96,6 +134,10 @@ export class MarketStreamClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
     }
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -128,8 +170,9 @@ export class MarketStreamClient {
   private scheduleReconnect() {
     if (this.disposed) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.transport = 'DISCONNECTED';
       this.callbacks.onStatusChange('RECONNECTING', 'DISCONNECTED');
-      return; // Wait for browser `online` recovery instead of burning timers offline
+      return;
     }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.retryCount = Math.min(this.retryCount + 1, 6);
@@ -143,50 +186,84 @@ export class MarketStreamClient {
   private connect() {
     if (this.disposed || typeof window === 'undefined') return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.transport = 'DISCONNECTED';
       this.callbacks.onStatusChange('RECONNECTING', 'DISCONNECTED');
       return;
     }
 
     const canUseWs = typeof WebSocket !== 'undefined' && this.wsFailures < 2;
+    const canUseSse = typeof EventSource !== 'undefined' && this.sseFailures < 2;
+
     if (canUseWs) {
       this.connectWebSocket();
-    } else if (typeof EventSource !== 'undefined') {
+    } else if (canUseSse) {
       this.connectSSE();
     } else {
-      this.transport = 'POLLING';
-      this.callbacks.onStatusChange('RECONNECTING', 'POLLING');
+      this.activatePollingFallback();
     }
+  }
+
+  private activatePollingFallback() {
+    this.teardownConnections();
+    this.transport = 'POLLING';
+    this.callbacks.onStatusChange('CONNECTED', 'POLLING');
+
+    // Periodically attempt clean upgrade back to WebSocket
+    this.reconnectTimer = setTimeout(() => {
+      if (this.disposed) return;
+      this.wsFailures = 0;
+      this.sseFailures = 0;
+      this.connect();
+    }, WS_PROBE_FROM_FALLBACK_MS);
   }
 
   private connectWebSocket() {
     this.teardownConnections();
+    this.lastWsAttemptAt = Date.now();
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws/market?mode=${this.mode}`;
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
       let handledClose = false;
+      let opened = false;
 
       const onDrop = () => {
         if (handledClose || this.disposed) return;
         handledClose = true;
         this.wsFailures++;
         this.teardownConnections();
+        if (this.wsFailures >= 2 && typeof EventSource !== 'undefined') {
+          this.connectSSE();
+          return;
+        }
         this.transport = 'DISCONNECTED';
         this.callbacks.onStatusChange('RECONNECTING', 'DISCONNECTED');
         this.scheduleReconnect();
       };
 
+      // Fail fast on stalled mobile/proxy WS handshakes
+      this.handshakeTimer = setTimeout(() => {
+        if (!opened && !handledClose) {
+          onDrop();
+        }
+      }, WS_HANDSHAKE_TIMEOUT_MS);
+
       ws.onopen = () => {
+        opened = true;
+        if (this.handshakeTimer) {
+          clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = null;
+        }
         this.retryCount = 0;
         this.wsFailures = 0;
+        this.sseFailures = 0;
         this.lastMessageAt = Date.now();
         this.transport = 'WEBSOCKET';
         this.callbacks.onStatusChange('CONNECTED', 'WEBSOCKET');
 
         this.heartbeatTimer = setInterval(() => {
           if (this.disposed || ws.readyState !== WebSocket.OPEN) return;
-          // Watchdog if silent for >25s
           if (Date.now() - this.lastMessageAt > 25000) {
             onDrop();
             return;
@@ -230,9 +307,38 @@ export class MarketStreamClient {
     try {
       const es = new EventSource(`/api/market/stream?mode=${this.mode}`);
       this.es = es;
+      let opened = false;
+      let handledDrop = false;
+
+      const onSseDrop = () => {
+        if (handledDrop || this.disposed) return;
+        handledDrop = true;
+        this.sseFailures++;
+        this.teardownConnections();
+        if (this.sseFailures >= 2) {
+          this.activatePollingFallback();
+          return;
+        }
+        this.transport = 'DISCONNECTED';
+        this.callbacks.onStatusChange('RECONNECTING', 'DISCONNECTED');
+        this.scheduleReconnect();
+      };
+
+      this.handshakeTimer = setTimeout(() => {
+        if (!opened && !handledDrop) {
+          onSseDrop();
+        }
+      }, SSE_HANDSHAKE_TIMEOUT_MS);
 
       const handlePayload = (e: MessageEvent) => {
         this.lastMessageAt = Date.now();
+        if (!opened) {
+          opened = true;
+          if (this.handshakeTimer) {
+            clearTimeout(this.handshakeTimer);
+            this.handshakeTimer = null;
+          }
+        }
         try {
           const data = JSON.parse(e.data);
           this.callbacks.onData(data);
@@ -247,23 +353,30 @@ export class MarketStreamClient {
       es.addEventListener('heartbeat', handlePayload);
 
       es.onopen = () => {
+        opened = true;
+        if (this.handshakeTimer) {
+          clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = null;
+        }
         this.retryCount = 0;
+        this.sseFailures = 0;
+        this.lastMessageAt = Date.now();
         this.transport = 'SSE';
         this.callbacks.onStatusChange('CONNECTED', 'SSE');
+
+        // Silent SSE watchdog
+        this.heartbeatTimer = setInterval(() => {
+          if (this.disposed) return;
+          if (Date.now() - this.lastMessageAt > SSE_SILENT_WATCHDOG_MS) {
+            onSseDrop();
+          }
+        }, 5000);
       };
 
-      es.onerror = () => {
-        this.teardownConnections();
-        this.transport = 'DISCONNECTED';
-        this.callbacks.onStatusChange('RECONNECTING', 'DISCONNECTED');
-        // Retry WebSocket cleanly every few cycles
-        if (this.retryCount >= 3) {
-          this.wsFailures = 0;
-        }
-        this.scheduleReconnect();
-      };
+      es.onerror = () => onSseDrop();
     } catch {
-      this.scheduleReconnect();
+      this.sseFailures++;
+      this.activatePollingFallback();
     }
   }
 }

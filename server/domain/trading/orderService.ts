@@ -42,24 +42,114 @@ export interface OrderRequest {
   liveConfirmation?: boolean; // Explicit live trade execution confirmation
 }
 
+export type CanonicalExecutionStatus =
+  | 'ORDER_SUBMITTED'
+  | 'ORDER_ACCEPTED'
+  | 'PARTIALLY_FILLED'
+  | 'FILLED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'UNKNOWN_EXECUTION_STATE'
+  | 'PENDING_RECONCILIATION';
+
+export interface OrderRecord {
+  orderId: string;
+  orderReference: string;
+  idempotencyKey?: string;
+  userId: string;
+  accountId: string;
+  accountMode: 'paper' | 'demo' | 'live';
+  symbol: string;
+  type: 'BUY' | 'SELL';
+  lots: number;
+  filledLots: number;
+  requestedPrice?: number;
+  executionPrice?: number;
+  brokerOrderId?: string;
+  brokerExecutionId?: string;
+  state: OrderState;
+  executionStatus: CanonicalExecutionStatus;
+  positionId?: string;
+  error?: string;
+  rejectionCode?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface OrderExecutionResult {
   success: boolean;
   orderId?: string;
   orderReference?: string;
+  idempotencyKey?: string;
   state?: OrderState;
+  executionStatus?: CanonicalExecutionStatus;
+  brokerOrderId?: string;
+  brokerExecutionId?: string;
+  filledLots?: number;
+  executionPrice?: number;
   position?: StoredPosition;
   error?: string;
   rejectionCode?: string;
   riskAssessment?: OrderRiskAssessment;
+  snapshotVersion?: number;
 }
 
 export class InstitutionalOrderService extends EventEmitter {
   private commissionPerLot = 7.0; // $7 standard institutional roundturn commission
   private closingPositionIds = new Set<string>();
+  private ordersById = new Map<string, OrderRecord>();
+  private ordersByIdempotencyKey = new Map<string, OrderRecord>();
+  private ordersByReference = new Map<string, OrderRecord>();
+  private snapshotVersion = 1;
 
   constructor() {
     super();
+    brokerReconciliationEngine.registerOrderInspector({
+      getPendingOrdersForAccount: (accountId: string) => {
+        const items = [];
+        for (const rec of this.ordersById.values()) {
+          if (
+            (rec.accountId === accountId || accountId.includes('DEMO')) &&
+            (rec.state === 'UNKNOWN' ||
+              rec.state === 'PENDING_RECONCILIATION' ||
+              rec.executionStatus === 'UNKNOWN_EXECUTION_STATE' ||
+              rec.executionStatus === 'PENDING_RECONCILIATION')
+          ) {
+            items.push({
+              orderId: rec.orderId,
+              idempotencyKey: rec.idempotencyKey,
+              accountId: rec.accountId,
+              symbol: rec.symbol,
+              side: rec.type,
+              lots: rec.lots,
+              brokerOrderId: rec.brokerOrderId,
+              executionStatus: rec.executionStatus,
+            });
+          }
+        }
+        return items;
+      },
+    });
     this.startPositionMonitor();
+  }
+
+  public getSnapshotVersion(): number {
+    return this.snapshotVersion;
+  }
+
+  public bumpSnapshotVersion(): number {
+    this.snapshotVersion += 1;
+    return this.snapshotVersion;
+  }
+
+  private saveOrderRecord(record: OrderRecord): OrderRecord {
+    record.updatedAt = Date.now();
+    this.ordersById.set(record.orderId, record);
+    this.ordersByReference.set(record.orderReference, record);
+    if (record.idempotencyKey) {
+      this.ordersByIdempotencyKey.set(record.idempotencyKey, record);
+    }
+    return record;
   }
 
   /**
@@ -77,9 +167,46 @@ export class InstitutionalOrderService extends EventEmitter {
     const effectiveAccountId = req.accountId || (req.userId ? `ACC-${req.userId}` : 'ACC-LOCAL-TEST');
 
     let orderState: OrderState = 'CREATED';
-    const transitionState = (next: OrderState, reason?: string) => {
+    const orderRecord: OrderRecord = {
+      orderId,
+      orderReference,
+      idempotencyKey: req.idempotencyKey,
+      userId: effectiveUserId,
+      accountId: effectiveAccountId,
+      accountMode,
+      symbol: symbol || 'UNKNOWN',
+      type: req.type,
+      lots: Number(req.lots || 0),
+      filledLots: 0,
+      requestedPrice: req.price,
+      state: 'CREATED',
+      executionStatus: 'ORDER_SUBMITTED',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const transitionState = (next: OrderState, reason?: string, execStatus?: CanonicalExecutionStatus) => {
       OrderStateMachine.validateTransition(orderState, next, effectiveUserId, reason);
       orderState = next;
+      orderRecord.state = next;
+      if (execStatus) {
+        orderRecord.executionStatus = execStatus;
+      } else if (next === 'REJECTED' || next === 'FAILED') {
+        orderRecord.executionStatus = 'REJECTED';
+      } else if (next === 'CANCELLED') {
+        orderRecord.executionStatus = 'CANCELLED';
+      } else if (next === 'FILLED') {
+        orderRecord.executionStatus = 'FILLED';
+      } else if (next === 'PARTIALLY_FILLED') {
+        orderRecord.executionStatus = 'PARTIALLY_FILLED';
+      } else if (next === 'ACKNOWLEDGED') {
+        orderRecord.executionStatus = 'ORDER_ACCEPTED';
+      } else if (next === 'SUBMITTING' || next === 'SUBMITTED') {
+        orderRecord.executionStatus = 'ORDER_SUBMITTED';
+      } else if (next === 'UNKNOWN') {
+        orderRecord.executionStatus = 'UNKNOWN_EXECUTION_STATE';
+      } else if (next === 'PENDING_RECONCILIATION') {
+        orderRecord.executionStatus = 'PENDING_RECONCILIATION';
+      }
     };
 
     // 0. Persistent Idempotency Check & Reserve
@@ -97,11 +224,14 @@ export class InstitutionalOrderService extends EventEmitter {
           return idempCheck.response;
         }
         if (idempCheck.status === 'PENDING_RECONCILIATION') {
+          const existingRec = this.ordersByIdempotencyKey.get(req.idempotencyKey);
           return {
             success: false,
-            orderId,
-            orderReference,
+            orderId: existingRec?.orderId || orderId,
+            orderReference: existingRec?.orderReference || orderReference,
+            idempotencyKey: req.idempotencyKey,
             state: 'PENDING_RECONCILIATION',
+            executionStatus: existingRec?.executionStatus || 'UNKNOWN_EXECUTION_STATE',
             error: idempCheck.error || 'RECONCILIATION_IN_PROGRESS: Order execution outcome unknown and awaiting broker reconciliation.',
             rejectionCode: 'PENDING_RECONCILIATION',
           };
@@ -110,13 +240,16 @@ export class InstitutionalOrderService extends EventEmitter {
           success: false,
           orderId,
           orderReference,
+          idempotencyKey: req.idempotencyKey,
           state: 'REJECTED',
+          executionStatus: 'REJECTED',
           error: idempCheck.error || 'Idempotent request conflict or duplicate in progress.',
           rejectionCode: idempCheck.error?.includes('CONFLICT') ? 'IDEMPOTENCY_CONFLICT' : 'CONCURRENT_REQUEST_IN_PROGRESS',
         };
       }
     }
 
+    this.saveOrderRecord(orderRecord);
     transitionState('VALIDATING', 'Validating symbol, lots & live authorization');
 
     if (!symbol || !config) {
@@ -295,32 +428,62 @@ export class InstitutionalOrderService extends EventEmitter {
       return res;
     }
 
-    // 3. Market Pricing & Freshness Check
+    // 3. Market Pricing, Authoritative Source & Freshness Check
     const dataMode: DataMode = isLive ? 'LIVE' : 'DEMO';
     const quote = marketDataProvider.getQuote(symbol, dataMode);
 
     if (!quote || quote.bid <= 0 || quote.ask <= 0) {
+      transitionState('REJECTED', 'Pricing feed unavailable');
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
+        idempotencyKey: req.idempotencyKey,
         state: 'REJECTED',
+        executionStatus: 'REJECTED',
         error: `Live market pricing feed is currently unavailable for ${symbol}.`,
         rejectionCode: 'PRICING_FEED_UNAVAILABLE',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
+      if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
+      return res;
+    }
+
+    if (
+      isLive &&
+      (quote.sourceClassification === 'AGGREGATED_REFERENCE' ||
+        quote.isSyntheticSpread ||
+        !quote.isAuthoritativeExecutionPrice)
+    ) {
+      transitionState('REJECTED', 'Non-authoritative aggregated reference pricing blocked for live execution');
+      const res: OrderExecutionResult = {
+        success: false,
+        orderId,
+        orderReference,
+        idempotencyKey: req.idempotencyKey,
+        state: 'REJECTED',
+        executionStatus: 'REJECTED',
+        error: `NON_AUTHORITATIVE_QUOTE: Live execution blocked for ${symbol}. Source '${quote.sourceClassification}' (${quote.dataSource || quote.provider}) provides aggregated reference pricing with synthetic spread, not an authoritative broker Bid/Ask quote.`,
+        rejectionCode: 'NON_AUTHORITATIVE_QUOTE',
+      };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
 
     if (isLive && quote.feedStatus !== 'LIVE') {
+      transitionState('REJECTED', `Market feed in ${quote.feedStatus} state`);
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
+        idempotencyKey: req.idempotencyKey,
         state: 'REJECTED',
+        executionStatus: 'REJECTED',
         error: `Cannot execute live order: Market data feed is in ${quote.feedStatus} state.`,
         rejectionCode: 'MARKET_FEED_NOT_LIVE',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -328,14 +491,18 @@ export class InstitutionalOrderService extends EventEmitter {
     // Reject stale quotes (> 10 seconds old in live mode)
     const quoteAgeMs = Date.now() - (quote.receivedAt || quote.timestamp);
     if (isLive && quoteAgeMs > 10000) {
+      transitionState('REJECTED', 'Market data stale');
       const res: OrderExecutionResult = {
         success: false,
         orderId,
         orderReference,
+        idempotencyKey: req.idempotencyKey,
         state: 'REJECTED',
+        executionStatus: 'REJECTED',
         error: 'Market data is stale. Order rejected to protect against slippage.',
         rejectionCode: 'MARKET_DATA_STALE',
       };
+      this.saveOrderRecord({ ...orderRecord, state: 'REJECTED', executionStatus: 'REJECTED', error: res.error, rejectionCode: res.rejectionCode });
       if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
       return res;
     }
@@ -380,6 +547,10 @@ export class InstitutionalOrderService extends EventEmitter {
     }
 
     let brokerOrderId: string | undefined = undefined;
+    let brokerExecutionId: string | undefined = undefined;
+    let effectiveFillPrice = executionPrice;
+    let effectiveFilledLots = req.lots;
+
     if (isLive && req.userId) {
       try {
         const brokerExec = await brokerManager.executeOrder({
@@ -400,9 +571,15 @@ export class InstitutionalOrderService extends EventEmitter {
             brokerExec.error?.includes('UNAVAILABLE');
 
           if (isUnknownOutcome) {
-            transitionState('SUBMITTED', 'Sent to broker; outcome uncertain');
-            transitionState('UNKNOWN', brokerExec.error);
-            transitionState('PENDING_RECONCILIATION', 'Queued for reconciliation');
+            transitionState('SUBMITTED', 'Sent to broker; outcome uncertain', 'ORDER_SUBMITTED');
+            transitionState('UNKNOWN', brokerExec.error, 'UNKNOWN_EXECUTION_STATE');
+            transitionState('PENDING_RECONCILIATION', 'Queued for reconciliation', 'UNKNOWN_EXECUTION_STATE');
+            this.saveOrderRecord({
+              ...orderRecord,
+              brokerOrderId: brokerExec.brokerOrderId,
+              error: brokerExec.error,
+              rejectionCode: 'PENDING_RECONCILIATION',
+            });
             if (attemptId) {
               await executionAttemptRepository.updateAttempt(attemptId, {
                 status: 'PENDING_RECONCILIATION',
@@ -415,7 +592,10 @@ export class InstitutionalOrderService extends EventEmitter {
               success: false,
               orderId,
               orderReference,
+              idempotencyKey: req.idempotencyKey,
               state: 'PENDING_RECONCILIATION',
+              executionStatus: 'UNKNOWN_EXECUTION_STATE',
+              brokerOrderId: brokerExec.brokerOrderId,
               error: `BROKER_UNKNOWN_STATE: ${brokerExec.error}. Order placed in reconciliation queue; refusing blind retry.`,
               rejectionCode: 'PENDING_RECONCILIATION',
             };
@@ -423,7 +603,12 @@ export class InstitutionalOrderService extends EventEmitter {
             return res;
           }
 
-          transitionState('REJECTED', brokerExec.error);
+          transitionState('REJECTED', brokerExec.error, 'REJECTED');
+          this.saveOrderRecord({
+            ...orderRecord,
+            error: brokerExec.error,
+            rejectionCode: 'BROKER_REJECTED',
+          });
           if (attemptId) {
             await executionAttemptRepository.updateAttempt(attemptId, {
               status: 'REJECTED',
@@ -434,15 +619,59 @@ export class InstitutionalOrderService extends EventEmitter {
             success: false,
             orderId,
             orderReference,
+            idempotencyKey: req.idempotencyKey,
             state: 'REJECTED',
+            executionStatus: 'REJECTED',
             error: `Broker execution rejected: ${brokerExec.error}`,
             rejectionCode: 'BROKER_REJECTED',
           };
           if (req.idempotencyKey) await idempotencyRepository.fail(req.idempotencyKey, res.error);
           return res;
         }
+
         brokerOrderId = brokerExec.brokerOrderId;
-        transitionState('SUBMITTED', 'Broker accepted order');
+        brokerExecutionId = brokerExec.brokerExecutionId;
+        effectiveFillPrice = Number(brokerExec.fillPrice ?? executionPrice);
+        effectiveFilledLots = Number(brokerExec.filledLots ?? req.lots);
+
+        try {
+          ProductionTruthPolicy.assertLiveExecutionEvidence(
+            {
+              brokerOrderId,
+              brokerExecutionId,
+              actualFillPrice: effectiveFillPrice,
+              filledLots: effectiveFilledLots,
+            },
+            true
+          );
+        } catch (evidenceErr: any) {
+          transitionState('SUBMITTED', 'Sent to broker; execution evidence incomplete', 'ORDER_SUBMITTED');
+          transitionState('UNKNOWN', evidenceErr.message, 'UNKNOWN_EXECUTION_STATE');
+          transitionState('PENDING_RECONCILIATION', 'Broker fill verification missing; queued for reconciliation', 'PENDING_RECONCILIATION');
+          this.saveOrderRecord({
+            ...orderRecord,
+            brokerOrderId,
+            brokerExecutionId,
+            error: evidenceErr.message,
+            rejectionCode: 'EXECUTION_EVIDENCE_INCOMPLETE',
+          });
+          brokerReconciliationEngine.scheduleReconciliation(effectiveAccountId, orderId);
+          const res: OrderExecutionResult = {
+            success: false,
+            orderId,
+            orderReference,
+            idempotencyKey: req.idempotencyKey,
+            state: 'PENDING_RECONCILIATION',
+            executionStatus: 'UNKNOWN_EXECUTION_STATE',
+            brokerOrderId,
+            error: `${evidenceErr.message}. Order placed in reconciliation verification.`,
+            rejectionCode: 'PENDING_RECONCILIATION',
+          };
+          if (req.idempotencyKey) await idempotencyRepository.markPendingReconciliation(req.idempotencyKey, res);
+          return res;
+        }
+
+        transitionState('SUBMITTED', 'Broker accepted order', 'ORDER_SUBMITTED');
         if (attemptId) {
           await executionAttemptRepository.updateAttempt(attemptId, {
             status: 'FILLED',
@@ -450,9 +679,14 @@ export class InstitutionalOrderService extends EventEmitter {
           });
         }
       } catch (err: any) {
-        transitionState('SUBMITTED', 'Broker call interrupted');
-        transitionState('UNKNOWN', err.message);
-        transitionState('PENDING_RECONCILIATION', 'Exception during broker execution');
+        transitionState('SUBMITTED', 'Broker call interrupted', 'ORDER_SUBMITTED');
+        transitionState('UNKNOWN', err.message, 'UNKNOWN_EXECUTION_STATE');
+        transitionState('PENDING_RECONCILIATION', 'Exception during broker execution', 'UNKNOWN_EXECUTION_STATE');
+        this.saveOrderRecord({
+          ...orderRecord,
+          error: err.message,
+          rejectionCode: 'PENDING_RECONCILIATION',
+        });
         if (attemptId) {
           await executionAttemptRepository.updateAttempt(attemptId, {
             status: 'PENDING_RECONCILIATION',
@@ -464,7 +698,9 @@ export class InstitutionalOrderService extends EventEmitter {
           success: false,
           orderId,
           orderReference,
+          idempotencyKey: req.idempotencyKey,
           state: 'PENDING_RECONCILIATION',
+          executionStatus: 'UNKNOWN_EXECUTION_STATE',
           error: `BROKER_ERROR: ${err.message}. Order transition to PENDING_RECONCILIATION for state audit.`,
           rejectionCode: 'PENDING_RECONCILIATION',
         };
@@ -472,7 +708,7 @@ export class InstitutionalOrderService extends EventEmitter {
         return res;
       }
     } else {
-      transitionState('SUBMITTED', 'Paper/Demo execution submitted');
+      transitionState('SUBMITTED', 'Paper/Demo execution submitted', 'ORDER_SUBMITTED');
       if (attemptId) {
         await executionAttemptRepository.updateAttempt(attemptId, {
           status: 'FILLED',
@@ -480,7 +716,7 @@ export class InstitutionalOrderService extends EventEmitter {
         });
       }
     }
-    transitionState('ACKNOWLEDGED', 'Execution acknowledged');
+    transitionState('ACKNOWLEDGED', 'Execution acknowledged', 'ORDER_ACCEPTED');
 
     const newPosition: StoredPosition = {
       id: positionId,
@@ -637,7 +873,8 @@ export class InstitutionalOrderService extends EventEmitter {
       }
     }
 
-    transitionState('FILLED', 'Position persisted & opened');
+    transitionState('FILLED', 'Position persisted & opened', 'FILLED');
+    const snapshotVersion = this.bumpSnapshotVersion();
 
     // 7. Update Local Projection / In-Memory State AFTER DB Success
     const currentPositions = tradingDb.getOpenPositions();
@@ -646,8 +883,19 @@ export class InstitutionalOrderService extends EventEmitter {
 
     this.recalculateAccountState();
 
+    this.saveOrderRecord({
+      ...orderRecord,
+      filledLots: effectiveFilledLots,
+      executionPrice: effectiveFillPrice,
+      brokerOrderId,
+      brokerExecutionId,
+      positionId: newPosition.id,
+      state: 'FILLED',
+      executionStatus: 'FILLED',
+    });
+
     tradingDb.addAuditLog(
-      `Khớp lệnh ${req.type} ${req.lots} Lot ${symbol} @ ${executionPrice} [${accountMode.toUpperCase()}]. Commission: $${Math.abs(initialCommission)}.`,
+      `Khớp lệnh ${req.type} ${req.lots} Lot ${symbol} @ ${effectiveFillPrice} [${accountMode.toUpperCase()}]. Commission: $${Math.abs(initialCommission)}.`,
       'info'
     );
 
@@ -657,9 +905,16 @@ export class InstitutionalOrderService extends EventEmitter {
       success: true,
       orderId,
       orderReference,
+      idempotencyKey: req.idempotencyKey,
       state: orderState,
+      executionStatus: 'FILLED',
+      brokerOrderId,
+      brokerExecutionId,
+      filledLots: effectiveFilledLots,
+      executionPrice: effectiveFillPrice,
       position: newPosition,
       riskAssessment: riskCheck,
+      snapshotVersion,
     };
 
     if (req.idempotencyKey) {
@@ -880,6 +1135,7 @@ export class InstitutionalOrderService extends EventEmitter {
       }
 
       this.recalculateAccountState();
+      this.bumpSnapshotVersion();
 
       tradingDb.addAuditLog(
         `Đóng vị thế ${pos.symbol} ${closingLots} Lot @ ${currentPrice}. PnL: ${netPnl >= 0 ? '+' : ''}$${netPnl} (${reason}).`,
@@ -1043,9 +1299,10 @@ export class InstitutionalOrderService extends EventEmitter {
   }
 
   private startPositionMonitor() {
-    setInterval(() => {
+    const monitor = setInterval(() => {
       this.evaluateActivePositions();
     }, 1000);
+    monitor.unref?.();
   }
 
   private async evaluateActivePositions() {
@@ -1162,15 +1419,158 @@ export class InstitutionalOrderService extends EventEmitter {
     });
   }
 
+  public async getOrderStatus(params: {
+    idempotencyKey?: string;
+    orderId?: string;
+    orderReference?: string;
+    userId?: string;
+    isAdmin?: boolean;
+  }): Promise<{
+    found: boolean;
+    order?: OrderRecord;
+    position?: StoredPosition;
+    source: 'ORDER_REGISTRY' | 'IDEMPOTENCY_STORE' | 'POSTGRES_DB' | 'NOT_FOUND';
+  }> {
+    let record: OrderRecord | undefined;
+    if (params.idempotencyKey) {
+      record = this.ordersByIdempotencyKey.get(params.idempotencyKey);
+    }
+    if (!record && params.orderId) {
+      record = this.ordersById.get(params.orderId);
+    }
+    if (!record && params.orderReference) {
+      record = this.ordersByReference.get(params.orderReference);
+    }
+
+    if (record) {
+      if (params.userId && !params.isAdmin && record.userId !== params.userId && !record.userId.startsWith('USR-LOCAL')) {
+        return { found: false, source: 'NOT_FOUND' };
+      }
+      const position = record.positionId
+        ? tradingDb.getOpenPositions().find(p => p.id === record!.positionId)
+        : undefined;
+      return { found: true, order: { ...record }, position, source: 'ORDER_REGISTRY' };
+    }
+
+    if (params.idempotencyKey && postgresBridge.isPostgresActive()) {
+      try {
+        const res = await postgresBridge.query(
+          `SELECT id, idempotency_key, user_id, trading_account_id, symbol, side, lots, requested_price, execution_price, filled_lots, status, broker_order_id, EXTRACT(EPOCH FROM created_at)*1000 AS created_ms, EXTRACT(EPOCH FROM updated_at)*1000 AS updated_ms
+           FROM orders WHERE idempotency_key = $1 LIMIT 1`,
+          [params.idempotencyKey]
+        );
+        if (res.rows.length > 0) {
+          const r = res.rows[0];
+          const dbRec: OrderRecord = {
+            orderId: r.id,
+            orderReference: `ORD-${String(r.id).slice(0, 8).toUpperCase()}`,
+            idempotencyKey: r.idempotency_key,
+            userId: r.user_id,
+            accountId: r.trading_account_id,
+            accountMode: 'live',
+            symbol: r.symbol,
+            type: r.side,
+            lots: Number(r.lots),
+            filledLots: Number(r.filled_lots || 0),
+            requestedPrice: Number(r.requested_price || 0),
+            executionPrice: Number(r.execution_price || 0),
+            brokerOrderId: r.broker_order_id || undefined,
+            state: (r.status || 'UNKNOWN') as OrderState,
+            executionStatus: (r.status === 'FILLED' ? 'FILLED' : r.status === 'REJECTED' ? 'REJECTED' : r.status === 'CANCELLED' ? 'CANCELLED' : 'PENDING_RECONCILIATION') as CanonicalExecutionStatus,
+            createdAt: Number(r.created_ms || Date.now()),
+            updatedAt: Number(r.updated_ms || Date.now()),
+          };
+          return { found: true, order: dbRec, source: 'POSTGRES_DB' };
+        }
+      } catch {
+        // Fallback safely
+      }
+    }
+
+    return { found: false, source: 'NOT_FOUND' };
+  }
+
+  public async reconcilePendingOrder(params: {
+    idempotencyKey?: string;
+    orderId?: string;
+    userId?: string;
+    isAdmin?: boolean;
+  }) {
+    const statusLookup = await this.getOrderStatus(params);
+    if (!statusLookup.found || !statusLookup.order) {
+      return {
+        found: false,
+        status: 'NOT_FOUND' as const,
+        message: 'No order record found for verification.',
+      };
+    }
+
+    const rec = statusLookup.order;
+    if (rec.executionStatus === 'FILLED' || rec.executionStatus === 'REJECTED' || rec.executionStatus === 'CANCELLED') {
+      return {
+        found: true,
+        resolved: true,
+        order: rec,
+        position: statusLookup.position,
+      };
+    }
+
+    const brokerOrders = await brokerManager.getOrders(rec.accountId).catch(() => []);
+    const matched = brokerOrders.find(
+      bo =>
+        (rec.brokerOrderId && bo.brokerOrderId === rec.brokerOrderId) ||
+        (rec.idempotencyKey && bo.clientOrderId === rec.idempotencyKey)
+    );
+
+    if (matched) {
+      rec.brokerOrderId = matched.brokerOrderId;
+      rec.filledLots = matched.filledLots;
+      rec.executionPrice = matched.fillPrice ?? rec.executionPrice;
+      rec.executionStatus = matched.status;
+      if (matched.status === 'FILLED') rec.state = 'FILLED';
+      if (matched.status === 'REJECTED') rec.state = 'REJECTED';
+      if (matched.status === 'CANCELLED') rec.state = 'CANCELLED';
+      this.saveOrderRecord(rec);
+    } else {
+      await brokerReconciliationEngine.reconcileAccount(rec.accountId, rec.userId).catch(() => null);
+    }
+
+    return {
+      found: true,
+      resolved: rec.executionStatus === 'FILLED' || rec.executionStatus === 'REJECTED' || rec.executionStatus === 'CANCELLED',
+      order: rec,
+      position: statusLookup.position,
+    };
+  }
+
   public getExecutionDiagnostics() {
     const positions = tradingDb.getOpenPositions();
     const acc = tradingDb.getAccount();
+    let pendingOrdersCount = 0;
+    let unknownExecutionCount = 0;
+    let lastOrderTimestamp = 0;
+
+    for (const rec of this.ordersById.values()) {
+      if (rec.updatedAt > lastOrderTimestamp) lastOrderTimestamp = rec.updatedAt;
+      if (rec.state === 'PENDING_RECONCILIATION' || rec.executionStatus === 'PENDING_RECONCILIATION') {
+        pendingOrdersCount++;
+      }
+      if (rec.state === 'UNKNOWN' || rec.executionStatus === 'UNKNOWN_EXECUTION_STATE') {
+        unknownExecutionCount++;
+      }
+    }
+
     return {
       paperExecutionReady: true,
       liveExecutionReady: brokerManager.hasActiveLiveBroker(),
       supportedOrderTypes: ['MARKET'],
       openPositionsCount: positions.length,
       closingInFlightCount: this.closingPositionIds.size,
+      totalOrdersTracked: this.ordersById.size,
+      pendingOrdersCount,
+      unknownExecutionCount,
+      lastOrderTimestamp,
+      snapshotVersion: this.snapshotVersion,
       commissionPerLotUSD: this.commissionPerLot,
       accountBalance: acc.balance,
       accountEquity: acc.equity,

@@ -17,9 +17,22 @@ interface SseClient {
 
 // Set of active SSE connection streams (market data only — never broadcasts unscoped user account/positions)
 const sseClients = new Set<SseClient>();
+let totalSseConnectionsServed = 0;
+let totalSseEventsSent = 0;
 let lastSseBroadcastMs = 0;
 let pendingSseFlushTimer: NodeJS.Timeout | null = null;
 const SSE_COALESCE_WINDOW_MS = 120;
+
+export function getSseGatewayStats() {
+  return {
+    activeConnections: sseClients.size,
+    totalConnectionsServed: totalSseConnectionsServed,
+    totalEventsSent: totalSseEventsSent,
+    lastBroadcastAt: lastSseBroadcastMs,
+    path: '/api/v1/market/stream',
+    transportReady: true,
+  };
+}
 
 function flushSseQuoteBroadcast() {
   pendingSseFlushTimer = null;
@@ -59,6 +72,7 @@ function flushSseQuoteBroadcast() {
     try {
       const payload = client.mode === 'DEMO' ? demoPayload : livePayload;
       client.res.write(`event: quote\ndata: ${payload}\n\n`);
+      totalSseEventsSent++;
     } catch {
       sseClients.delete(client);
     }
@@ -153,6 +167,8 @@ marketRouter.get('/stream', (req: Request, res: Response) => {
 
   const client: SseClient = { res, mode };
   res.write(`event: snapshot\ndata: ${initialPayload}\n\n`);
+  totalSseConnectionsServed++;
+  totalSseEventsSent++;
   sseClients.add(client);
 
   req.on('close', () => {

@@ -37,6 +37,13 @@ export interface OrderBookLevel {
   orders: number;
 }
 
+export type QuoteSourceClassification =
+  | 'BROKER_BID_ASK'
+  | 'CRYPTO_EXCHANGE'
+  | 'AGGREGATED_REFERENCE'
+  | 'DEMO'
+  | 'SIMULATED';
+
 export interface ForexPairQuote {
   symbol: string;
   baseCurrency: string;
@@ -63,8 +70,24 @@ export interface ForexPairQuote {
   session: 'London' | 'New York' | 'Tokyo' | 'Sydney' | 'London/NY Overlap' | 'Asian Session';
   lastUpdated: number;
   receivedAt?: number;
+  providerTimestamp?: number;
+  dataAgeMs?: number;
   sequence?: number;
-  feedStatus?: 'LIVE' | 'DELAYED' | 'STALE' | 'DISCONNECTED' | 'INVALID' | 'DEMO' | 'SIMULATED' | 'DATA_UNAVAILABLE' | 'WEEKEND_CLOSED';
+  feedStatus?:
+    | 'LIVE'
+    | 'DELAYED'
+    | 'STALE'
+    | 'DISCONNECTED'
+    | 'INVALID'
+    | 'DEMO'
+    | 'SIMULATED'
+    | 'REFERENCE_DATA'
+    | 'UNAVAILABLE'
+    | 'DATA_UNAVAILABLE'
+    | 'WEEKEND_CLOSED';
+  sourceClassification?: QuoteSourceClassification;
+  isSyntheticSpread?: boolean;
+  isAuthoritativeExecutionPrice?: boolean;
   connectionStatus?: 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED' | 'DEGRADED';
   dataSource?: string;
   provider?: string;
@@ -257,6 +280,8 @@ export interface AccountSummary {
   profitFactor: number;
   maxDrawdown: number;
   sharpeRatio: number;
+  isProvisionalEquity?: boolean;
+  snapshotVersion?: number;
 }
 
 export interface RiskSettings {
@@ -393,6 +418,15 @@ export interface SystemHealth {
   lastHeartbeat: number;
   lastMarketUpdate?: number;
   lastAccountUpdate?: number;
+  snapshotVersion?: number;
+  lastRecoveryEvent?: {
+    reason: string;
+    outcome: string;
+    startedAt: number;
+    completedAt: number;
+    durationMs: number;
+    error?: string;
+  } | null;
 }
 
 export interface CopilotMessage {

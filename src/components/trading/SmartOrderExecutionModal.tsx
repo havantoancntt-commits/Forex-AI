@@ -48,6 +48,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     marketSessions,
     pwaLifecycle,
     executeOrderDetailed,
+    verifyOrderStatus,
     positions,
     playNotificationSound,
     addAuditLog,
@@ -82,6 +83,14 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
   // Execution feedback & stable idempotency key per distinct order attempt
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [executionError, setExecutionError] = useState<string | null>(null);
+  const [pendingVerificationState, setPendingVerificationState] = useState<{
+    idempotencyKey: string;
+    orderId?: string;
+    orderReference?: string;
+    executionStatus: string;
+    message: string;
+    checking?: boolean;
+  } | null>(null);
   const attemptIdempotencyKeyRef = useRef<string>('');
   const [executionSuccessTicket, setExecutionSuccessTicket] = useState<{
     id: string;
@@ -107,6 +116,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     setExecutionMode('MARKET');
     setPendingPrice('');
     setExecutionError(null);
+    setPendingVerificationState(null);
     setExecutionSuccessTicket(null);
     setIsEditingSlPrice(false);
     setIsEditingTpPrice(false);
@@ -144,8 +154,9 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     }
   }, [isOpen, initialSymbol, initialType, initialLots, sourceSignal, riskSettings.riskPerTradePercent]);
 
-  // Clear stale error & regenerate attempt idempotency key when order parameters change
+  // Clear stale error & regenerate attempt idempotency key ONLY when not in-flight or awaiting unknown reconciliation
   useEffect(() => {
+    if (isSubmitting || pendingVerificationState) return;
     if (executionError) setExecutionError(null);
     attemptIdempotencyKeyRef.current =
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -334,6 +345,18 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     }
     if (
       accountMode === 'live' &&
+      (quote.sourceClassification === 'AGGREGATED_REFERENCE' ||
+        quote.isSyntheticSpread === true ||
+        quote.isAuthoritativeExecutionPrice === false)
+    ) {
+      return {
+        passed: false,
+        code: 'NON_AUTHORITATIVE_QUOTE',
+        message: `Giá ${activeSymbol} đang là dữ liệu tham chiếu tổng hợp (${quote.sourceClassification || 'AGGREGATED_REFERENCE'}, spread mô phỏng). Khớp lệnh LIVE yêu cầu Bid/Ask thực từ Broker Gateway.`,
+      };
+    }
+    if (
+      accountMode === 'live' &&
       quote.feedStatus &&
       quote.feedStatus !== 'LIVE'
     ) {
@@ -443,9 +466,66 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     riskPercentOfEquity,
   ]);
 
+  // Verify pending/unknown order status against authoritative server ledger
+  const handleVerifyPendingOrder = async () => {
+    if (!pendingVerificationState) return;
+    setPendingVerificationState(prev => (prev ? { ...prev, checking: true } : prev));
+    const lookup = await verifyOrderStatus({
+      idempotencyKey: pendingVerificationState.idempotencyKey,
+      orderId: pendingVerificationState.orderId,
+      orderReference: pendingVerificationState.orderReference,
+    });
+
+    if (lookup.found && lookup.order) {
+      const st = String(lookup.order.executionStatus || lookup.order.state || '').toUpperCase();
+      if (st === 'FILLED' || st === 'ORDER_FILLED') {
+        attemptIdempotencyKeyRef.current = '';
+        setPendingVerificationState(null);
+        setExecutionSuccessTicket({
+          id: lookup.order.orderReference || lookup.order.orderId || `TKT-${activeSymbol}`,
+          symbol: lookup.order.symbol || activeSymbol,
+          type: lookup.order.type || orderType,
+          lots: lookup.order.filledLots || lots,
+          openPrice: lookup.position?.openPrice || lookup.order.executionPrice || currentLivePrice,
+          latencyMs: systemHealth.latencyMs || 12,
+          time: new Date().toLocaleTimeString(),
+        });
+        playNotificationSound('success');
+        return;
+      }
+      if (st === 'REJECTED' || st === 'CANCELLED' || st === 'ORDER_REJECTED' || st === 'ORDER_CANCELLED') {
+        attemptIdempotencyKeyRef.current = '';
+        setPendingVerificationState(null);
+        setExecutionError(lookup.order.error || `Lệnh đã chuyển sang trạng thái ${st}.`);
+        return;
+      }
+      setPendingVerificationState(prev =>
+        prev
+          ? {
+              ...prev,
+              checking: false,
+              executionStatus: st || 'UNKNOWN_EXECUTION_STATE',
+              message: `Server trạng thái hiện tại: ${st || 'UNKNOWN'}. Vui lòng đợi đối soát xong trước khi tạo lệnh mới.`,
+            }
+          : null
+      );
+      return;
+    }
+
+    setPendingVerificationState(prev =>
+      prev
+        ? {
+            ...prev,
+            checking: false,
+            message: 'Chưa nhận được phản hồi xác nhận cuối từ server. Hãy giữ nguyên trạng thái và kiểm tra lại.',
+          }
+        : null
+    );
+  };
+
   // Execute Order Handler
   const handleExecute = async () => {
-    if (isSubmitting || !riskCheckStatus.passed) return;
+    if (isSubmitting || !riskCheckStatus.passed || pendingVerificationState) return;
 
     setExecutionError(null);
 
@@ -461,6 +541,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
           ? crypto.randomUUID()
           : `ORD-${Date.now()}-${activeSymbol}`;
     }
+    const stableKey = attemptIdempotencyKeyRef.current;
 
     const result = await executeOrderDetailed({
       symbol: activeSymbol,
@@ -479,13 +560,14 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
           ? 'Institutional Smart Execution (BE+)'
           : 'Institutional Smart Execution',
       signalId: sourceSignal?.id,
-      idempotencyKey: attemptIdempotencyKeyRef.current,
+      idempotencyKey: stableKey,
     });
 
     setIsSubmitting(false);
 
     if (result.success) {
       attemptIdempotencyKeyRef.current = '';
+      setPendingVerificationState(null);
       setExecutionSuccessTicket({
         id: result.orderReference || `TKT-${activeSymbol}-${Date.now().toString().slice(-6)}`,
         symbol: activeSymbol,
@@ -496,6 +578,16 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
         time: new Date().toLocaleTimeString(),
       });
       playNotificationSound('success');
+    } else if (result.unknownExecution || result.state === 'PENDING_RECONCILIATION') {
+      setPendingVerificationState({
+        idempotencyKey: result.idempotencyKey || stableKey,
+        orderId: result.orderId,
+        orderReference: result.orderReference,
+        executionStatus: result.executionStatus || 'UNKNOWN_EXECUTION_STATE',
+        message:
+          result.error ||
+          'Trạng thái thực thi chưa xác định (UNKNOWN / PENDING RECONCILIATION). Đã khóa gửi trùng — hãy xác minh trạng thái lệnh.',
+      });
     } else {
       setExecutionError(result.error || 'Không thể khớp lệnh. Vui lòng kiểm tra lại Risk Guardian.');
     }
@@ -1041,6 +1133,49 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                 )}
               </div>
 
+              {/* UNKNOWN / PENDING RECONCILIATION VERIFICATION BANNER */}
+              {pendingVerificationState && (
+                <div
+                  role="status"
+                  className="flex flex-col gap-2 p-3 rounded-xl bg-amber-500/15 border border-amber-400/45 text-xs text-amber-200"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="block text-amber-300 uppercase text-[10px]">
+                          {pendingVerificationState.executionStatus} · PENDING RECONCILIATION
+                        </strong>
+                        <span className="text-[11px] leading-snug">{pendingVerificationState.message}</span>
+                        <div className="text-[10px] text-amber-300/70 mt-1">
+                          Key: {pendingVerificationState.idempotencyKey}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleVerifyPendingOrder}
+                      disabled={pendingVerificationState.checking}
+                      className="px-3 py-1.5 rounded-lg bg-amber-400 text-[#08090C] font-black text-[10px] uppercase cursor-pointer disabled:opacity-60"
+                    >
+                      {pendingVerificationState.checking ? 'Đang kiểm tra...' : 'Xác minh trạng thái lệnh'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        attemptIdempotencyKeyRef.current = '';
+                        setPendingVerificationState(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/10 text-white/80 font-bold text-[10px] uppercase cursor-pointer"
+                    >
+                      Đóng cảnh báo
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* SERVER REJECTION ERROR BANNER (NEVER FAIL SILENTLY) */}
               {executionError && (
                 <div
@@ -1096,7 +1231,7 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
                 id="btn-confirm-instant-order"
                 type="button"
                 onClick={handleExecute}
-                disabled={isSubmitting || !riskCheckStatus.passed}
+                disabled={isSubmitting || !riskCheckStatus.passed || Boolean(pendingVerificationState)}
                 className={`flex-1 sm:flex-initial px-4 sm:px-6 py-3 rounded-xl font-black text-[11px] sm:text-xs uppercase tracking-normal sm:tracking-wider flex items-center justify-center gap-1.5 shadow-xl active:scale-95 transition-all whitespace-nowrap min-h-[46px] disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100 ${
                   orderType === 'BUY'
                     ? 'bg-[#00FF88] hover:bg-[#00FF88]/90 text-[#08090C] shadow-[0_0_20px_rgba(0,255,136,0.35)]'

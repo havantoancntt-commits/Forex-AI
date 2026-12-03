@@ -104,12 +104,33 @@ tradingRouter.post(
     });
 
     if (!result.success) {
+      if (result.state === 'PENDING_RECONCILIATION' || result.executionStatus === 'UNKNOWN_EXECUTION_STATE') {
+        return res.status(202).json({
+          success: false,
+          orderId: result.orderId,
+          orderReference: result.orderReference,
+          idempotencyKey: result.idempotencyKey,
+          state: result.state,
+          executionStatus: result.executionStatus || 'UNKNOWN_EXECUTION_STATE',
+          brokerOrderId: result.brokerOrderId,
+          error: result.error,
+          rejectionCode: result.rejectionCode || 'PENDING_RECONCILIATION',
+          snapshotVersion: orderService.getSnapshotVersion(),
+          timestamp: Date.now(),
+        });
+      }
       const statusCode = result.error?.includes('IDEMPOTENCY_CONFLICT') || result.rejectionCode === 'IDEMPOTENCY_CONFLICT' ? 409 : 400;
       return res.status(statusCode).json({
         success: false,
+        orderId: result.orderId,
+        orderReference: result.orderReference,
+        idempotencyKey: result.idempotencyKey,
+        state: result.state || 'REJECTED',
+        executionStatus: result.executionStatus || 'REJECTED',
         error: result.error,
         rejectionCode: result.rejectionCode,
         riskAssessment: result.riskAssessment,
+        snapshotVersion: orderService.getSnapshotVersion(),
       });
     }
 
@@ -118,11 +139,89 @@ tradingRouter.post(
       position: result.position,
       orderId: result.orderId,
       orderReference: result.orderReference,
+      idempotencyKey: result.idempotencyKey,
+      state: result.state || 'FILLED',
+      executionStatus: result.executionStatus || 'FILLED',
+      brokerOrderId: result.brokerOrderId,
+      brokerExecutionId: result.brokerExecutionId,
+      filledLots: result.filledLots,
+      executionPrice: result.executionPrice,
       riskAssessment: result.riskAssessment,
+      snapshotVersion: result.snapshotVersion ?? orderService.getSnapshotVersion(),
       timestamp: Date.now(),
     });
   }
 );
+
+/**
+ * GET /api/v1/trading/orders/status
+ * Authoritative order execution verification by idempotencyKey, orderId, or orderReference
+ */
+tradingRouter.get('/orders/status', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const idempotencyKey = typeof req.query.idempotencyKey === 'string' ? req.query.idempotencyKey : undefined;
+  const orderId = typeof req.query.orderId === 'string' ? req.query.orderId : undefined;
+  const orderReference = typeof req.query.orderReference === 'string' ? req.query.orderReference : undefined;
+
+  if (!idempotencyKey && !orderId && !orderReference) {
+    return res.status(400).json({
+      success: false,
+      error: 'MISSING_LOOKUP_KEY: Provide idempotencyKey, orderId, or orderReference.',
+    });
+  }
+
+  const lookup = await orderService.getOrderStatus({
+    idempotencyKey,
+    orderId,
+    orderReference,
+    userId: req.user?.userId,
+    isAdmin: req.user?.role === 'admin',
+  });
+
+  if (!lookup.found) {
+    return res.status(404).json({
+      success: false,
+      found: false,
+      error: 'ORDER_NOT_FOUND',
+      snapshotVersion: orderService.getSnapshotVersion(),
+      timestamp: Date.now(),
+    });
+  }
+
+  res.json({
+    success: true,
+    found: true,
+    source: lookup.source,
+    order: lookup.order,
+    position: lookup.position,
+    snapshotVersion: orderService.getSnapshotVersion(),
+    timestamp: Date.now(),
+  });
+});
+
+/**
+ * POST /api/v1/trading/orders/reconcile
+ */
+tradingRouter.post('/orders/reconcile', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const { idempotencyKey, orderId } = req.body || {};
+  if (!idempotencyKey && !orderId) {
+    return res.status(400).json({
+      success: false,
+      error: 'MISSING_LOOKUP_KEY: Provide idempotencyKey or orderId.',
+    });
+  }
+  const result = await orderService.reconcilePendingOrder({
+    idempotencyKey,
+    orderId,
+    userId: req.user?.userId,
+    isAdmin: req.user?.role === 'admin',
+  });
+  res.json({
+    success: true,
+    ...result,
+    snapshotVersion: orderService.getSnapshotVersion(),
+    timestamp: Date.now(),
+  });
+});
 
 /**
  * POST /api/v1/trading/close & /api/trading/close-position
@@ -165,6 +264,7 @@ tradingRouter.post(
       journalEntry: result.journalEntry,
       newBalance: tradingDb.getAccount().balance,
       account: tradingDb.getAccount(),
+      snapshotVersion: orderService.getSnapshotVersion(),
       timestamp: Date.now(),
     });
   }
@@ -243,6 +343,8 @@ tradingRouter.get('/account', authenticateUser, async (req: AuthenticatedRequest
       account,
       positions,
       journalLogs,
+      snapshotVersion: orderService.getSnapshotVersion(),
+      authoritative: true,
       timestamp: Date.now(),
     });
   } catch (err: any) {
@@ -268,6 +370,7 @@ tradingRouter.post(['/liquidate-all', '/close-all'], authenticateUser, async (re
     closedCount: result.closedCount,
     realizedPnl: result.realizedPnl,
     account: tradingDb.getAccount(),
+    snapshotVersion: orderService.getSnapshotVersion(),
     timestamp: Date.now(),
   });
 });
@@ -317,6 +420,8 @@ tradingRouter.get('/positions', authenticateUser, async (req: AuthenticatedReque
     res.json({
       positions,
       account,
+      snapshotVersion: orderService.getSnapshotVersion(),
+      authoritative: true,
       timestamp: Date.now(),
     });
   } catch (err: any) {

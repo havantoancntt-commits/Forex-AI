@@ -236,8 +236,12 @@ describe('Institutional Hardening, Failure & Concurrency Audit Suite', () => {
       regime: 'Trending' as const,
       sessionLiquidity: 'HIGH' as const,
       timestamp: Date.now(),
+      receivedAt: Date.now(),
       feedStatus: 'LIVE' as const,
       source: 'TEST_BROKER_FEED',
+      sourceClassification: 'BROKER_BID_ASK' as const,
+      isSyntheticSpread: false,
+      isAuthoritativeExecutionPrice: true,
     };
 
     const origGetQuote = marketDataProvider.getQuote.bind(marketDataProvider);

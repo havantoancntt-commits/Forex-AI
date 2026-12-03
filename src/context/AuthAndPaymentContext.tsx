@@ -175,49 +175,70 @@ export const AuthAndPaymentProvider: React.FC<{ children: React.ReactNode }> = (
   // Compute live VIP status based on expiration timestamp
   const isVipActive = !!user && !!user.vipExpiresAt && new Date(user.vipExpiresAt).getTime() > Date.now();
 
-  // Google OAuth Login Simulation & Server Sync
+  // Session initialization via existing JWT or bounded sandbox demo-session
   const loginWithGoogle = async () => {
     try {
-      const now = Date.now();
-      const defaultProfile: UserProfile = {
-        id: `usr_${now.toString().slice(-6)}`,
-        email: 'trader.quant@forexai.terminal',
-        name: 'VIP Quant Trader',
-        avatar: '',
-        plan: 'VIP_1_MONTH',
-        isVip: true,
-        vipStartDate: new Date(now - 3600000 * 24 * 2).toISOString(),
-        vipExpiresAt: new Date(now + THIRTY_DAYS_MS - 3600000 * 24 * 2).toISOString(),
-        registeredAt: new Date(now - 3600000 * 24 * 10).toISOString(),
-        lastLoginAt: new Date().toISOString(),
-        isVerified: true,
-      };
-
-      try {
-        const res = await fetch('/api/auth/google', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile: defaultProfile }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.token) {
-            localStorage.setItem('forexai_auth_token', data.token);
+      const existingToken = typeof window !== 'undefined' ? localStorage.getItem('forexai_auth_token') : null;
+      if (existingToken) {
+        try {
+          const meRes = await fetch('/api/auth/me', {
+            headers: { Authorization: `Bearer ${existingToken}` },
+          });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            if (meData?.user && meData.user.role !== 'demo_trader' && !meData.user.isDemo) {
+              setUser({
+                id: meData.user.id,
+                email: meData.user.email,
+                name: meData.user.fullName || meData.user.email?.split('@')[0] || 'Trader',
+                avatar: '',
+                plan: meData.user.vipTier || 'FREE',
+                isVip: meData.user.vipTier !== 'FREE',
+                vipStartDate: new Date().toISOString(),
+                vipExpiresAt: new Date(Date.now() + THIRTY_DAYS_MS).toISOString(),
+                registeredAt: new Date().toISOString(),
+                lastLoginAt: new Date().toISOString(),
+                isVerified: true,
+              });
+              setIsAuthModalOpen(false);
+              return;
+            }
           }
-          if (data.user) {
-            setUser(data.user);
-            setIsAuthModalOpen(false);
-            return;
-          }
+        } catch {
+          // continue to demo-session initialization
         }
-      } catch (err) {
-        console.warn('Server auth fallback to client session:', err);
       }
 
-      setUser(defaultProfile);
+      const res = await fetch('/api/auth/demo-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.token) {
+          localStorage.setItem('forexai_auth_token', data.token);
+        }
+        if (data?.user) {
+          localStorage.setItem('forexai_demo_user', JSON.stringify(data.user));
+          setUser({
+            id: data.user.id,
+            email: data.user.email,
+            name: data.user.fullName || 'Demo Sandbox Trader',
+            avatar: '',
+            plan: 'FREE',
+            isVip: false,
+            vipStartDate: '',
+            vipExpiresAt: '',
+            registeredAt: new Date().toISOString(),
+            lastLoginAt: new Date().toISOString(),
+            isVerified: false,
+          });
+        }
+      }
       setIsAuthModalOpen(false);
     } catch (error) {
-      console.error('Google Sign In Error:', error);
+      console.error('Session Sign In Error:', error);
     }
   };
 
