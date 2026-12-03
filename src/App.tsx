@@ -5,8 +5,11 @@ import { Header } from './components/common/Header';
 import { TopTickerBar } from './components/common/TopTickerBar';
 import { TopNavRibbon } from './components/common/TopNavRibbon';
 import { BottomNav } from './components/common/BottomNav';
-import { InstitutionalFooter } from './components/common/InstitutionalFooter';
 import { DashboardTab } from './components/dashboard/DashboardTab';
+
+const InstitutionalFooter = lazy(() =>
+  import('./components/common/InstitutionalFooter').then(m => ({ default: m.InstitutionalFooter }))
+);
 
 // Code-Split Tabs (Fast initial FCP / TTI)
 const MarketsTab = lazy(() =>
@@ -201,8 +204,10 @@ const MainContent: React.FC = () => {
         </Suspense>
       </main>
 
-      {/* 5. Institutional Prestigious Global Footer */}
-      <InstitutionalFooter />
+      {/* 5. Institutional Prestigious Global Footer (Below-the-fold Lazy) */}
+      <Suspense fallback={<div className="h-24 bg-[#090B0E] border-t border-white/10" />}>
+        <InstitutionalFooter />
+      </Suspense>
 
       {/* 6. Mobile Floating Dock */}
       <BottomNav />
@@ -268,12 +273,78 @@ const MainContent: React.FC = () => {
   );
 };
 
+class TerminalErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; errorMessage: string }
+> {
+  declare state: { hasError: boolean; errorMessage: string };
+  declare props: { children: React.ReactNode };
+
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unexpected rendering error',
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#0A0B0D] text-[#E4E3E0] flex items-center justify-center p-6 font-mono">
+          <div className="max-w-md w-full rounded-2xl bg-[#0E1013] border border-red-500/30 p-6 space-y-4 shadow-2xl">
+            <div className="text-xs font-bold uppercase tracking-widest text-red-400">
+              ForexAI Quantum • Recovery Mode
+            </div>
+            <p className="text-sm text-white/80 font-sans">
+              Phiên giao diện gặp sự cố tạm thời khi tải dữ liệu. Vui lòng tải lại để tiếp tục.
+            </p>
+            <div className="text-[11px] text-white/50 bg-black/40 border border-white/10 rounded-lg p-2.5 break-words">
+              {this.state.errorMessage}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#00FF88] text-[#0A0B0D] font-bold text-xs uppercase tracking-wide cursor-pointer"
+              >
+                Tải lại Terminal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    if ('caches' in window) {
+                      caches.keys().then(keys => keys.forEach(k => caches.delete(k))).catch(() => {});
+                    }
+                  } catch {}
+                  window.location.reload();
+                }}
+                className="py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 text-xs cursor-pointer"
+              >
+                Xóa Cache
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <AuthAndPaymentProvider>
-      <TradingProvider>
-        <MainContent />
-      </TradingProvider>
-    </AuthAndPaymentProvider>
+    <TerminalErrorBoundary>
+      <AuthAndPaymentProvider>
+        <TradingProvider>
+          <MainContent />
+        </TradingProvider>
+      </AuthAndPaymentProvider>
+    </TerminalErrorBoundary>
   );
 }

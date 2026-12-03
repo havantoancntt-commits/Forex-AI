@@ -1,35 +1,82 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import { useAuthAndPayment } from '../../context/AuthAndPaymentContext';
 import { useSyncedSecondNow, formatNewsLiveCountdown } from '../../utils/countdownClock';
-import { MarketClockRadarWidget } from '../markets/MarketClockRadarWidget';
-import { InstitutionalQuantHub } from './InstitutionalQuantHub';
 import { VipSocialProofTicker } from '../common/VipSocialProofTicker';
-import { VipRoiBreakEvenCalculator } from '../common/VipRoiBreakEvenCalculator';
+import { EconomicNewsEvent } from '../../types/trading';
 import {
-  Wallet,
-  TrendingUp,
-  TrendingDown,
   Activity,
   Zap,
   ShieldCheck,
   Radio,
   ArrowUpRight,
-  ArrowDownRight,
   Clock,
   AlertCircle,
-  BarChart3,
   Sliders,
-  CheckCircle2,
-  Lock,
-  Crown,
   Server,
   PlusCircle,
-  RefreshCw,
-  Cpu,
-  Layers,
-  Sparkles,
 } from 'lucide-react';
+
+const MarketClockRadarWidget = lazy(() =>
+  import('../markets/MarketClockRadarWidget').then(m => ({ default: m.MarketClockRadarWidget }))
+);
+const InstitutionalQuantHub = lazy(() =>
+  import('./InstitutionalQuantHub').then(m => ({ default: m.InstitutionalQuantHub }))
+);
+const VipRoiBreakEvenCalculator = lazy(() =>
+  import('../common/VipRoiBreakEvenCalculator').then(m => ({ default: m.VipRoiBreakEvenCalculator }))
+);
+
+const NextNewsWarningCard: React.FC<{
+  economicNews: EconomicNewsEvent[];
+  onOpenNews: () => void;
+}> = React.memo(({ economicNews, onOpenNews }) => {
+  const nowMs = useSyncedSecondNow();
+  const nextNewsEvent =
+    economicNews.find(n => (n.timestamp ? n.timestamp >= nowMs - 15 * 60000 : n.minutesUntil >= 0)) ||
+    economicNews[0];
+  if (!nextNewsEvent) return null;
+
+  const nextNewsLive = formatNewsLiveCountdown(
+    nextNewsEvent.timestamp,
+    nextNewsEvent.minutesUntil,
+    nowMs,
+    nextNewsEvent.impact
+  );
+
+  return (
+    <div
+      onClick={onOpenNews}
+      className="bg-[#14161A] border border-white/10 hover:border-[#F27D26]/40 rounded-xl p-3.5 flex items-center justify-between cursor-pointer transition-all border-l-2 border-l-[#F27D26]"
+    >
+      <div className="flex items-center gap-3">
+        <div className="p-2 rounded bg-white/5 text-[#F27D26]">
+          <Clock className="w-4 h-4" />
+        </div>
+        <div>
+          <div className="flex items-center gap-2 text-xs font-bold text-white font-mono">
+            <span>{nextNewsEvent.currency} {nextNewsEvent.title}</span>
+            <span className="text-[9px] uppercase font-mono font-black px-1.5 py-0.2 rounded bg-[#F27D26]/20 text-[#F27D26]">
+              {nextNewsEvent.impact} IMPACT
+            </span>
+          </div>
+          <p className="text-[11px] text-white/60 line-clamp-1 mt-0.5">{nextNewsEvent.aiAnalysis}</p>
+        </div>
+      </div>
+      <div className="text-right font-mono text-[11px] font-bold shrink-0 ml-3 tabular-nums">
+        <span
+          className={
+            nextNewsLive?.isBlackout
+              ? 'px-2 py-0.5 rounded bg-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/40 animate-pulse'
+              : 'text-[#F27D26]'
+          }
+        >
+          {nextNewsLive?.label || 'Released'}
+        </span>
+      </div>
+    </div>
+  );
+});
 
 export const DashboardTab: React.FC = () => {
   const {
@@ -69,16 +116,11 @@ export const DashboardTab: React.FC = () => {
   };
 
   const { isVip, setIsPaymentModalOpen } = useAuthAndPayment();
-  const nowMs = useSyncedSecondNow();
 
   const activeSignalsList = signals.filter(s => s.action !== 'NO_TRADE');
   const highQualitySignals = activeSignalsList.filter(s => (s.confidenceScore ?? 0) >= 70).length > 0
     ? activeSignalsList.filter(s => (s.confidenceScore ?? 0) >= 70)
     : activeSignalsList;
-  const nextNewsEvent = economicNews.find(n => (n.timestamp ? n.timestamp >= nowMs - 15 * 60000 : n.minutesUntil >= 0)) || economicNews[0];
-  const nextNewsLive = nextNewsEvent
-    ? formatNewsLiveCountdown(nextNewsEvent.timestamp, nextNewsEvent.minutesUntil, nowMs, nextNewsEvent.impact)
-    : null;
 
   const isVi = language === 'vi';
 
@@ -208,15 +250,21 @@ export const DashboardTab: React.FC = () => {
       </div>
 
       {/* 3. Global Forex Sessions Precision Radar & 24/5 Live Clock */}
-      <MarketClockRadarWidget />
+      <Suspense fallback={<div className="h-44 rounded-xl bg-[#0E1013] border border-white/10 animate-pulse" />}>
+        <MarketClockRadarWidget />
+      </Suspense>
 
       {/* Interactive VIP Profit & Break-Even ROI Calculator */}
       {!isVip && (
-        <VipRoiBreakEvenCalculator onActivateClick={() => setIsPaymentModalOpen(true)} />
+        <Suspense fallback={<div className="h-32 rounded-xl bg-[#0E1013] border border-white/10 animate-pulse" />}>
+          <VipRoiBreakEvenCalculator onActivateClick={() => setIsPaymentModalOpen(true)} />
+        </Suspense>
       )}
 
       {/* 4. Institutional Quant Hub & Prop Firm Challenge Tracker */}
-      <InstitutionalQuantHub />
+      <Suspense fallback={<div className="h-40 rounded-xl bg-[#0E1013] border border-white/10 animate-pulse" />}>
+        <InstitutionalQuantHub />
+      </Suspense>
 
       {/* 5. 24/5 Interbank Liquidity & Live Multi-Asset Ticker Matrix */}
       <div className="bg-[#0E1013] border border-white/10 rounded-xl p-5 space-y-3 shadow-xl">
@@ -281,38 +329,10 @@ export const DashboardTab: React.FC = () => {
       </div>
 
       {/* 6. Upcoming High Impact News Warning Bar */}
-      {nextNewsEvent && (
-        <div
-          onClick={() => setActiveTab('news')}
-          className="bg-[#14161A] border border-white/10 hover:border-[#F27D26]/40 rounded-xl p-3.5 flex items-center justify-between cursor-pointer transition-all border-l-2 border-l-[#F27D26]"
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded bg-white/5 text-[#F27D26]">
-              <Clock className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 text-xs font-bold text-white font-mono">
-                <span>{nextNewsEvent.currency} {nextNewsEvent.title}</span>
-                <span className="text-[9px] uppercase font-mono font-black px-1.5 py-0.2 rounded bg-[#F27D26]/20 text-[#F27D26]">
-                  {nextNewsEvent.impact} IMPACT
-                </span>
-              </div>
-              <p className="text-[11px] text-white/60 line-clamp-1 mt-0.5">{nextNewsEvent.aiAnalysis}</p>
-            </div>
-          </div>
-          <div className="text-right font-mono text-[11px] font-bold shrink-0 ml-3 tabular-nums">
-            <span
-              className={
-                nextNewsLive?.isBlackout
-                  ? 'px-2 py-0.5 rounded bg-[#FF3B3B]/20 text-[#FF3B3B] border border-[#FF3B3B]/40 animate-pulse'
-                  : 'text-[#F27D26]'
-              }
-            >
-              {nextNewsLive?.label || 'Released'}
-            </span>
-          </div>
-        </div>
-      )}
+      <NextNewsWarningCard
+        economicNews={economicNews}
+        onOpenNews={() => setActiveTab('news')}
+      />
 
       {/* 7. Top AI Signals with Multi-Layer Bayesian Scoring */}
       <div className="bg-[#0E1013] border border-white/10 rounded-xl p-5 space-y-4 shadow-xl">

@@ -30,7 +30,13 @@ import {
   downloadJsonFile,
   downloadJournalCsv,
 } from '../utils/dataVaultManager';
-import { Language, TranslationDict, translations } from '../i18n/translations';
+import {
+  Language,
+  TranslationDict,
+  defaultTranslations,
+  getCachedLocaleDict,
+  loadLocaleDict,
+} from '../i18n/translations';
 import { getPipValuePerLotUSD } from '../utils/tradingMath';
 import { usePwaLifecycle, PwaLifecycleState } from '../pwa/usePwaLifecycle';
 import { pwaRecoveryCoordinator, RecoveryReason } from '../pwa/recoveryCoordinator';
@@ -809,14 +815,41 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     autoBackupIntervalMinutes: 1,
   }));
 
+  const [localeDict, setLocaleDict] = useState<TranslationDict>(
+    () => getCachedLocaleDict(language) || defaultTranslations
+  );
+
+  useEffect(() => {
+    const cached = getCachedLocaleDict(language);
+    if (cached) {
+      setLocaleDict(cached);
+      return;
+    }
+    let cancelled = false;
+    loadLocaleDict(language)
+      .then(dict => {
+        if (!cancelled) {
+          setLocaleDict(dict);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [language]);
+
   const setLanguage = useCallback((lang: Language) => {
     setLanguageState(lang);
+    const cached = getCachedLocaleDict(lang);
+    if (cached) {
+      setLocaleDict(cached);
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem('forex_ai_lang', lang);
     }
   }, []);
 
-  const t = translations[language] || translations.en;
+  const t = localeDict;
 
   const [quotes, setQuotes] = useState<ForexPairQuote[]>([]);
   const [currencyStrengths, setCurrencyStrengths] = useState<CurrencyStrength[]>([]);

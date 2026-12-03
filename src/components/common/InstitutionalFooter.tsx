@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, Suspense, lazy } from 'react';
 import { useTrading } from '../../context/TradingContext';
 import {
   GraduationCap,
@@ -6,21 +6,18 @@ import {
   ShieldCheck,
   Cpu,
   Globe2,
-  Binary,
   Layers,
   Award,
   Terminal,
   ChevronRight,
   Copy,
   Check,
-  ExternalLink,
   Lock,
-  Activity,
-  Server,
-  Zap,
-  BookOpen,
 } from 'lucide-react';
-import { ProfToanArchitectModal } from './ProfToanArchitectModal';
+
+const ProfToanArchitectModal = lazy(() =>
+  import('./ProfToanArchitectModal').then(m => ({ default: m.ProfToanArchitectModal }))
+);
 
 export const InstitutionalFooter: React.FC = () => {
   const { language } = useTrading();
@@ -237,11 +234,15 @@ export const InstitutionalFooter: React.FC = () => {
         </div>
       </footer>
 
-      {/* Architect Modal */}
-      <ProfToanArchitectModal
-        isOpen={isArchitectModalOpen}
-        onClose={() => setIsArchitectModalOpen(false)}
-      />
+      {/* Architect Modal (Loaded only when opened) */}
+      <Suspense fallback={null}>
+        {isArchitectModalOpen && (
+          <ProfToanArchitectModal
+            isOpen={isArchitectModalOpen}
+            onClose={() => setIsArchitectModalOpen(false)}
+          />
+        )}
+      </Suspense>
     </>
   );
 };

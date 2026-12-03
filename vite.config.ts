@@ -78,6 +78,17 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      warmup: {
+        clientFiles: [
+          './src/main.tsx',
+          './src/App.tsx',
+          './src/index.css',
+          './src/context/TradingContext.tsx',
+          './src/context/AuthAndPaymentContext.tsx',
+          './src/components/common/Header.tsx',
+          './src/components/dashboard/DashboardTab.tsx',
+        ],
+      },
     },
   };
 });

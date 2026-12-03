@@ -77,6 +77,21 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    if (import.meta.env.DEV) {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then(regs => {
+            regs.forEach(reg => {
+              reg.unregister().catch(() => {});
+            });
+          })
+          .catch(() => {});
+      }
+      setSwStatus('IDLE');
+      return;
+    }
+
     if ('serviceWorker' in navigator) {
       try {
         const updateSW = registerSW({
