@@ -207,6 +207,7 @@ marketRouter.get('/candles', async (req: Request, res: Response) => {
   const symbol = String(req.query.symbol || 'EURUSD').toUpperCase();
   const timeframe = String(req.query.timeframe || 'H1').toUpperCase();
   const dataset = await historicalDataRepository.getLiveCandles(symbol, timeframe);
+  const now = Date.now();
 
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.json({
@@ -216,7 +217,9 @@ marketRouter.get('/candles', async (req: Request, res: Response) => {
     barCount: dataset.barCount,
     source: dataset.source,
     isValid: dataset.isValid,
-    timestamp: Date.now(),
+    fetchedAt: dataset.fetchedAt || now,
+    cacheAgeMs: dataset.fetchedAt ? Math.max(0, now - dataset.fetchedAt) : 0,
+    timestamp: now,
   });
 });
 

@@ -35,6 +35,11 @@ import { getPipValuePerLotUSD } from '../utils/tradingMath';
 import { usePwaLifecycle, PwaLifecycleState } from '../pwa/usePwaLifecycle';
 import { pwaRecoveryCoordinator, RecoveryReason } from '../pwa/recoveryCoordinator';
 import { MarketStreamClient, MarketTransportKind } from '../services/marketStreamClient';
+import {
+  getPersistedMarketSnapshot,
+  persistMarketSnapshot,
+} from '../pwa/offlineCacheDb';
+import { tabSyncChannel } from '../pwa/tabSyncChannel';
 
 export interface ExecuteOrderParams {
   symbol: string;
@@ -895,6 +900,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const isFetchingRef = useRef<boolean>(false);
   const isSyncingAccountRef = useRef<boolean>(false);
   const lastAccountSnapshotVersionRef = useRef<number>(0);
+  const lastAccountBroadcastVersionRef = useRef<number>(0);
+  const lastSnapshotPersistAtRef = useRef<number>(0);
+  const lastTabBroadcastAtRef = useRef<number>(0);
+  const latestStrengthsRef = useRef<CurrencyStrength[]>([]);
+  const latestSignalsRef = useRef<AISignal[]>([]);
   const streamClientRef = useRef<MarketStreamClient | null>(null);
   const accountModeRef = useRef<AccountMode>(accountMode);
   const prevSignalsSigRef = useRef<string>('');
@@ -975,128 +985,185 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, []);
 
-  // Apply Unified Real-Time Payload with Zero-Lag Diffing & Referential Stability
-  const applyUnifiedPayload = useCallback((unifiedRes: any, measuredRttMs?: number) => {
-    if (!unifiedRes) return;
+  // Apply Unified Real-Time Payload with Zero-Lag Diffing, Cross-Tab Sync & IndexedDB Snapshot Persistence
+  const applyUnifiedPayload = useCallback(
+    (
+      unifiedRes: any,
+      measuredRttMs?: number,
+      options?: { fromTabSync?: boolean; isOfflineHydration?: boolean }
+    ) => {
+      if (!unifiedRes) return;
+      const fromTabSync = Boolean(options?.fromTabSync);
+      const isOfflineHydration = Boolean(options?.isOfflineHydration);
+      const activeAccountMode = accountModeRef.current;
 
-    // 1. Real Server Quotes Mapping (handles both Record<string, MarketQuote> and Array)
-    const rawQuotes = accountMode !== 'live' && unifiedRes.demoQuotes ? unifiedRes.demoQuotes : unifiedRes.quotes;
-    if (rawQuotes) {
-      const prevCount = prevQuotesObjMapRef.current.size;
-      const { quotes: mappedQuotes, changed } = mapServerQuotesToFrontend(
-        rawQuotes,
-        prevQuotesMapRef.current,
-        prevQuotesObjMapRef.current
-      );
-      if (mappedQuotes.length > 0 && (changed || prevCount !== mappedQuotes.length)) {
-        setQuotes(mappedQuotes);
-      }
-    }
-
-    // 2. Signals Diffing
-    if (unifiedRes.signals && Array.isArray(unifiedRes.signals)) {
-      const sigSignature = unifiedRes.signals.map((s: any) => `${s.id}:${s.confidenceScore || s.confluenceScore}:${s.status}`).join('|');
-      if (sigSignature !== prevSignalsSigRef.current) {
-        prevSignalsSigRef.current = sigSignature;
-        setSignals(unifiedRes.signals.map(normalizeSignalItem));
-      }
-    }
-
-    // 3. Currency Strengths Diffing (handles both Record<string, number> and Array)
-    if (unifiedRes.strengths) {
-      const mappedStrengths = mapServerStrengthsToFrontend(unifiedRes.strengths);
-      if (mappedStrengths.length > 0) {
-        const strSignature = mappedStrengths.map(st => `${st.currency}:${st.score}`).join('|');
-        if (strSignature !== prevStrengthsSigRef.current) {
-          prevStrengthsSigRef.current = strSignature;
-          setCurrencyStrengths(mappedStrengths);
+      // 1. Real Server Quotes Mapping (handles both Record<string, MarketQuote> and Array)
+      const rawQuotes =
+        activeAccountMode !== 'live' && unifiedRes.demoQuotes ? unifiedRes.demoQuotes : unifiedRes.quotes;
+      let latestQuotesForCache: ForexPairQuote[] | null = null;
+      if (rawQuotes) {
+        const prevCount = prevQuotesObjMapRef.current.size;
+        const { quotes: mappedQuotes, changed } = mapServerQuotesToFrontend(
+          rawQuotes,
+          prevQuotesMapRef.current,
+          prevQuotesObjMapRef.current
+        );
+        if (mappedQuotes.length > 0) {
+          latestQuotesForCache = mappedQuotes;
+          if (changed || prevCount !== mappedQuotes.length) {
+            setQuotes(mappedQuotes);
+          }
         }
       }
-    }
 
-    // 4. Market Sessions Diffing
-    if (unifiedRes.sessions) {
-      const sessSignature = `${unifiedRes.sessions.activeSessionName || ''}:${unifiedRes.sessions.isMarketOpen}:${unifiedRes.sessions.totalMarketVolatilityScore}:${unifiedRes.sessions.isLondonNewYorkOverlap}`;
-      if (sessSignature !== prevSessionsSigRef.current) {
-        prevSessionsSigRef.current = sessSignature;
-        setMarketSessions(normalizeMarketSessions(unifiedRes.sessions));
+      // 2. Signals Diffing
+      if (unifiedRes.signals && Array.isArray(unifiedRes.signals)) {
+        const sigSignature = unifiedRes.signals
+          .map((s: any) => `${s.id}:${s.confidenceScore || s.confluenceScore}:${s.status}`)
+          .join('|');
+        if (sigSignature !== prevSignalsSigRef.current) {
+          prevSignalsSigRef.current = sigSignature;
+          const normalized = unifiedRes.signals.map(normalizeSignalItem);
+          latestSignalsRef.current = normalized;
+          setSignals(normalized);
+        }
       }
-    }
 
-    // 5 & 6. Account & Positions Diffing (guarded by monotonic snapshotVersion when provided)
-    const incomingVer = typeof unifiedRes.snapshotVersion === 'number' ? unifiedRes.snapshotVersion : 0;
-    const isFreshVersion =
-      incomingVer <= 0 ||
-      lastAccountSnapshotVersionRef.current <= 0 ||
-      incomingVer >= lastAccountSnapshotVersionRef.current;
-
-    if (isFreshVersion && incomingVer > lastAccountSnapshotVersionRef.current) {
-      lastAccountSnapshotVersionRef.current = incomingVer;
-    }
-
-    if (isFreshVersion && unifiedRes.account) {
-      const accSignature = `${unifiedRes.account.balance}:${unifiedRes.account.equity}:${unifiedRes.account.marginFree ?? unifiedRes.account.freeMargin}:${unifiedRes.account.dailyPnl}`;
-      if (accSignature !== prevAccountSigRef.current) {
-        prevAccountSigRef.current = accSignature;
-        setAccount(prev => ({
-          ...prev,
-          ...unifiedRes.account,
-          freeMargin: unifiedRes.account.freeMargin ?? unifiedRes.account.marginFree ?? prev.freeMargin,
-          openPositionsCount: unifiedRes.positions?.length || 0,
-          isProvisionalEquity: false,
-          snapshotVersion: incomingVer > 0 ? incomingVer : prev.snapshotVersion,
-        }));
+      // 3. Currency Strengths Diffing (handles both Record<string, number> and Array)
+      if (unifiedRes.strengths) {
+        const mappedStrengths = mapServerStrengthsToFrontend(unifiedRes.strengths);
+        if (mappedStrengths.length > 0) {
+          const strSignature = mappedStrengths.map(st => `${st.currency}:${st.score}`).join('|');
+          if (strSignature !== prevStrengthsSigRef.current) {
+            prevStrengthsSigRef.current = strSignature;
+            latestStrengthsRef.current = mappedStrengths;
+            setCurrencyStrengths(mappedStrengths);
+          }
+        }
       }
-    }
 
-    if (isFreshVersion && unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
-      const cleanPositions = unifiedRes.positions.filter((p: any) => !isLegacyTestRemnant(p));
-      const posSignature = cleanPositions.map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`).join('|');
-      if (posSignature !== prevPositionsSigRef.current) {
-        prevPositionsSigRef.current = posSignature;
-        setPositions(cleanPositions);
+      // 4. Market Sessions Diffing
+      if (unifiedRes.sessions) {
+        const sessSignature = `${unifiedRes.sessions.activeSessionName || ''}:${unifiedRes.sessions.isMarketOpen}:${unifiedRes.sessions.totalMarketVolatilityScore}:${unifiedRes.sessions.isLondonNewYorkOverlap}`;
+        if (sessSignature !== prevSessionsSigRef.current) {
+          prevSessionsSigRef.current = sessSignature;
+          setMarketSessions(normalizeMarketSessions(unifiedRes.sessions));
+        }
       }
-    }
 
-    // 7. News Diffing
-    if (unifiedRes.news && Array.isArray(unifiedRes.news)) {
-      const newsSignature = unifiedRes.news.map((n: any) => `${n.id}:${n.status}:${n.actual}:${n.timestamp}`).join('|');
-      if (newsSignature !== prevNewsSigRef.current) {
-        prevNewsSigRef.current = newsSignature;
-        setEconomicNews(unifiedRes.news);
+      // 5 & 6. Account & Positions Diffing (guarded by monotonic snapshotVersion when provided)
+      const incomingVer = typeof unifiedRes.snapshotVersion === 'number' ? unifiedRes.snapshotVersion : 0;
+      const isFreshVersion =
+        incomingVer <= 0 ||
+        lastAccountSnapshotVersionRef.current <= 0 ||
+        incomingVer >= lastAccountSnapshotVersionRef.current;
+
+      if (isFreshVersion && incomingVer > lastAccountSnapshotVersionRef.current) {
+        lastAccountSnapshotVersionRef.current = incomingVer;
       }
-    }
 
-    // 8. Trade Journal History Diffing
-    if (unifiedRes.journalLogs && Array.isArray(unifiedRes.journalLogs)) {
-      const cleanJournal = unifiedRes.journalLogs.filter((j: any) => !isLegacyTestRemnant(j));
-      const jrnSignature = cleanJournal.length === 0
-        ? '__EMPTY__'
-        : cleanJournal.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
-      if (jrnSignature !== prevJournalSigRef.current) {
-        prevJournalSigRef.current = jrnSignature;
-        setJournalLogs(cleanJournal);
+      if (isFreshVersion && unifiedRes.account) {
+        const accSignature = `${unifiedRes.account.balance}:${unifiedRes.account.equity}:${unifiedRes.account.marginFree ?? unifiedRes.account.freeMargin}:${unifiedRes.account.dailyPnl}`;
+        if (accSignature !== prevAccountSigRef.current) {
+          prevAccountSigRef.current = accSignature;
+          setAccount(prev => ({
+            ...prev,
+            ...unifiedRes.account,
+            freeMargin: unifiedRes.account.freeMargin ?? unifiedRes.account.marginFree ?? prev.freeMargin,
+            openPositionsCount: unifiedRes.positions?.length || 0,
+            isProvisionalEquity: false,
+            snapshotVersion: incomingVer > 0 ? incomingVer : prev.snapshotVersion,
+          }));
+        }
       }
-    }
 
-    const nowMs = Date.now();
-    lastServerPayloadTimeRef.current = nowMs;
+      if (isFreshVersion && unifiedRes.positions && Array.isArray(unifiedRes.positions)) {
+        const cleanPositions = unifiedRes.positions.filter((p: any) => !isLegacyTestRemnant(p));
+        const posSignature = cleanPositions
+          .map((p: any) => `${p.id}:${p.currentPrice}:${p.pnl}:${p.stopLoss}:${p.takeProfit}`)
+          .join('|');
+        if (posSignature !== prevPositionsSigRef.current) {
+          prevPositionsSigRef.current = posSignature;
+          setPositions(cleanPositions);
+        }
+      }
 
-    setSystemHealth(prev => ({
-      ...prev,
-      marketDataStatus: 'CONNECTED',
-      feedOverallStatus: unifiedRes.feedHealth?.overallStatus || prev.feedOverallStatus,
-      latencyMs: typeof measuredRttMs === 'number' && Number.isFinite(measuredRttMs)
-        ? Math.max(1, Math.min(2000, Math.round(measuredRttMs)))
-        : prev.latencyMs,
-      lastHeartbeat: nowMs,
-      lastMarketUpdate: rawQuotes ? nowMs : prev.lastMarketUpdate,
-    }));
-  }, [accountMode]);
+      // 7. News Diffing
+      if (unifiedRes.news && Array.isArray(unifiedRes.news)) {
+        const newsSignature = unifiedRes.news.map((n: any) => `${n.id}:${n.status}:${n.actual}:${n.timestamp}`).join('|');
+        if (newsSignature !== prevNewsSigRef.current) {
+          prevNewsSigRef.current = newsSignature;
+          setEconomicNews(unifiedRes.news);
+        }
+      }
+
+      // 8. Trade Journal History Diffing
+      if (unifiedRes.journalLogs && Array.isArray(unifiedRes.journalLogs)) {
+        const cleanJournal = unifiedRes.journalLogs.filter((j: any) => !isLegacyTestRemnant(j));
+        const jrnSignature =
+          cleanJournal.length === 0
+            ? '__EMPTY__'
+            : cleanJournal.map((j: any) => `${j.id}:${j.pnl}:${j.closeTime}`).join('|');
+        if (jrnSignature !== prevJournalSigRef.current) {
+          prevJournalSigRef.current = jrnSignature;
+          setJournalLogs(cleanJournal);
+        }
+      }
+
+      if (isOfflineHydration) {
+        // Hydrated cached snapshot keeps status in RECONNECTING until live feed responds
+        return;
+      }
+
+      const nowMs = Date.now();
+      if (!fromTabSync) {
+        lastServerPayloadTimeRef.current = nowMs;
+      }
+
+      if (!fromTabSync && latestQuotesForCache && latestQuotesForCache.length > 0) {
+        const modeKey: 'LIVE' | 'DEMO' = activeAccountMode === 'live' ? 'LIVE' : 'DEMO';
+        if (nowMs - lastSnapshotPersistAtRef.current > 4000) {
+          lastSnapshotPersistAtRef.current = nowMs;
+          persistMarketSnapshot({
+            mode: modeKey,
+            quotes: latestQuotesForCache,
+            strengths: latestStrengthsRef.current,
+            signals: latestSignalsRef.current,
+            savedAt: nowMs,
+          }).catch(() => {});
+        }
+        if (nowMs - lastTabBroadcastAtRef.current > 450) {
+          lastTabBroadcastAtRef.current = nowMs;
+          tabSyncChannel.publish('MARKET_TICK_BATCH', {
+            dataMode: modeKey,
+            quotes: rawQuotes,
+            strengths: unifiedRes.strengths,
+            signals: unifiedRes.signals,
+            feedHealth: unifiedRes.feedHealth,
+            timestamp: nowMs,
+          });
+        }
+      }
+
+      setSystemHealth(prev => ({
+        ...prev,
+        marketDataStatus: 'CONNECTED',
+        feedOverallStatus: unifiedRes.feedHealth?.overallStatus || prev.feedOverallStatus,
+        latencyMs:
+          typeof measuredRttMs === 'number' && Number.isFinite(measuredRttMs)
+            ? Math.max(1, Math.min(2000, Math.round(measuredRttMs)))
+            : prev.latencyMs,
+        lastHeartbeat: nowMs,
+        lastMarketUpdate: rawQuotes ? nowMs : prev.lastMarketUpdate,
+      }));
+    },
+    []
+  );
 
   // Fetch Quotes, Currency Strength, Sessions & Market Data (Unified Fast-Feed)
   const refreshMarketData = useCallback(async () => {
     if (isFetchingRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     isFetchingRef.current = true;
 
     try {
@@ -1120,24 +1187,36 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ]);
       const fallbackRttMs = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - fallbackStart));
 
-      let hasSuccess = false;
-
       if (quotesRes?.quotes) {
-        hasSuccess = true;
-        const { quotes: mappedQuotes } = mapServerQuotesToFrontend(
-          quotesRes.quotes,
-          prevQuotesMapRef.current,
-          prevQuotesObjMapRef.current
+        applyUnifiedPayload(
+          {
+            dataMode: modeQuery,
+            quotes: quotesRes.quotes,
+            signals: signalsRes?.signals,
+            strengths: strengthRes?.strengths,
+            sessions: sessionsRes,
+            news: newsRes?.news,
+            feedHealth: quotesRes.feedHealth,
+            timestamp: Date.now(),
+          },
+          fallbackRttMs
         );
-        if (mappedQuotes.length > 0) setQuotes(mappedQuotes);
+        return;
       }
+
+      let hasSuccess = false;
       if (signalsRes?.signals && Array.isArray(signalsRes.signals)) {
         hasSuccess = true;
-        setSignals(signalsRes.signals.map(normalizeSignalItem));
+        const normalized = signalsRes.signals.map(normalizeSignalItem);
+        latestSignalsRef.current = normalized;
+        setSignals(normalized);
       }
       if (strengthRes?.strengths) {
         const mapped = mapServerStrengthsToFrontend(strengthRes.strengths);
-        if (mapped.length > 0) setCurrencyStrengths(mapped);
+        if (mapped.length > 0) {
+          latestStrengthsRef.current = mapped;
+          setCurrencyStrengths(mapped);
+        }
       }
       if (sessionsRes) {
         setMarketSessions(normalizeMarketSessions(sessionsRes));
@@ -1234,6 +1313,22 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 setJournalLogs(cleanJournal);
               }
             }
+
+            // Broadcast newer authoritative account snapshot to peer PWA tabs/windows
+            if (latestSnapshotVersion > lastAccountBroadcastVersionRef.current) {
+              lastAccountBroadcastVersionRef.current = latestSnapshotVersion;
+              tabSyncChannel.publish('ACCOUNT_SYNC_UPDATE', {
+                accountMode: activeMode,
+                snapshotVersion: latestSnapshotVersion,
+                account: data.account,
+                positions: Array.isArray(data.positions)
+                  ? data.positions.filter((p: any) => !isLegacyTestRemnant(p))
+                  : undefined,
+                journalLogs: Array.isArray(data.journalLogs)
+                  ? data.journalLogs.filter((j: any) => !isLegacyTestRemnant(j))
+                  : undefined,
+              });
+            }
           }
         }
       }
@@ -1316,17 +1411,72 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const pwaLifecycle = usePwaLifecycle(handlePwaResume);
 
-  // Single-Connection Real-Time Market Stream (WebSocket -> SSE fallback -> controlled polling) + Account Sync
+  // Single-Connection Real-Time Market Stream (WebSocket -> SSE fallback -> controlled polling) + Account Sync + IndexedDB/BroadcastChannel
   useEffect(() => {
     const seenOnboarding = localStorage.getItem('forex_ai_onboarded');
     if (!seenOnboarding) {
       setIsOnboardingOpen(true);
     }
 
+    const initialMode = accountModeRef.current === 'live' ? 'LIVE' : 'DEMO';
+
+    // 1. Instant IndexedDB snapshot hydration (non-authoritative STALE tags) while network connects
+    getPersistedMarketSnapshot(initialMode)
+      .then(cached => {
+        if (!cached || prevQuotesObjMapRef.current.size > 0) return;
+        applyUnifiedPayloadRef.current(
+          {
+            dataMode: initialMode,
+            quotes: cached.quotes,
+            strengths: cached.strengths,
+            signals: cached.signals,
+          },
+          undefined,
+          { isOfflineHydration: true }
+        );
+      })
+      .catch(() => {});
+
+    // 2. Cross-tab BroadcastChannel listener for <1ms multi-tab sync
+    const unsubscribeTabSync = tabSyncChannel.subscribe(env => {
+      if (!env || !env.payload) return;
+      const curModeKey = accountModeRef.current === 'live' ? 'LIVE' : 'DEMO';
+      if (env.type === 'MARKET_TICK_BATCH') {
+        if (env.payload.dataMode !== curModeKey) return;
+        if (Date.now() - lastServerPayloadTimeRef.current < 400) return;
+        applyUnifiedPayloadRef.current(env.payload, undefined, { fromTabSync: true });
+      } else if (env.type === 'ACCOUNT_SYNC_UPDATE') {
+        if (env.payload.accountMode !== accountModeRef.current) return;
+        const ver = typeof env.payload.snapshotVersion === 'number' ? env.payload.snapshotVersion : 0;
+        if (ver > 0 && ver <= lastAccountSnapshotVersionRef.current) return;
+        applyUnifiedPayloadRef.current(
+          {
+            snapshotVersion: ver,
+            account: env.payload.account,
+            positions: env.payload.positions,
+            journalLogs: env.payload.journalLogs,
+          },
+          undefined,
+          { fromTabSync: true }
+        );
+      }
+    });
+
     refreshMarketDataRef.current();
     syncAccountRef.current();
 
-    const initialMode = accountModeRef.current === 'live' ? 'LIVE' : 'DEMO';
+    // Fast cold-boot recovery retries if network wakes up slower than initial mount (e.g. Android PWA resume)
+    const bootRetry1 = setTimeout(() => {
+      if (prevQuotesObjMapRef.current.size === 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        refreshMarketDataRef.current();
+      }
+    }, 1500);
+    const bootRetry2 = setTimeout(() => {
+      if (prevQuotesObjMapRef.current.size === 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        refreshMarketDataRef.current();
+      }
+    }, 3500);
+
     const client = new MarketStreamClient(initialMode, {
       onData: (payload, rttMs) => {
         applyUnifiedPayloadRef.current(payload, rttMs);
@@ -1364,8 +1514,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, 10000);
 
     return () => {
+      clearTimeout(bootRetry1);
+      clearTimeout(bootRetry2);
       clearInterval(pollingFallbackTimer);
       clearInterval(syncTimer);
+      unsubscribeTabSync();
       client.dispose();
       streamClientRef.current = null;
     };

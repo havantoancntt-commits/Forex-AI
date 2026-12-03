@@ -1,25 +1,19 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTrading } from '../../context/TradingContext';
-import { Timeframe } from '../../types/trading';
 import { enrichCandleData, detectSmartMoneyConcepts } from '../../utils/technicalIndicators';
 import {
+  getMemoryCachedCandles,
+  getPersistedCandles,
+  persistCandles,
+} from '../../pwa/offlineCacheDb';
+import {
   Search,
-  Sliders,
-  TrendingUp,
-  TrendingDown,
   Layers,
   Zap,
-  Activity,
   Maximize2,
-  BarChart2,
-  Shield,
   ArrowUpRight,
   ArrowDownRight,
   CheckCircle2,
-  Sparkles,
-  Globe,
-  Gauge,
-  ListFilter,
   BarChart3,
   Flame,
 } from 'lucide-react';
@@ -35,27 +29,42 @@ export const MarketsTab: React.FC = () => {
     setSelectedSymbol,
     selectedQuote,
     currencyStrengths,
-    marketSessions,
     timeframe,
-    setTimeframe,
     account,
     riskSettings,
     executeOrder,
     openOrderModal,
+    pwaLifecycle,
+    systemHealth,
     t,
   } = useTrading();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<'ALL' | 'MAJORS' | 'MINORS' | 'METALS'>('ALL');
-  
-  // Real Server OHLCV Cache Matrix
-  const candleCacheRef = useRef<Map<string, { candles: any[]; source: string }>>(new Map());
+
   const loadCandlesFnRef = useRef<(() => void) | null>(null);
-  const [candles, setCandles] = useState<any[]>([]);
-  const [candleSource, setCandleSource] = useState<string>('LOADING');
-  const [isLoadingCandles, setIsLoadingCandles] = useState(true);
-  const [showOrderBook, setShowOrderBook] = useState(true);
-  const [showStrengthMeter, setShowStrengthMeter] = useState(true);
+  const candlesRef = useRef<any[]>([]);
+  const lastCandleResumeRef = useRef<number>(pwaLifecycle.lastResumeAt);
+  const lastRecoverySyncRef = useRef<number>(systemHealth.lastRecoveryEvent?.completedAt || 0);
+
+  const [candles, setCandles] = useState<any[]>(() => {
+    const mem = getMemoryCachedCandles(selectedSymbol, timeframe);
+    return mem?.candles || [];
+  });
+  const [candleSource, setCandleSource] = useState<string>(() => {
+    const mem = getMemoryCachedCandles(selectedSymbol, timeframe);
+    return mem?.candles?.length ? mem.source : 'LOADING';
+  });
+  const [isLoadingCandles, setIsLoadingCandles] = useState<boolean>(() => {
+    const mem = getMemoryCachedCandles(selectedSymbol, timeframe);
+    return !(mem?.candles?.length);
+  });
+  const [candleSyncError, setCandleSyncError] = useState<boolean>(false);
+
+  // Keep candlesRef aligned for retry/fallback status checks
+  useEffect(() => {
+    candlesRef.current = candles;
+  }, [candles]);
 
   // Order Pad State
   const [orderType, setOrderType] = useState<'BUY' | 'SELL'>('BUY');
@@ -65,82 +74,169 @@ export const MarketsTab: React.FC = () => {
   const [customTpPips, setCustomTpPips] = useState<number>(75);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Fetch & Synchronize REAL OHLCV candles from Binance / Yahoo Finance
+  // Fetch & Synchronize REAL OHLCV candles with IndexedDB L1/L2 hydration + AbortController timeout + exponential retry
   useEffect(() => {
-    const cacheKey = `${selectedSymbol}_${timeframe}`;
-    const cached = candleCacheRef.current.get(cacheKey);
+    let isMounted = true;
+    let activeController: AbortController | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
 
-    if (cached && cached.candles.length > 0) {
-      setCandles(cached.candles);
-      setCandleSource(cached.source);
+    const memHit = getMemoryCachedCandles(selectedSymbol, timeframe);
+    if (memHit && memHit.candles.length > 0) {
+      setCandles(memHit.candles);
+      setCandleSource(memHit.source);
       setIsLoadingCandles(false);
+      setCandleSyncError(false);
     } else {
       setCandles([]);
+      setCandleSource('LOADING');
       setIsLoadingCandles(true);
-    }
+      setCandleSyncError(false);
 
-    let isMounted = true;
-    const controller = new AbortController();
-
-    const loadCandles = (signal?: AbortSignal) => {
-      fetch(`/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&timeframe=${encodeURIComponent(timeframe)}`, {
-        signal,
-        cache: 'no-store',
-      })
-        .then(r => (r.ok ? r.json() : null))
-        .then(data => {
-          if (!isMounted) return;
-          if (data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
-            const src = data.source || 'LIVE_OHLCV';
-            candleCacheRef.current.set(cacheKey, { candles: data.candles, source: src });
-            setCandles(data.candles);
-            setCandleSource(src);
-          }
+      // Hydrate from IndexedDB asynchronously while live network request starts
+      getPersistedCandles(selectedSymbol, timeframe)
+        .then(idbHit => {
+          if (!isMounted || !idbHit || idbHit.candles.length === 0) return;
+          setCandles(prev => (prev.length > 0 ? prev : idbHit.candles));
+          setCandleSource(prev =>
+            prev === 'LOADING' || prev === 'RETRYING' || prev === 'UNAVAILABLE'
+              ? typeof navigator !== 'undefined' && navigator.onLine === false
+                ? 'CACHED_OFFLINE'
+                : idbHit.source
+              : prev
+          );
           setIsLoadingCandles(false);
         })
-        .catch(() => {
-          if (isMounted) setIsLoadingCandles(false);
+        .catch(() => {});
+    }
+
+    const loadCandles = (isManualOrNewCycle = false) => {
+      if (!isMounted) return;
+      if (isManualOrNewCycle) {
+        retryAttempt = 0;
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsLoadingCandles(false);
+        setCandleSource(candlesRef.current.length > 0 ? 'CACHED_OFFLINE' : 'UNAVAILABLE');
+        setCandleSyncError(candlesRef.current.length === 0);
+        return;
+      }
+
+      if (activeController) {
+        activeController.abort();
+      }
+      const controller = new AbortController();
+      activeController = controller;
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
+
+      if (candlesRef.current.length === 0) {
+        setIsLoadingCandles(true);
+      }
+
+      fetch(
+        `/api/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&timeframe=${encodeURIComponent(timeframe)}`,
+        { signal: controller.signal, cache: 'no-store' }
+      )
+        .then(async r => {
+          if (!r.ok) {
+            throw new Error(`HTTP_${r.status}`);
+          }
+          return r.json();
+        })
+        .then(data => {
+          clearTimeout(timeoutId);
+          if (!isMounted || controller.signal.aborted) return;
+          if (data?.candles && Array.isArray(data.candles) && data.candles.length > 0) {
+            const src = data.source || 'LIVE_OHLCV';
+            retryAttempt = 0;
+            setCandles(data.candles);
+            setCandleSource(src);
+            setIsLoadingCandles(false);
+            setCandleSyncError(false);
+            persistCandles(selectedSymbol, timeframe, data.candles, src, data.fetchedAt || Date.now()).catch(() => {});
+            return;
+          }
+          throw new Error('EMPTY_CANDLES');
+        })
+        .catch(err => {
+          clearTimeout(timeoutId);
+          if (!isMounted) return;
+          // Ignore aborts triggered by a newer request / unmount
+          if (err?.name === 'AbortError' && activeController !== controller) {
+            return;
+          }
+          if (retryAttempt < 3 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            const delayMs = [1200, 2500, 5000][retryAttempt] || 5000;
+            retryAttempt += 1;
+            if (candlesRef.current.length === 0) {
+              setCandleSource('RETRYING');
+              setIsLoadingCandles(true);
+            }
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => {
+              loadCandles(false);
+            }, delayMs);
+            return;
+          }
+          setIsLoadingCandles(false);
+          setCandleSyncError(candlesRef.current.length === 0);
+          setCandleSource(prev =>
+            candlesRef.current.length > 0
+              ? prev === 'LOADING' || prev === 'RETRYING'
+                ? 'CACHED_OFFLINE'
+                : prev
+              : 'UNAVAILABLE'
+          );
         });
     };
 
-    loadCandlesFnRef.current = () => loadCandles();
-    loadCandles(controller.signal);
+    loadCandlesFnRef.current = () => loadCandles(true);
+    loadCandles(true);
 
     // Background sync every 6 seconds to keep closed & forming bars tight with exchange feed
     const syncInterval = setInterval(() => {
-      if (isMounted && !document.hidden) loadCandles();
+      if (isMounted && !document.hidden && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        loadCandles(true);
+      }
     }, 6000);
 
     return () => {
       isMounted = false;
       loadCandlesFnRef.current = null;
       clearInterval(syncInterval);
-      controller.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+      if (activeController) activeController.abort();
     };
   }, [selectedSymbol, timeframe]);
 
-  // Live Real-Time Tick Vibration on the active candle
+  // Immediately re-sync OHLCV bars on PWA foreground resume, online reconnect, or network handoff
   useEffect(() => {
-    if (!selectedQuote || candles.length === 0) return;
-    setCandles(prev => {
-      if (prev.length === 0) return prev;
-      const lastIndex = prev.length - 1;
-      const lastCandle = prev[lastIndex];
-      if (!lastCandle) return prev;
+    if (pwaLifecycle.lastResumeAt !== lastCandleResumeRef.current) {
+      lastCandleResumeRef.current = pwaLifecycle.lastResumeAt;
+      if (pwaLifecycle.isOnline) {
+        loadCandlesFnRef.current?.();
+      }
+    }
+  }, [pwaLifecycle.lastResumeAt, pwaLifecycle.isOnline]);
 
-      const currentBid = selectedQuote.bid;
-      if (lastCandle.close === currentBid) return prev;
+  useEffect(() => {
+    if (pwaLifecycle.isOnline) {
+      loadCandlesFnRef.current?.();
+    }
+  }, [pwaLifecycle.isOnline]);
 
-      const updated = [...prev];
-      updated[lastIndex] = {
-        ...lastCandle,
-        close: currentBid,
-        high: Math.max(lastCandle.high, currentBid),
-        low: Math.min(lastCandle.low, currentBid),
-      };
-      return updated;
-    });
-  }, [selectedQuote?.bid]);
+  useEffect(() => {
+    const completedAt = systemHealth.lastRecoveryEvent?.completedAt || 0;
+    if (completedAt > 0 && completedAt !== lastRecoverySyncRef.current) {
+      lastRecoverySyncRef.current = completedAt;
+      loadCandlesFnRef.current?.();
+    }
+  }, [systemHealth.lastRecoveryEvent?.completedAt]);
 
   // Filter quotes
   const filteredQuotes = quotes.filter(q => {
@@ -262,8 +358,10 @@ export const MarketsTab: React.FC = () => {
         candles={candles}
         isLoading={isLoadingCandles}
         candleSource={candleSource}
+        syncError={candleSyncError}
         onInstantTrade={handleInstantTrade}
         onCandleClose={() => loadCandlesFnRef.current?.()}
+        onRetrySync={() => loadCandlesFnRef.current?.()}
       />
 
       {/* 4. Currency Strength Heatmap & Order Book Depth Row */}
@@ -327,7 +425,7 @@ export const MarketsTab: React.FC = () => {
               </h2>
             </div>
             <span className="text-[9px] font-mono text-[#00FF88] font-bold">
-              Spread: {selectedQuote?.spreadPips}p
+              Spread: {selectedQuote?.spreadPips ?? '--'}p
             </span>
           </div>
 
@@ -486,7 +584,9 @@ export const MarketsTab: React.FC = () => {
           >
             <ArrowUpRight className="w-4 h-4" />
             <span>{t.markets.buyLong}</span>
-            <span className="text-[11px] opacity-90">({selectedQuote?.ask})</span>
+            <span className="text-[11px] opacity-90">
+              ({selectedQuote ? selectedQuote.ask.toFixed(selectedQuote.digits) : '--'})
+            </span>
           </button>
           <button
             onClick={() => setOrderType('SELL')}
@@ -498,7 +598,9 @@ export const MarketsTab: React.FC = () => {
           >
             <ArrowDownRight className="w-4 h-4" />
             <span>{t.markets.sellShort}</span>
-            <span className="text-[11px] opacity-90">({selectedQuote?.bid})</span>
+            <span className="text-[11px] opacity-90">
+              ({selectedQuote ? selectedQuote.bid.toFixed(selectedQuote.digits) : '--'})
+            </span>
           </button>
         </div>
 

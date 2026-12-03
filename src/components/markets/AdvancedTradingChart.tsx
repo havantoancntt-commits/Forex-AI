@@ -31,16 +31,40 @@ interface AdvancedTradingChartProps {
   candles: any[];
   isLoading?: boolean;
   candleSource?: string;
+  syncError?: boolean;
   onInstantTrade?: (type: 'BUY' | 'SELL') => void;
   onCandleClose?: () => void;
+  onRetrySync?: () => void;
+}
+
+const TIMEFRAME_MS_MAP: Record<string, number> = {
+  M1: 60_000,
+  M5: 300_000,
+  M15: 900_000,
+  M30: 1_800_000,
+  H1: 3_600_000,
+  H4: 14_400_000,
+  D1: 86_400_000,
+  W1: 604_800_000,
+};
+
+function formatCandleSourceLabel(candleSource: string, isLoading: boolean): string {
+  if (isLoading || candleSource === 'LOADING' || candleSource === 'RETRYING') {
+    return 'SYNCING...';
+  }
+  if (candleSource === 'CACHED_OFFLINE') return 'CACHED (OFFLINE)';
+  if (candleSource === 'UNAVAILABLE') return 'UNAVAILABLE';
+  return candleSource.replace(/_/g, ' ');
 }
 
 export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
   candles: rawCandles,
   isLoading = false,
   candleSource = 'LIVE_OHLCV',
+  syncError = false,
   onInstantTrade,
   onCandleClose,
+  onRetrySync,
 }) => {
   const {
     selectedSymbol,
@@ -50,7 +74,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     signals,
     positions,
     systemHealth,
-    t,
+    refreshMarketData,
   } = useTrading();
 
   // Chart Presentation States
@@ -100,7 +124,12 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
     }
   }, [timeRemainingSec, selectedSymbol, timeframe, nowMs, onCandleClose]);
 
-  // Enrich real server candles with full technical calculations + live quote attachment
+  // Enrich real server candles with full technical calculations + live quote attachment & bucket rollover
+  const currentBucketTs = useMemo(() => {
+    const tfMs = TIMEFRAME_MS_MAP[timeframe] || 3_600_000;
+    return Math.floor(nowMs / tfMs) * tfMs;
+  }, [timeframe, nowMs]);
+
   const allEnrichedCandles = useMemo(() => {
     if (!rawCandles || rawCandles.length === 0) {
       return [];
@@ -111,15 +140,32 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
       const liveCandles = [...sourceCandles];
       const lastIndex = liveCandles.length - 1;
       const last = { ...liveCandles[lastIndex] };
-      last.close = selectedQuote.bid;
-      last.high = Math.max(last.high, selectedQuote.bid);
-      last.low = Math.min(last.low, selectedQuote.bid);
-      liveCandles[lastIndex] = last;
+      const tfMs = TIMEFRAME_MS_MAP[timeframe] || 3_600_000;
+
+      if (typeof last.timestamp === 'number' && currentBucketTs >= last.timestamp + tfMs) {
+        const d = new Date(currentBucketTs);
+        const hh = String(d.getUTCHours()).padStart(2, '0');
+        const mm = String(d.getUTCMinutes()).padStart(2, '0');
+        liveCandles.push({
+          time: `${hh}:${mm}`,
+          timestamp: currentBucketTs,
+          open: last.close,
+          high: Math.max(last.close, selectedQuote.bid),
+          low: Math.min(last.close, selectedQuote.bid),
+          close: selectedQuote.bid,
+          volume: 1,
+        });
+      } else {
+        last.close = selectedQuote.bid;
+        last.high = Math.max(last.high, selectedQuote.bid);
+        last.low = Math.min(last.low, selectedQuote.bid);
+        liveCandles[lastIndex] = last;
+      }
       sourceCandles = liveCandles;
     }
 
     return enrichCandleData(sourceCandles, digits);
-  }, [rawCandles, digits, selectedQuote?.bid]);
+  }, [rawCandles, digits, selectedQuote?.bid, timeframe, currentBucketTs]);
 
   // Sliced candles based on zoom/pan
   const displayCandles = useMemo(() => {
@@ -280,13 +326,13 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
               {selectedQuote?.displayName || selectedSymbol}
             </h2>
             <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/50 font-mono">
-              {candleSource === 'LOADING' || isLoading ? 'SYNCING FEED...' : candleSource.replace(/_/g, ' ')}
+              {formatCandleSourceLabel(candleSource, isLoading)}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 font-mono text-xs">
             <span className="text-white font-black">
-              {selectedQuote?.bid.toFixed(digits)}
+              {selectedQuote ? selectedQuote.bid.toFixed(digits) : '--'}
             </span>
             <span
               className={`font-bold text-[10px] px-1.5 py-0.5 rounded ${
@@ -296,7 +342,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
               }`}
             >
               {isPositive24h ? '+' : ''}
-              {selectedQuote?.changePercent24h.toFixed(2)}%
+              {selectedQuote ? selectedQuote.changePercent24h.toFixed(2) : '0.00'}%
             </span>
             <span className="text-[10px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/20 px-1.5 py-0.5 rounded hidden sm:inline">
               {spreadPips}p
@@ -567,18 +613,35 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
         )}
 
         {displayCandles.length === 0 && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#08090C]/85 backdrop-blur-xs pointer-events-none gap-2 font-mono">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#08090C]/85 backdrop-blur-xs pointer-events-none gap-3 px-4 text-center font-mono">
             {isLoading ? (
               <>
                 <div className="w-6 h-6 rounded-full border-2 border-[#00F090] border-t-transparent animate-spin"></div>
                 <span className="text-xs font-bold text-[#00F090] tracking-wider uppercase">
-                  Fetching Real {selectedSymbol} {timeframe} OHLCV Stream...
+                  {candleSource === 'RETRYING'
+                    ? `Retrying ${selectedSymbol} ${timeframe} OHLCV Stream...`
+                    : `Fetching Real ${selectedSymbol} ${timeframe} OHLCV Stream...`}
                 </span>
               </>
             ) : (
-              <span className="text-xs font-bold text-amber-400 tracking-wider uppercase">
-                Live OHLCV Feed Unavailable — Waiting for Upstream Bar Sync
-              </span>
+              <>
+                <span className="text-xs font-bold text-amber-400 tracking-wider uppercase">
+                  {syncError || candleSource === 'UNAVAILABLE'
+                    ? 'Live OHLCV Feed Unavailable — Waiting for Upstream Bar Sync'
+                    : `Synchronizing ${selectedSymbol} ${timeframe} Bars...`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRetrySync?.();
+                    refreshMarketData();
+                  }}
+                  className="pointer-events-auto px-3.5 py-1.5 rounded-lg bg-[#00F090]/15 hover:bg-[#00F090]/25 border border-[#00F090]/40 text-[#00F090] text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all active:scale-95"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Sync Now</span>
+                </button>
+              </>
             )}
           </div>
         )}
@@ -599,7 +662,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             >
               <ArrowUpRight className="w-3.5 h-3.5" />
               <span>BUY</span>
-              <span className="text-[10px] opacity-80">{selectedQuote?.ask.toFixed(digits)}</span>
+              <span className="text-[10px] opacity-80">{selectedQuote ? selectedQuote.ask.toFixed(digits) : '--'}</span>
             </button>
 
             <button
@@ -608,7 +671,7 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
             >
               <ArrowDownRight className="w-3.5 h-3.5" />
               <span>SELL</span>
-              <span className="text-[10px] opacity-80">{selectedQuote?.bid.toFixed(digits)}</span>
+              <span className="text-[10px] opacity-80">{selectedQuote ? selectedQuote.bid.toFixed(digits) : '--'}</span>
             </button>
           </div>
         )}
@@ -1449,8 +1512,16 @@ export const AdvancedTradingChart: React.FC<AdvancedTradingChartProps> = ({
           <span>•</span>
           <span>
             Feed:{' '}
-            <strong className="text-[#00F090]">
-              {candleSource === 'LOADING' || isLoading ? 'SYNCING...' : candleSource.replace(/_/g, ' ')}
+            <strong
+              className={
+                candleSource === 'UNAVAILABLE'
+                  ? 'text-red-400'
+                  : candleSource === 'CACHED_OFFLINE' || candleSource === 'RETRYING'
+                  ? 'text-amber-400'
+                  : 'text-[#00F090]'
+              }
+            >
+              {formatCandleSourceLabel(candleSource, isLoading)}
             </strong>
           </span>
         </div>

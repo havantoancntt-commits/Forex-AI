@@ -15,7 +15,8 @@ class MemoryRateLimiter {
     this.maxRequests = maxRequests;
 
     // Periodic cleanup every 5 minutes
-    setInterval(() => this.cleanup(), 300000);
+    const cleanupTimer = setInterval(() => this.cleanup(), 300000);
+    cleanupTimer.unref?.();
   }
 
   private cleanup() {
@@ -48,8 +49,13 @@ class MemoryRateLimiter {
     const windowTime = customWindowMs || this.windowMs;
 
     return (req: Request, res: Response, next: NextFunction): void => {
+      if (req.path.endsWith('/stream') || req.headers.accept?.includes('text/event-stream')) {
+        next();
+        return;
+      }
       const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
-      const key = `${clientIp}:${req.baseUrl || req.path}`;
+      const endpointKey = `${req.baseUrl || ''}${req.path || ''}` || '/api';
+      const key = `${clientIp}:${endpointKey}`;
       const now = Date.now();
 
       let record = this.store.get(key);

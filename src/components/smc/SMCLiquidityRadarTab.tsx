@@ -39,6 +39,7 @@ export const SMCLiquidityRadarTab: React.FC = () => {
     openOrderModal,
     addAuditLog,
     playNotificationSound,
+    pwaLifecycle,
     language,
     t,
   } = useTrading();
@@ -66,10 +67,21 @@ export const SMCLiquidityRadarTab: React.FC = () => {
   const [isSendingWebhook, setIsSendingWebhook] = useState<boolean>(false);
   const [webhookSuccessMessage, setWebhookSuccessMessage] = useState<string | null>(null);
 
+  const smcFetchInFlightRef = React.useRef<boolean>(false);
+  const lastSmcResumeAtRef = React.useRef<number>(pwaLifecycle.lastResumeAt);
+
   const fetchLiveSmcData = React.useCallback(async () => {
+    if (smcFetchInFlightRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    smcFetchInFlightRef.current = true;
     setIsRefreshingSmc(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
     try {
-      const res = await fetch('/api/market/smc');
+      const res = await fetch('/api/market/smc', {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.setups) && data.setups.length > 0) setSetups(data.setups);
@@ -82,15 +94,30 @@ export const SMCLiquidityRadarTab: React.FC = () => {
     } catch {
       // Retain last valid SMC state on transient network error
     } finally {
+      clearTimeout(timeoutId);
+      smcFetchInFlightRef.current = false;
       setIsRefreshingSmc(false);
     }
   }, []);
 
   useEffect(() => {
     fetchLiveSmcData();
-    const timer = setInterval(fetchLiveSmcData, 15000);
+    const timer = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchLiveSmcData();
+    }, 15000);
     return () => clearInterval(timer);
   }, [fetchLiveSmcData]);
+
+  useEffect(() => {
+    if (pwaLifecycle.lastResumeAt !== lastSmcResumeAtRef.current) {
+      lastSmcResumeAtRef.current = pwaLifecycle.lastResumeAt;
+      if (pwaLifecycle.isOnline) {
+        fetchLiveSmcData();
+      }
+    }
+  }, [pwaLifecycle.lastResumeAt, pwaLifecycle.isOnline, fetchLiveSmcData]);
 
   // Wall-clock synced 1Hz Killzone live countdown matrix
   const nowMs = useSyncedSecondNow();

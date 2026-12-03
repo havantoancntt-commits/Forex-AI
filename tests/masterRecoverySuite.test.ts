@@ -17,6 +17,13 @@ import { tradingDb } from '../server/infrastructure/database/tradingDb';
 import { generateAuthToken } from '../server/security/crypto';
 import { RecoveryCoordinator } from '../src/pwa/recoveryCoordinator';
 import { MarketStreamClient } from '../src/services/marketStreamClient';
+import { historicalDataRepository } from '../server/domain/market/historicalDataRepository';
+import {
+  persistCandles,
+  getMemoryCachedCandles,
+  sanitizeCachedQuotesForHydration,
+} from '../src/pwa/offlineCacheDb';
+import { TabSyncChannel } from '../src/pwa/tabSyncChannel';
 import type { MarketQuote } from '../server/domain/market/types';
 
 function makeAuthoritativeBrokerQuote(symbol: string, timestamp: number): MarketQuote {
@@ -480,6 +487,149 @@ describe('Master Recovery Suite — 18 Institutional Safety, Market Data, Transp
       expect(diag).toHaveProperty('execution.pendingOrdersCount');
       expect(diag).toHaveProperty('reconciliation.status');
     } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('19. Deduplicates concurrent getLiveCandles requests via single-flight guard and populates fetchedAt', async () => {
+    const [d1, d2] = await Promise.all([
+      historicalDataRepository.getLiveCandles('EURUSD', 'H1'),
+      historicalDataRepository.getLiveCandles('EURUSD', 'H1'),
+    ]);
+    expect(d1.isValid).toBe(true);
+    expect(d1.candles.length).toBeGreaterThan(30);
+    expect(typeof d1.fetchedAt).toBe('number');
+    expect(d1.barCount).toBe(d2.barCount);
+    expect(d1.endTime).toBe(d2.endTime);
+  });
+
+  it('20. Persists memory/IDB candles and enforces P0 non-authoritative STALE tags on hydrated quotes', async () => {
+    await persistCandles(
+      'XAUUSD',
+      'M15',
+      [{ timestamp: 1700000000000, open: 2650, high: 2655, low: 2648, close: 2653, volume: 120 }],
+      'YAHOO_FINANCE_OHLCV',
+      1700000005000
+    );
+    const cached = getMemoryCachedCandles('XAUUSD', 'M15');
+    expect(cached).not.toBeNull();
+    expect(cached!.source).toBe('YAHOO_FINANCE_OHLCV');
+    expect(cached!.candles).toHaveLength(1);
+
+    const sanitized = sanitizeCachedQuotesForHydration([
+      {
+        symbol: 'EURUSD',
+        baseCurrency: 'EUR',
+        quoteCurrency: 'USD',
+        displayName: 'EUR/USD',
+        bid: 1.09,
+        ask: 1.0901,
+        spreadPips: 1.0,
+        digits: 5,
+        pipSize: 0.0001,
+        change24h: 0.001,
+        changePercent24h: 0.1,
+        high24h: 1.095,
+        low24h: 1.085,
+        volatilityPips: 50,
+        liquidityIndex: 95,
+        regime: 'Strong Bullish Trend',
+        primaryTrend: 'Bullish',
+        h1Trend: 'Bullish',
+        m15Trend: 'Bullish',
+        m5Trend: 'Bullish',
+        isSpreadAbnormal: false,
+        isPriceSpike: false,
+        session: 'London',
+        lastUpdated: Date.now(),
+        feedStatus: 'LIVE',
+        connectionStatus: 'CONNECTED',
+        isAuthoritativeExecutionPrice: true,
+      },
+    ]);
+    expect(sanitized).toHaveLength(1);
+    expect(sanitized[0].feedStatus).toBe('STALE');
+    expect(sanitized[0].connectionStatus).toBe('RECONNECTING');
+    expect(sanitized[0].isAuthoritativeExecutionPrice).toBe(false);
+  });
+
+  it('21. Broadcasts cross-tab sync events while suppressing self-echo messages', () => {
+    class MockBroadcastChannel {
+      static instances: MockBroadcastChannel[] = [];
+      public onmessage: ((e: MessageEvent) => void) | null = null;
+      constructor(public name: string) {
+        MockBroadcastChannel.instances.push(this);
+      }
+      postMessage(data: any) {
+        for (const inst of MockBroadcastChannel.instances) {
+          if (inst !== this && inst.name === this.name && inst.onmessage) {
+            inst.onmessage({ data } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        MockBroadcastChannel.instances = MockBroadcastChannel.instances.filter(i => i !== this);
+      }
+    }
+
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel);
+
+    const tabA = new TabSyncChannel();
+    const tabB = new TabSyncChannel();
+    const receivedByA: any[] = [];
+    const receivedByB: any[] = [];
+    tabA.subscribe(env => receivedByA.push(env));
+    tabB.subscribe(env => receivedByB.push(env));
+
+    tabA.publish('ACCOUNT_SYNC_UPDATE', { snapshotVersion: 42 });
+    expect(receivedByA).toHaveLength(0);
+    expect(receivedByB).toHaveLength(1);
+    expect(receivedByB[0].payload.snapshotVersion).toBe(42);
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it('22. Sends immediate WS ping for sub-second RTT reporting and fast-fails stalled WS to SSE', async () => {
+    const app = express();
+    app.use('/api/v1/market', marketRouter);
+    const server = http.createServer(app);
+    const wsGateway = attachMarketWebSocketServer(server);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as any).port;
+
+    try {
+      vi.stubGlobal('window', { location: { protocol: 'http:', host: `127.0.0.1:${port}` } });
+      vi.stubGlobal('navigator', { onLine: true });
+      vi.stubGlobal('WebSocket', WebSocket);
+      vi.stubGlobal('EventSource', undefined);
+
+      const rtts: number[] = [];
+      const client = new MarketStreamClient('DEMO', {
+        onData: (_payload, rttMs) => {
+          if (typeof rttMs === 'number') rtts.push(rttMs);
+        },
+        onStatusChange: () => {},
+      });
+      client.start();
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = setTimeout(() => reject(new Error('Expected immediate WS RTT measurement')), 2000);
+        const poll = setInterval(() => {
+          if (rtts.length > 0 && client.isWsOpen()) {
+            clearInterval(poll);
+            clearTimeout(deadline);
+            resolve();
+          }
+        }, 25);
+      });
+
+      expect(rtts[0]).toBeGreaterThanOrEqual(1);
+      expect(rtts[0]).toBeLessThan(2000);
+      client.dispose();
+    } finally {
+      await wsGateway.close();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

@@ -3,6 +3,7 @@ export type RecoveryReason =
   | 'focus'
   | 'online'
   | 'pageshow'
+  | 'network_change'
   | 'manual'
   | 'ws_recover';
 

@@ -22,23 +22,23 @@ export default defineConfig(() => {
         ],
         workbox: {
           cleanupOutdatedCaches: true,
-          clientsClaim: false,
+          clientsClaim: true,
           skipWaiting: false,
           globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/ws\//, /^\/health/, /^\/readiness/, /^\/liveness/],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/.*/i,
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /^\/ws\/.*/i,
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /^\/(health|readiness|liveness)/i,
-              handler: 'NetworkOnly',
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: { statuses: [0, 200] },
+              },
             },
           ],
         },

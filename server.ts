@@ -27,6 +27,7 @@ const PORT = 3000;
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
 
   // 1. Performance Compression (Gzip / Brotli)
   app.use(
@@ -58,7 +59,7 @@ async function startServer() {
   });
 
   app.use(securityHeadersMiddleware);
-  app.use('/api/', generalRateLimiter.middleware(400, 60000));
+  app.use('/api/', generalRateLimiter.middleware(600, 60000));
 
   // 4. Enterprise Health & Readiness Probes (Strict Dependency Check)
   app.get('/health', (req: Request, res: Response) => {
@@ -244,8 +245,25 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/registerSW.js') ||
+            normalized.endsWith('/manifest.json') ||
+            normalized.endsWith('/index.html')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

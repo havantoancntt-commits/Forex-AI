@@ -10,6 +10,7 @@ export interface HistoricalDataset {
   barCount: number;
   isValid: boolean;
   validationError?: string;
+  fetchedAt?: number;
   source?: 'BINANCE_LIVE_OHLCV' | 'YAHOO_FINANCE_OHLCV' | 'OFFLINE_SYNTHETIC_FALLBACK';
 }
 
@@ -57,6 +58,7 @@ const YAHOO_INTERVAL_MAP: Record<string, { interval: string; range: string }> = 
  */
 export class HistoricalDataRepository {
   private cache = new Map<string, { candles: Candle[]; fetchedAt: number; source: HistoricalDataset['source'] }>();
+  private inFlightFetches = new Map<string, Promise<HistoricalDataset>>();
 
   constructor() {
     this.seedDefaultHistoricalDatasets();
@@ -173,6 +175,7 @@ export class HistoricalDataRepository {
 
   /**
    * Fetches REAL live OHLCV bars from Binance (Crypto) or Yahoo Finance (Forex/Gold)
+   * Uses single-flight deduplication so concurrent requests share one upstream fetch.
    */
   public async getLiveCandles(symbol: string, timeframe: string): Promise<HistoricalDataset> {
     const sym = symbol.toUpperCase();
@@ -188,9 +191,27 @@ export class HistoricalDataRepository {
       now - existing.fetchedAt < ttl &&
       existing.candles.length >= 30
     ) {
-      return this.buildDataset(sym, tf, existing.candles, existing.source);
+      return this.buildDataset(sym, tf, existing.candles, existing.source, existing.fetchedAt);
     }
 
+    const inFlight = this.inFlightFetches.get(key);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const promise = this.fetchLiveCandlesInternal(sym, tf, key, now).finally(() => {
+      this.inFlightFetches.delete(key);
+    });
+    this.inFlightFetches.set(key, promise);
+    return promise;
+  }
+
+  private async fetchLiveCandlesInternal(
+    sym: string,
+    tf: string,
+    key: string,
+    now: number
+  ): Promise<HistoricalDataset> {
     if (!process.env.VITEST) {
       // 1. Binance Real Klines for Crypto
       const binanceSym = BINANCE_SYMBOLS[sym];
@@ -218,7 +239,7 @@ export class HistoricalDataRepository {
               const val = this.validateDataset(candles);
               if (val.isValid) {
                 this.cache.set(key, { candles, fetchedAt: now, source: 'BINANCE_LIVE_OHLCV' });
-                return this.buildDataset(sym, tf, candles, 'BINANCE_LIVE_OHLCV');
+                return this.buildDataset(sym, tf, candles, 'BINANCE_LIVE_OHLCV', now);
               }
             }
           }
@@ -298,7 +319,7 @@ export class HistoricalDataRepository {
             const val = this.validateDataset(sliced);
             if (val.isValid) {
               this.cache.set(key, { candles: sliced, fetchedAt: now, source: 'YAHOO_FINANCE_OHLCV' });
-              return this.buildDataset(sym, tf, sliced, 'YAHOO_FINANCE_OHLCV');
+              return this.buildDataset(sym, tf, sliced, 'YAHOO_FINANCE_OHLCV', now);
             }
           }
         } catch {
@@ -314,7 +335,8 @@ export class HistoricalDataRepository {
     symbol: string,
     timeframe: string,
     candles: Candle[],
-    source?: HistoricalDataset['source']
+    source?: HistoricalDataset['source'],
+    fetchedAt?: number
   ): HistoricalDataset {
     const validation = this.validateDataset(candles);
     return {
@@ -326,6 +348,7 @@ export class HistoricalDataRepository {
       barCount: candles.length,
       isValid: validation.isValid,
       validationError: validation.error,
+      fetchedAt,
       source,
     };
   }
@@ -376,7 +399,7 @@ export class HistoricalDataRepository {
       this.cache.set(key, entry);
     }
 
-    return this.buildDataset(sym, tf, entry.candles, entry.source);
+    return this.buildDataset(sym, tf, entry.candles, entry.source, entry.fetchedAt);
   }
 
   /**

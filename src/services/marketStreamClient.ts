@@ -18,16 +18,16 @@ export interface MarketStreamCallbacks {
   onStatusChange: (status: 'CONNECTED' | 'RECONNECTING' | 'ERROR', transport: MarketTransportKind) => void;
 }
 
-const WS_HANDSHAKE_TIMEOUT_MS = 3500;
-const SSE_HANDSHAKE_TIMEOUT_MS = 4500;
+const WS_HANDSHAKE_TIMEOUT_MS = 2800;
+const SSE_HANDSHAKE_TIMEOUT_MS = 4000;
 const SSE_SILENT_WATCHDOG_MS = 20000;
 const WS_PROBE_FROM_FALLBACK_MS = 25000;
 
 /**
  * Single-Connection Centralized Frontend Market Stream Client
  * Transport degradation ladder:
- *   1. Native WebSocket `/ws/market?mode=...` (with handshake timeout + heartbeat watchdog)
- *   2. Automatic SSE fallback `/api/market/stream?mode=...` (with handshake timeout + idle watchdog)
+ *   1. Native WebSocket `/ws/market?mode=...` (with handshake timeout + immediate RTT ping + heartbeat watchdog)
+ *   2. Automatic SSE fallback `/api/market/stream?mode=...` (with handshake timeout + handshake RTT + idle watchdog)
  *   3. Controlled Polling transport mode (with periodic WS upgrade probe)
  */
 export class MarketStreamClient {
@@ -79,6 +79,12 @@ export class MarketStreamClient {
   public ensureConnected() {
     if (this.disposed) return;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.lastPingSentAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        this.ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      } catch {
+        // fallback to reconnect if send throws
+      }
       return;
     }
     if (this.es && this.es.readyState === EventSource.OPEN && this.transport === 'SSE') {
@@ -176,8 +182,8 @@ export class MarketStreamClient {
     }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.retryCount = Math.min(this.retryCount + 1, 6);
-    const base = Math.min(15000, 800 * Math.pow(2, this.retryCount - 1));
-    const jitter = Math.floor(Math.random() * 450);
+    const base = Math.min(15000, 600 * Math.pow(2, this.retryCount - 1));
+    const jitter = Math.floor(Math.random() * 350);
     this.reconnectTimer = setTimeout(() => {
       this.connect();
     }, base + jitter);
@@ -223,17 +229,20 @@ export class MarketStreamClient {
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws/market?mode=${this.mode}`;
+      const connectStartedPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
       let handledClose = false;
       let opened = false;
+      let firstSnapshotRttSent = false;
 
       const onDrop = () => {
         if (handledClose || this.disposed) return;
         handledClose = true;
         this.wsFailures++;
         this.teardownConnections();
-        if (this.wsFailures >= 2 && typeof EventSource !== 'undefined') {
+        // Fast-fail directly to SSE if the initial WS handshake couldn't complete (common on strict mobile proxies)
+        if ((!opened || this.wsFailures >= 2) && typeof EventSource !== 'undefined') {
           this.connectSSE();
           return;
         }
@@ -262,6 +271,14 @@ export class MarketStreamClient {
         this.transport = 'WEBSOCKET';
         this.callbacks.onStatusChange('CONNECTED', 'WEBSOCKET');
 
+        // Measure genuine WS RTT immediately instead of leaving latency at 0ms for 10 seconds
+        try {
+          this.lastPingSentAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        } catch {
+          // ignore
+        }
+
         this.heartbeatTimer = setInterval(() => {
           if (this.disposed || ws.readyState !== WebSocket.OPEN) return;
           if (Date.now() - this.lastMessageAt > 25000) {
@@ -282,13 +299,18 @@ export class MarketStreamClient {
         try {
           const msg = JSON.parse(String(event.data));
           if (!msg || typeof msg !== 'object') return;
+          const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
           if (msg.type === 'pong') {
-            const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
             const rtt = this.lastPingSentAt > 0 ? Math.max(1, Math.round(nowPerf - this.lastPingSentAt)) : undefined;
             this.callbacks.onData({ timestamp: msg.serverTs || Date.now() }, rtt);
             return;
           }
-          this.callbacks.onData(msg);
+          let initialRtt: number | undefined;
+          if (!firstSnapshotRttSent) {
+            firstSnapshotRttSent = true;
+            initialRtt = Math.max(1, Math.round(nowPerf - connectStartedPerf));
+          }
+          this.callbacks.onData(msg, initialRtt);
         } catch {
           // ignore malformed frame
         }
@@ -305,17 +327,19 @@ export class MarketStreamClient {
   private connectSSE() {
     this.teardownConnections();
     try {
+      const sseConnectStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const es = new EventSource(`/api/market/stream?mode=${this.mode}`);
       this.es = es;
       let opened = false;
       let handledDrop = false;
+      let firstEventRttReported = false;
 
       const onSseDrop = () => {
         if (handledDrop || this.disposed) return;
         handledDrop = true;
         this.sseFailures++;
         this.teardownConnections();
-        if (this.sseFailures >= 2) {
+        if (!opened || this.sseFailures >= 2) {
           this.activatePollingFallback();
           return;
         }
@@ -341,7 +365,13 @@ export class MarketStreamClient {
         }
         try {
           const data = JSON.parse(e.data);
-          this.callbacks.onData(data);
+          let rttMs: number | undefined;
+          if (!firstEventRttReported) {
+            firstEventRttReported = true;
+            const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            rttMs = Math.max(1, Math.round(nowPerf - sseConnectStartedAt));
+          }
+          this.callbacks.onData(data, rttMs);
         } catch {
           // ignore
         }

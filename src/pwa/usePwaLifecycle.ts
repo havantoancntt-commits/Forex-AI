@@ -11,16 +11,36 @@ export interface PwaLifecycleState {
   offlineReady: boolean;
   pwaVersion: string;
   lastResumeAt: number;
+  effectiveConnectionType: string | null;
   applyUpdate: () => Promise<void>;
   dismissUpdate: () => void;
 }
 
 export const PWA_APP_VERSION = '3.1.0-QUANTUM';
 
+interface NetworkInformationLike extends EventTarget {
+  effectiveType?: string;
+  downlink?: number;
+  addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+  removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+}
+
+function getNetworkConnection(): NetworkInformationLike | null {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as unknown as {
+    connection?: NetworkInformationLike;
+    mozConnection?: NetworkInformationLike;
+    webkitConnection?: NetworkInformationLike;
+  };
+  return nav.connection || nav.mozConnection || nav.webkitConnection || null;
+}
+
 /**
  * Institutional PWA Lifecycle & Android Foreground/Network Recovery Hook
- * Safely registers the Service Worker without timer leaks or mid-trade force reloads,
- * and routes foreground/network wakeups through the centralized RecoveryCoordinator.
+ * - Safely registers the Service Worker without timer leaks or mid-trade force reloads
+ * - Proactively checks for SW updates on foreground resume / network recovery (throttled)
+ * - Detects Android Wi-Fi <-> 4G/5G handoffs via Network Information API (`navigator.connection`)
+ * - Routes foreground/network wakeups through the centralized RecoveryCoordinator
  */
 export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => void): PwaLifecycleState {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -30,13 +50,29 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
   const [needRefresh, setNeedRefresh] = useState<boolean>(false);
   const [offlineReady, setOfflineReady] = useState<boolean>(false);
   const [lastResumeAt, setLastResumeAt] = useState<number>(Date.now());
+  const [effectiveConnectionType, setEffectiveConnectionType] = useState<string | null>(() => {
+    const conn = getNetworkConnection();
+    return conn?.effectiveType || null;
+  });
+
   const updateSwFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const swUpdateIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastSwCheckAtRef = useRef<number>(0);
   const resumeCallbackRef = useRef(onResumeOrRecover);
 
   useEffect(() => {
     resumeCallbackRef.current = onResumeOrRecover;
   }, [onResumeOrRecover]);
+
+  const checkForSwUpdate = useCallback(() => {
+    const reg = swRegistrationRef.current;
+    if (!reg || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    const now = Date.now();
+    if (now - lastSwCheckAtRef.current < 60_000) return;
+    lastSwCheckAtRef.current = now;
+    reg.update().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -54,17 +90,20 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
             setSwStatus('OFFLINE_READY');
           },
           onRegisteredSW(_swUrl, registration) {
+            swRegistrationRef.current = registration || null;
             setSwStatus(prev => (prev === 'IDLE' ? 'REGISTERED' : prev));
             if (swUpdateIntervalRef.current) {
               clearInterval(swUpdateIntervalRef.current);
               swUpdateIntervalRef.current = null;
             }
             if (registration) {
+              lastSwCheckAtRef.current = Date.now();
               swUpdateIntervalRef.current = setInterval(() => {
                 if (navigator.onLine) {
+                  lastSwCheckAtRef.current = Date.now();
                   registration.update().catch(() => {});
                 }
-              }, 30 * 60 * 1000);
+              }, 10 * 60 * 1000);
             }
           },
           onRegisterError() {
@@ -92,6 +131,7 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
 
     const triggerRecover = (reason: RecoveryReason) => {
       setLastResumeAt(Date.now());
+      checkForSwUpdate();
       if (resumeCallbackRef.current) {
         resumeCallbackRef.current(reason);
       } else {
@@ -120,11 +160,21 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
       }
     };
 
+    const conn = getNetworkConnection();
+    const handleConnectionChange = () => {
+      const nextType = conn?.effectiveType || null;
+      setEffectiveConnectionType(nextType);
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        triggerRecover('network_change');
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('focus', handleFocus);
     window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    conn?.addEventListener('change', handleConnectionChange);
 
     return () => {
       window.removeEventListener('online', handleOnline);
@@ -132,8 +182,9 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      conn?.removeEventListener('change', handleConnectionChange);
     };
-  }, []);
+  }, [checkForSwUpdate]);
 
   const applyUpdate = useCallback(async () => {
     if (updateSwFnRef.current) {
@@ -154,6 +205,7 @@ export function usePwaLifecycle(onResumeOrRecover?: (reason: RecoveryReason) => 
     offlineReady,
     pwaVersion: PWA_APP_VERSION,
     lastResumeAt,
+    effectiveConnectionType,
     applyUpdate,
     dismissUpdate,
   };
