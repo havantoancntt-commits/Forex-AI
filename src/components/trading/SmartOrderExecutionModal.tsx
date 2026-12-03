@@ -207,19 +207,39 @@ export const SmartOrderExecutionModal: React.FC<SmartOrderExecutionModalProps> =
     return parseFloat(Math.max(pipSize, p).toFixed(digits));
   }, [currentLivePrice, tpPips, pipSize, digits, orderType, isEditingTpPrice, tpPriceInput]);
 
-  // Multi-target scaling prices (SMC Logic)
+  // Multi-target scaling prices (synchronized with signalService 1.65R / 2.65R / 3.85R or exact sourceSignal ratios)
   const multiTpTargets = useMemo(() => {
     if (currentLivePrice <= 0) return { tp1: 0, tp2: 0, tp3: 0 };
-    const tp1Dist = slPips * 1.5 * pipSize;
-    const tp2Dist = slPips * 2.5 * pipSize;
-    const tp3Dist = slPips * 4.0 * pipSize;
+    const slDist = Math.max(pipSize, slPips * pipSize);
+    let r1 = 1.65;
+    let r2 = 2.65;
+    let r3 = 3.85;
+
+    if (
+      sourceSignal &&
+      sourceSignal.symbol === activeSymbol &&
+      sourceSignal.action === orderType &&
+      sourceSignal.entryZone?.optimal > 0 &&
+      sourceSignal.stopLoss > 0
+    ) {
+      const sigSlDist = Math.abs(sourceSignal.entryZone.optimal - sourceSignal.stopLoss);
+      if (sigSlDist > 0) {
+        if (sourceSignal.takeProfit1 > 0) r1 = Math.max(1.5, Math.abs(sourceSignal.takeProfit1 - sourceSignal.entryZone.optimal) / sigSlDist);
+        if (sourceSignal.takeProfit2 > 0) r2 = Math.max(r1 + 0.5, Math.abs(sourceSignal.takeProfit2 - sourceSignal.entryZone.optimal) / sigSlDist);
+        if (sourceSignal.takeProfit3 > 0) r3 = Math.max(r2 + 0.5, Math.abs(sourceSignal.takeProfit3 - sourceSignal.entryZone.optimal) / sigSlDist);
+      }
+    }
+
+    const tp1Dist = slDist * r1;
+    const tp2Dist = slDist * r2;
+    const tp3Dist = slDist * r3;
 
     return {
       tp1: parseFloat((orderType === 'BUY' ? currentLivePrice + tp1Dist : currentLivePrice - tp1Dist).toFixed(digits)),
       tp2: parseFloat((orderType === 'BUY' ? currentLivePrice + tp2Dist : currentLivePrice - tp2Dist).toFixed(digits)),
       tp3: parseFloat((orderType === 'BUY' ? currentLivePrice + tp3Dist : currentLivePrice - tp3Dist).toFixed(digits)),
     };
-  }, [slPips, pipSize, digits, orderType, currentLivePrice]);
+  }, [slPips, pipSize, digits, orderType, currentLivePrice, sourceSignal, activeSymbol]);
 
   // Auto calculate lot size from Risk Sizing Mode using floor rounding so risk never overshoots
   useEffect(() => {

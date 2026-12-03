@@ -19,6 +19,7 @@ import {
   BackupStatus,
   SmartDeleteOptions,
   SmartDeleteFilterType,
+  AutoTradeConfig,
 } from '../types/trading';
 import {
   FullBackupPayload,
@@ -37,7 +38,7 @@ import {
   getCachedLocaleDict,
   loadLocaleDict,
 } from '../i18n/translations';
-import { getPipValuePerLotUSD } from '../utils/tradingMath';
+import { getPipValuePerLotUSD, calculateSafeRiskLotSize, getContractSpec } from '../utils/tradingMath';
 import { usePwaLifecycle, PwaLifecycleState } from '../pwa/usePwaLifecycle';
 import { pwaRecoveryCoordinator, RecoveryReason } from '../pwa/recoveryCoordinator';
 import { MarketStreamClient, MarketTransportKind } from '../services/marketStreamClient';
@@ -123,6 +124,8 @@ interface TradingContextType {
   systemHealth: SystemHealth;
   executionMode: ExecutionMode;
   setExecutionMode: (mode: ExecutionMode) => void;
+  autoTradeConfig: AutoTradeConfig;
+  updateAutoTradeConfig: (patch: Partial<AutoTradeConfig>) => void;
   accountMode: AccountMode;
   setAccountMode: (mode: AccountMode, confirmed?: boolean) => void;
   economicNews: EconomicNewsEvent[];
@@ -164,6 +167,51 @@ interface TradingContextType {
   highQualitySignalsCount: number;
   recentAuditLogs: { id: string; time: string; message: string; type: 'info' | 'warn' | 'success' | 'danger' }[];
   addAuditLog: (message: string, type?: 'info' | 'warn' | 'success' | 'danger') => void;
+}
+
+const DEFAULT_AUTOTRADE_CONFIG: AutoTradeConfig = {
+  minScoreThreshold: 80,
+  autoTrailingStop: true,
+  autoBreakEven: true,
+  maxConcurrentAutoPositions: 3,
+  cooldownMinutesPerSymbol: 30,
+  activeSessions: {
+    London: true,
+    NewYork: true,
+    Tokyo: false,
+    Sydney: false,
+  },
+  activePairs: {
+    EURUSD: true,
+    GBPUSD: true,
+    USDJPY: true,
+    XAUUSD: true,
+    AUDUSD: true,
+    USDCAD: true,
+    BTCUSD: false,
+    ETHUSD: false,
+  },
+  enabledStrategies: {
+    'smc-orderflow': true,
+    'mtf-trend': true,
+    'liquidity-fvg': true,
+    'asian-breakout': false,
+  },
+};
+
+function isSessionPermittedForAutoTrade(activeSessions: Record<string, boolean>, symbol: string): boolean {
+  if (symbol === 'BTCUSD' || symbol === 'ETHUSD') return true;
+  const utcHour = new Date().getUTCHours();
+  const londonOpen = utcHour >= 7 && utcHour < 17;
+  const nyOpen = utcHour >= 12 && utcHour < 22;
+  const tokyoOpen = utcHour >= 0 && utcHour < 9;
+  const sydneyOpen = utcHour >= 21 || utcHour < 6;
+  return Boolean(
+    (activeSessions.London && londonOpen) ||
+      (activeSessions.NewYork && nyOpen) ||
+      (activeSessions.Tokyo && tokyoOpen) ||
+      (activeSessions.Sydney && sydneyOpen)
+  );
 }
 
 const defaultRiskSettings: RiskSettings = {
@@ -668,6 +716,9 @@ function normalizeSignalItem(s: any): AISignal {
     strategyName: s.strategyName || s.strategy || 'Quantitative Multi-Factor Engine',
     riskCheckPassed: s.riskCheckPassed ?? true,
     riskCheckDetails: Array.isArray(s.riskCheckDetails) ? s.riskCheckDetails : [],
+    ohlcvSource: typeof s.ohlcvSource === 'string' ? s.ohlcvSource : undefined,
+    backtestWinRate: typeof s.backtestWinRate === 'number' ? s.backtestWinRate : undefined,
+    backtestProfitFactor: typeof s.backtestProfitFactor === 'number' ? s.backtestProfitFactor : undefined,
   };
 }
 
@@ -890,6 +941,24 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   });
   const [systemHealth, setSystemHealth] = useState<SystemHealth>(defaultHealth);
   const [executionMode, setExecutionModeState] = useState<ExecutionMode>('manual');
+  const [autoTradeConfig, setAutoTradeConfig] = useState<AutoTradeConfig>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('forexai_autotrade_config');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return {
+            ...DEFAULT_AUTOTRADE_CONFIG,
+            ...parsed,
+            activeSessions: { ...DEFAULT_AUTOTRADE_CONFIG.activeSessions, ...(parsed.activeSessions || {}) },
+            activePairs: { ...DEFAULT_AUTOTRADE_CONFIG.activePairs, ...(parsed.activePairs || {}) },
+            enabledStrategies: { ...DEFAULT_AUTOTRADE_CONFIG.enabledStrategies, ...(parsed.enabledStrategies || {}) },
+          };
+        }
+      } catch {}
+    }
+    return DEFAULT_AUTOTRADE_CONFIG;
+  });
   const [accountMode, setAccountModeState] = useState<AccountMode>('paper');
   const [economicNews, setEconomicNews] = useState<EconomicNewsEvent[]>([]);
   const [journalLogs, setJournalLogs] = useState<JournalEntry[]>(() => {
@@ -951,6 +1020,9 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const latestSignalsRef = useRef<AISignal[]>([]);
   const streamClientRef = useRef<MarketStreamClient | null>(null);
   const accountModeRef = useRef<AccountMode>(accountMode);
+  const autoExecInFlightRef = useRef<boolean>(false);
+  const autoExecutedSignalIdsRef = useRef<Set<string>>(new Set());
+  const lastAutoTradeAtRef = useRef<Record<string, number>>({});
   const prevSignalsSigRef = useRef<string>('');
   const prevStrengthsSigRef = useRef<string>('');
   const prevSessionsSigRef = useRef<string>('');
@@ -1063,7 +1135,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // 2. Signals Diffing
       if (unifiedRes.signals && Array.isArray(unifiedRes.signals)) {
         const sigSignature = unifiedRes.signals
-          .map((s: any) => `${s.id}:${s.confidenceScore || s.confluenceScore}:${s.status}`)
+          .map((s: any) => `${s.id}:${s.action}:${s.confidenceScore || s.confluenceScore}:${s.status}:${s.stopLoss}:${s.takeProfit1}`)
           .join('|');
         if (sigSignature !== prevSignalsSigRef.current) {
           prevSignalsSigRef.current = sigSignature;
@@ -1948,6 +2020,24 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addAuditLog(`Execution mode switched to ${mode.toUpperCase()}`, 'info');
   };
 
+  const updateAutoTradeConfig = useCallback((patch: Partial<AutoTradeConfig>) => {
+    setAutoTradeConfig(prev => {
+      const next: AutoTradeConfig = {
+        ...prev,
+        ...patch,
+        activeSessions: patch.activeSessions ? { ...prev.activeSessions, ...patch.activeSessions } : prev.activeSessions,
+        activePairs: patch.activePairs ? { ...prev.activePairs, ...patch.activePairs } : prev.activePairs,
+        enabledStrategies: patch.enabledStrategies ? { ...prev.enabledStrategies, ...patch.enabledStrategies } : prev.enabledStrategies,
+      };
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('forexai_autotrade_config', JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
+  }, []);
+
   const setAccountMode = (mode: AccountMode, confirmed = false) => {
     if (mode === 'live' && !confirmed) {
       setIsLiveConfirmModalOpen(true);
@@ -1957,6 +2047,118 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSystemHealth(prev => ({ ...prev, accountMode: mode }));
     addAuditLog(`Account mode set to ${mode.toUpperCase()}`, 'info');
   };
+
+  // Autonomous Full-Auto Execution Loop (Fail-Closed: strict threshold, session filter, whitelist, cooldown, R:R & LIVE authoritativeness)
+  const executeOrderDetailedRef = useRef(executeOrderDetailed);
+  useEffect(() => {
+    executeOrderDetailedRef.current = executeOrderDetailed;
+  });
+
+  useEffect(() => {
+    if (executionMode !== 'full-auto') return;
+    if (riskSettings.isTradingHalted) return;
+    if (!pwaLifecycle.isOnline) return;
+    if (autoExecInFlightRef.current) return;
+    if (marketSessions && marketSessions.isMarketOpen === false) return;
+
+    const maxAllowedPositions = Math.min(
+      riskSettings.maxOpenPositions,
+      Math.max(1, autoTradeConfig.maxConcurrentAutoPositions)
+    );
+    if (positions.length >= maxAllowedPositions) return;
+
+    const enabledStratCount = Object.values(autoTradeConfig.enabledStrategies).filter(Boolean).length;
+    if (enabledStratCount === 0) return;
+
+    const now = Date.now();
+    const cooldownMs = Math.max(5, autoTradeConfig.cooldownMinutesPerSymbol) * 60_000;
+    const candidates = signals
+      .filter(sig => {
+        if (sig.action !== 'BUY' && sig.action !== 'SELL') return false;
+        if (!sig.riskCheckPassed) return false;
+        if ((sig.confidenceScore ?? 0) < autoTradeConfig.minScoreThreshold) return false;
+        if (!autoTradeConfig.activePairs[sig.symbol]) return false;
+        if (!isSessionPermittedForAutoTrade(autoTradeConfig.activeSessions, sig.symbol)) return false;
+        if (autoExecutedSignalIdsRef.current.has(sig.id)) return false;
+        if (positions.some(p => p.symbol === sig.symbol)) return false;
+        if (now - (lastAutoTradeAtRef.current[sig.symbol] || 0) < cooldownMs) return false;
+        if ((sig.riskRewardRatio || 0) < 1.5 || sig.stopLossPips < 5) return false;
+
+        const q = quotes.find(item => item.symbol === sig.symbol);
+        if (!q || q.bid <= 0 || q.ask <= 0) return false;
+        if (q.spreadPips > riskSettings.maxSpreadPipsAllowed) return false;
+        if (accountMode === 'live' && (!q.isAuthoritativeExecutionPrice || q.feedStatus !== 'LIVE')) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.confidenceScore ?? 0) - (a.confidenceScore ?? 0));
+
+    const best = candidates[0];
+    if (!best) return;
+
+    const spec = getContractSpec(best.symbol);
+    const pipVal = getPipValuePerLotUSD(best.symbol, quotes);
+    const targetRiskUsd = Math.max(10, account.balance * ((riskSettings.riskPerTradePercent || 0.5) / 100));
+    const safeLots = calculateSafeRiskLotSize(
+      targetRiskUsd,
+      Math.max(5, best.stopLossPips),
+      pipVal,
+      spec.minLot,
+      Math.min(5.0, spec.maxLot),
+      spec.lotStep
+    );
+
+    autoExecInFlightRef.current = true;
+    autoExecutedSignalIdsRef.current.add(best.id);
+
+    executeOrderDetailedRef
+      .current({
+        symbol: best.symbol,
+        type: best.action as 'BUY' | 'SELL',
+        lots: safeLots,
+        orderType: 'MARKET',
+        stopLoss: best.stopLoss,
+        takeProfit: best.takeProfit1,
+        takeProfit2: best.takeProfit2,
+        takeProfit3: best.takeProfit3,
+        trailingStopActive: autoTradeConfig.autoTrailingStop,
+        trailingStopPips: best.trailingStopTriggerPips || Math.max(10, Math.round(best.stopLossPips * 0.85)),
+        strategyName: `[Full-Auto] ${best.strategyName}`,
+        signalId: best.id,
+        idempotencyKey: `AUTO-${best.id}`,
+      })
+      .then(res => {
+        if (res.success) {
+          lastAutoTradeAtRef.current[best.symbol] = Date.now();
+          addAuditLog(
+            `[Full-Auto Engine] Đã khớp ${best.action} ${safeLots} ${best.symbol} (${best.confidenceScore}/100, TP1 ${best.takeProfit1}, TP2 ${best.takeProfit2})`,
+            'success'
+          );
+        } else if (res.unknownExecution) {
+          lastAutoTradeAtRef.current[best.symbol] = Date.now();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        autoExecInFlightRef.current = false;
+      });
+  }, [
+    executionMode,
+    accountMode,
+    riskSettings.isTradingHalted,
+    riskSettings.maxOpenPositions,
+    riskSettings.maxSpreadPipsAllowed,
+    riskSettings.riskPerTradePercent,
+    pwaLifecycle.isOnline,
+    marketSessions,
+    autoTradeConfig,
+    signals,
+    quotes,
+    positions,
+    account.balance,
+    addAuditLog,
+  ]);
 
   // Fetch Snapshots List from Cloud
   const fetchSnapshotsList = useCallback(async () => {
@@ -2589,6 +2791,8 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       systemHealth,
       executionMode,
       setExecutionMode,
+      autoTradeConfig,
+      updateAutoTradeConfig,
       accountMode,
       setAccountMode,
       economicNews,
@@ -2667,6 +2871,8 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updateRiskSettings,
       systemHealth,
       executionMode,
+      autoTradeConfig,
+      updateAutoTradeConfig,
       accountMode,
       economicNews,
       journalLogs,

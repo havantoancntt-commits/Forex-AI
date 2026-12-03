@@ -53,6 +53,9 @@ const YAHOO_INTERVAL_MAP: Record<string, { interval: string; range: string }> = 
   W1: { interval: '1wk', range: '5y' },
 };
 
+const CORE_SIGNAL_SYMBOLS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'BTCUSD', 'ETHUSD'];
+const CORE_SIGNAL_TIMEFRAMES = ['H1', 'H4', 'M15'];
+
 /**
  * Institutional Historical & Live Market Data Repository
  * Fetches REAL chronological OHLCV bars from Binance Spot & Yahoo Finance,
@@ -61,9 +64,14 @@ const YAHOO_INTERVAL_MAP: Record<string, { interval: string; range: string }> = 
 export class HistoricalDataRepository {
   private cache = new Map<string, { candles: Candle[]; fetchedAt: number; source: HistoricalDataset['source'] }>();
   private inFlightFetches = new Map<string, Promise<HistoricalDataset>>();
+  private warmupInFlight: Promise<void> | null = null;
+  private syncTimer: NodeJS.Timeout | null = null;
 
   constructor() {
     this.seedDefaultHistoricalDatasets();
+    if (!process.env.VITEST) {
+      this.startBackgroundSync();
+    }
   }
 
   /**
@@ -427,6 +435,98 @@ export class HistoricalDataRepository {
     const key = `${symbol.toUpperCase()}_${timeframe.toUpperCase()}`;
     this.cache.set(key, { candles, fetchedAt: Date.now(), source: 'YAHOO_FINANCE_OHLCV' });
     return { success: true };
+  }
+
+  public needsWarmup(symbol?: string, timeframe = 'H1'): boolean {
+    if (symbol) {
+      const entry = this.cache.get(`${canonicalSymbolKey(symbol)}_${timeframe.toUpperCase()}`);
+      return !entry || entry.source === 'OFFLINE_SYNTHETIC_FALLBACK';
+    }
+    return CORE_SIGNAL_SYMBOLS.some(sym => {
+      const entry = this.cache.get(`${sym}_H1`);
+      return !entry || entry.source === 'OFFLINE_SYNTHETIC_FALLBACK';
+    });
+  }
+
+  public getSyncStatus(): {
+    liveCount: number;
+    fallbackCount: number;
+    totalCoreDatasets: number;
+    inProgress: boolean;
+  } {
+    let liveCount = 0;
+    let fallbackCount = 0;
+    for (const sym of CORE_SIGNAL_SYMBOLS) {
+      for (const tf of CORE_SIGNAL_TIMEFRAMES) {
+        const entry = this.cache.get(`${sym}_${tf}`);
+        if (entry && entry.source !== 'OFFLINE_SYNTHETIC_FALLBACK') {
+          liveCount++;
+        } else {
+          fallbackCount++;
+        }
+      }
+    }
+    return {
+      liveCount,
+      fallbackCount,
+      totalCoreDatasets: CORE_SIGNAL_SYMBOLS.length * CORE_SIGNAL_TIMEFRAMES.length,
+      inProgress: Boolean(this.warmupInFlight),
+    };
+  }
+
+  public async warmUpCoreDatasets(): Promise<void> {
+    if (process.env.VITEST) return;
+    if (this.warmupInFlight) {
+      return this.warmupInFlight;
+    }
+
+    this.warmupInFlight = (async () => {
+      // Prioritize H1 first so signals & structure align immediately, then H4 and M15
+      const tasks: Array<{ symbol: string; timeframe: string }> = [];
+      for (const tf of CORE_SIGNAL_TIMEFRAMES) {
+        for (const sym of CORE_SIGNAL_SYMBOLS) {
+          tasks.push({ symbol: sym, timeframe: tf });
+        }
+      }
+
+      const maxConcurrency = 3;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < tasks.length) {
+          const item = tasks[cursor++];
+          if (!item) break;
+          await this.getLiveCandles(item.symbol, item.timeframe).catch(() => null);
+        }
+      };
+
+      await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
+    })().finally(() => {
+      this.warmupInFlight = null;
+    });
+
+    return this.warmupInFlight;
+  }
+
+  public startBackgroundSync() {
+    if (process.env.VITEST || this.syncTimer) return;
+    // Trigger immediate async warmup without blocking constructor
+    const bootTimer = setTimeout(() => {
+      this.warmUpCoreDatasets().catch(() => {});
+    }, 150);
+    bootTimer.unref?.();
+
+    // Refresh core OHLCV bars every 55s with bounded concurrency
+    this.syncTimer = setInterval(() => {
+      this.warmUpCoreDatasets().catch(() => {});
+    }, 55_000);
+    this.syncTimer.unref?.();
+  }
+
+  public stopBackgroundSync() {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
   }
 }
 

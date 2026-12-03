@@ -43,13 +43,19 @@ describe('Real Data Engines, Signals, Candles & Position Modification Tests', ()
     const demoSignals = signalService.generateSignals('DEMO');
     expect(demoSignals.length).toBeGreaterThan(0);
 
+    expect(demoSignals.some(s => s.action === 'BUY' || s.action === 'SELL')).toBe(true);
+
     for (const sig of demoSignals) {
-      expect(['BUY', 'SELL']).toContain(sig.action);
-      expect(sig.confidenceScore).toBeGreaterThanOrEqual(55);
-      expect(sig.confidenceScore).toBeLessThanOrEqual(98);
+      expect(['BUY', 'SELL', 'NO_TRADE']).toContain(sig.action);
+      if (sig.action === 'NO_TRADE') {
+        expect(sig.confidenceScore).toBeNull();
+      } else {
+        expect(sig.confidenceScore).toBeGreaterThanOrEqual(55);
+        expect(sig.confidenceScore).toBeLessThanOrEqual(98);
+      }
       expect(Number.isFinite(sig.stopLoss)).toBe(true);
       expect(Number.isFinite(sig.takeProfit1)).toBe(true);
-      expect(sig.scoreBreakdown.length).toBe(4);
+      expect(sig.scoreBreakdown.length).toBe(5);
     }
 
     // In VITEST, LIVE forex quotes start with mid === 0 -> signalService must never invent fake signals for them

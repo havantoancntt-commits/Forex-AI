@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { signalService } from '../domain/signals/signalService';
 import { analyzeMarketWithAI } from '../domain/ai/geminiAdvisor';
 import { marketDataProvider } from '../domain/market/marketDataProvider';
+import { historicalDataRepository } from '../domain/market/historicalDataRepository';
 import { authenticateUser, requireVipTier, AuthenticatedRequest } from '../middleware/auth';
 import { DataMode } from '../domain/market/types';
 
@@ -10,8 +11,14 @@ export const signalsRouter = Router();
 /**
  * GET /api/v1/signals
  */
-signalsRouter.get('/', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
+signalsRouter.get('/', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
   const mode: DataMode = req.isDemo ? 'DEMO' : 'LIVE';
+  if (historicalDataRepository.needsWarmup()) {
+    await Promise.race([
+      historicalDataRepository.warmUpCoreDatasets(),
+      new Promise<void>(resolve => setTimeout(resolve, 2500)),
+    ]).catch(() => {});
+  }
   const signals = signalService.generateSignals(mode);
   res.json({ signals, timestamp: Date.now() });
 });

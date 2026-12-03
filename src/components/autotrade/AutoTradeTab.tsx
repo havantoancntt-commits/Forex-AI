@@ -45,6 +45,8 @@ export const AutoTradeTab: React.FC = () => {
   const {
     executionMode,
     setExecutionMode,
+    autoTradeConfig,
+    updateAutoTradeConfig,
     accountMode,
     riskSettings,
     updateRiskSettings,
@@ -60,40 +62,22 @@ export const AutoTradeTab: React.FC = () => {
     t,
   } = useTrading();
 
-  // Local config states for Auto-Trading
-  const [minScoreThreshold, setMinScoreThreshold] = useState<number>(85);
-  const [autoTrailingStop, setAutoTrailingStop] = useState<boolean>(true);
-  const [autoBreakEven, setAutoBreakEven] = useState<boolean>(true);
+  const minScoreThreshold = autoTradeConfig.minScoreThreshold;
+  const autoTrailingStop = autoTradeConfig.autoTrailingStop;
+  const autoBreakEven = autoTradeConfig.autoBreakEven;
+  const activeSessions = autoTradeConfig.activeSessions;
+  const activePairs = autoTradeConfig.activePairs;
+
   const [newsFilterEnabled, setNewsFilterEnabled] = useState<boolean>(riskSettings.haltOnHighImpactNews);
   const [isSimulatingTest, setIsSimulatingTest] = useState<boolean>(false);
   const [testNotification, setTestNotification] = useState<string | null>(null);
 
-  // Active sessions filter state
-  const [activeSessions, setActiveSessions] = useState<{ [key: string]: boolean }>({
-    London: true,
-    NewYork: true,
-    Tokyo: false,
-    Sydney: false,
-  });
-
-  // Whitelisted pairs state
-  const [activePairs, setActivePairs] = useState<{ [key: string]: boolean }>({
-    EURUSD: true,
-    GBPUSD: true,
-    USDJPY: true,
-    XAUUSD: true,
-    AUDUSD: true,
-    USDCHF: false,
-  });
-
-  // AI Strategies list
-  const [strategies, setStrategies] = useState<StrategyToggle[]>([
+  const strategyMetaList: Omit<StrategyToggle, 'enabled'>[] = [
     {
       id: 'smc-orderflow',
       name: 'Institutional SMC & Order Flow',
       category: 'Smart Money Concepts',
       timeframe: 'M15 / H1',
-      enabled: true,
       color: '#00FF88',
     },
     {
@@ -101,7 +85,6 @@ export const AutoTradeTab: React.FC = () => {
       name: 'Multi-Timeframe Trend Confluence',
       category: 'Momentum & Flow',
       timeframe: 'H1 / H4 / D1',
-      enabled: true,
       color: '#00D2FF',
     },
     {
@@ -109,7 +92,6 @@ export const AutoTradeTab: React.FC = () => {
       name: 'Liquidity Sweep & FVG Reversal',
       category: 'Imbalance & Fair Value',
       timeframe: 'M5 / M15',
-      enabled: true,
       color: '#F27D26',
     },
     {
@@ -117,38 +99,40 @@ export const AutoTradeTab: React.FC = () => {
       name: 'London Open Range Breakout',
       category: 'Volatility Expansion',
       timeframe: 'M15 / H1',
-      enabled: false,
       color: '#A78BFA',
     },
-  ]);
+  ];
+
+  const strategies: StrategyToggle[] = strategyMetaList.map(s => ({
+    ...s,
+    enabled: Boolean(autoTradeConfig.enabledStrategies[s.id]),
+  }));
 
   const toggleStrategy = (id: string) => {
-    setStrategies(prev =>
-      prev.map(s => {
-        if (s.id === id) {
-          const next = !s.enabled;
-          addAuditLog(`Strategy ${s.name}: ${next ? 'ENABLED' : 'DISABLED'}`, next ? 'success' : 'warn');
-          return { ...s, enabled: next };
-        }
-        return s;
-      })
-    );
+    const target = strategyMetaList.find(s => s.id === id);
+    const next = !autoTradeConfig.enabledStrategies[id];
+    updateAutoTradeConfig({
+      enabledStrategies: { ...autoTradeConfig.enabledStrategies, [id]: next },
+    });
+    if (target) {
+      addAuditLog(`Strategy ${target.name}: ${next ? 'ENABLED' : 'DISABLED'}`, next ? 'success' : 'warn');
+    }
   };
 
   const toggleSession = (sess: string) => {
-    setActiveSessions(prev => {
-      const next = !prev[sess];
-      addAuditLog(`Trading session filter [${sess}]: ${next ? 'ACTIVE' : 'MUTED'}`, 'info');
-      return { ...prev, [sess]: next };
+    const next = !activeSessions[sess];
+    updateAutoTradeConfig({
+      activeSessions: { ...activeSessions, [sess]: next },
     });
+    addAuditLog(`Trading session filter [${sess}]: ${next ? 'ACTIVE' : 'MUTED'}`, 'info');
   };
 
   const togglePair = (symbol: string) => {
-    setActivePairs(prev => {
-      const next = !prev[symbol];
-      addAuditLog(`Asset whitelist [${symbol}]: ${next ? 'ALLOWED' : 'BLOCKED'}`, 'info');
-      return { ...prev, [symbol]: next };
+    const next = !activePairs[symbol];
+    updateAutoTradeConfig({
+      activePairs: { ...activePairs, [symbol]: next },
     });
+    addAuditLog(`Asset whitelist [${symbol}]: ${next ? 'ALLOWED' : 'BLOCKED'}`, 'info');
   };
 
   const isMasterActive = executionMode === 'full-auto' && !riskSettings.isTradingHalted;
@@ -633,7 +617,7 @@ export const AutoTradeTab: React.FC = () => {
               value={minScoreThreshold}
               onChange={e => {
                 const val = Number(e.target.value);
-                setMinScoreThreshold(val);
+                updateAutoTradeConfig({ minScoreThreshold: val });
                 addAuditLog(`Min confluence threshold set to ${val} pts`, 'info');
               }}
               className="w-full accent-[#00FF88] bg-white/10 h-2 rounded-lg cursor-pointer"
@@ -676,7 +660,7 @@ export const AutoTradeTab: React.FC = () => {
               type="checkbox"
               checked={autoTrailingStop}
               onChange={e => {
-                setAutoTrailingStop(e.target.checked);
+                updateAutoTradeConfig({ autoTrailingStop: e.target.checked });
                 addAuditLog(`Auto Trailing Stop: ${e.target.checked ? 'ON' : 'OFF'}`, 'info');
               }}
               className="mt-0.5 w-4 h-4 rounded text-[#00FF88] focus:ring-[#00FF88] bg-[#0A0B0D] border-white/20"
@@ -693,7 +677,7 @@ export const AutoTradeTab: React.FC = () => {
               type="checkbox"
               checked={autoBreakEven}
               onChange={e => {
-                setAutoBreakEven(e.target.checked);
+                updateAutoTradeConfig({ autoBreakEven: e.target.checked });
                 addAuditLog(`Auto Break-Even at 1R: ${e.target.checked ? 'ON' : 'OFF'}`, 'info');
               }}
               className="mt-0.5 w-4 h-4 rounded text-[#00FF88] focus:ring-[#00FF88] bg-[#0A0B0D] border-white/20"

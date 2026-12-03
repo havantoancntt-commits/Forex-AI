@@ -237,6 +237,20 @@ export interface AISignal {
   strategyName: string;
   riskCheckPassed: boolean;
   riskCheckDetails: string[];
+  ohlcvSource?: string;
+  backtestWinRate?: number;
+  backtestProfitFactor?: number;
+}
+
+export interface AutoTradeConfig {
+  minScoreThreshold: number;
+  autoTrailingStop: boolean;
+  autoBreakEven: boolean;
+  maxConcurrentAutoPositions: number;
+  cooldownMinutesPerSymbol: number;
+  activeSessions: Record<string, boolean>;
+  activePairs: Record<string, boolean>;
+  enabledStrategies: Record<string, boolean>;
 }
 
 export interface Position {

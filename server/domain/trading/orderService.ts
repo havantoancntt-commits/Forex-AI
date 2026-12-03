@@ -1042,9 +1042,11 @@ export class InstitutionalOrderService extends EventEmitter {
           error: `FX_CONVERSION_UNAVAILABLE: Cannot close LIVE ${pos.symbol} position because authoritative USD conversion rate is unavailable.`,
         };
       }
+      const ratio = pos.lots > 0 ? closingLots / pos.lots : 1;
+      const closedSwap = isPartial ? parseFloat((pos.swap * ratio).toFixed(2)) : pos.swap;
       const grossPnl = parseFloat((pipDelta * (pipVal / closingLots) * closingLots).toFixed(2));
       const closingCommission = parseFloat((-this.commissionPerLot * closingLots).toFixed(2));
-      const netPnl = parseFloat((grossPnl + closingCommission + pos.swap).toFixed(2));
+      const netPnl = parseFloat((grossPnl + closingCommission + closedSwap).toFixed(2));
 
       const durationMs = Date.now() - pos.openTime;
       const durationMins = Math.floor(durationMs / 60000);
@@ -1073,7 +1075,7 @@ export class InstitutionalOrderService extends EventEmitter {
         durationFormatted,
         lots: closingLots,
         commission: closingCommission,
-        swap: pos.swap,
+        swap: closedSwap,
         grossPnl,
         pnl: netPnl,
         pnlPips: parseFloat(pipDelta.toFixed(1)),
@@ -1204,6 +1206,8 @@ export class InstitutionalOrderService extends EventEmitter {
 
       if (isPartial) {
         pos.lots = parseFloat((pos.lots - closingLots).toFixed(2));
+        pos.swap = parseFloat((pos.swap - closedSwap).toFixed(2));
+        pos.commission = parseFloat((pos.commission * (1 - ratio)).toFixed(2));
         tradingDb.setOpenPositions(positions);
       } else {
         positions.splice(posIndex, 1);
@@ -1238,8 +1242,8 @@ export class InstitutionalOrderService extends EventEmitter {
     params: {
       stopLoss?: number;
       takeProfit?: number;
-      takeProfit2?: number;
-      takeProfit3?: number;
+      takeProfit2?: number | null;
+      takeProfit3?: number | null;
       isBreakEven?: boolean;
       trailingStopActive?: boolean;
       trailingStopPips?: number;
@@ -1319,8 +1323,10 @@ export class InstitutionalOrderService extends EventEmitter {
 
     pos.stopLoss = updatedStopLoss;
     pos.takeProfit = updatedTakeProfit;
-    if (params.takeProfit2 !== undefined) pos.takeProfit2 = Number(params.takeProfit2);
-    if (params.takeProfit3 !== undefined) pos.takeProfit3 = Number(params.takeProfit3);
+    if (params.takeProfit2 === null) pos.takeProfit2 = undefined;
+    else if (params.takeProfit2 !== undefined) pos.takeProfit2 = Number(params.takeProfit2);
+    if (params.takeProfit3 === null) pos.takeProfit3 = undefined;
+    else if (params.takeProfit3 !== undefined) pos.takeProfit3 = Number(params.takeProfit3);
     pos.isBreakEven = updatedBreakEven;
     pos.trailingStopActive = updatedTrailing;
     if (params.trailingStopPips !== undefined) pos.trailingStopPips = Number(params.trailingStopPips);
@@ -1382,6 +1388,10 @@ export class InstitutionalOrderService extends EventEmitter {
     monitor.unref?.();
   }
 
+  public async evaluateOpenPositionsNow(): Promise<void> {
+    await this.evaluateActivePositions();
+  }
+
   private async evaluateActivePositions() {
     const positions = tradingDb.getOpenPositions();
     if (positions.length === 0) return;
@@ -1424,10 +1434,59 @@ export class InstitutionalOrderService extends EventEmitter {
         }
       }
 
-      // Check Take Profit
+      // Check Take Profit (supports institutional multi-target TP1 50% partial close -> BE + trailing -> TP2/TP3)
       if (pos.takeProfit > 0) {
         const tpHit = pos.type === 'BUY' ? currentPrice >= pos.takeProfit : currentPrice <= pos.takeProfit;
         if (tpHit) {
+          const hasValidNextTarget =
+            typeof pos.takeProfit2 === 'number' &&
+            pos.takeProfit2 > 0 &&
+            (pos.type === 'BUY' ? pos.takeProfit2 > pos.takeProfit : pos.takeProfit2 < pos.takeProfit);
+          const minLot = config.minLot || 0.01;
+          const lotStep = config.lotStep || 0.01;
+          const halfSteps = Math.floor((pos.lots * 0.5) / lotStep);
+          const partialCloseLots = parseFloat((halfSteps * lotStep).toFixed(2));
+          const remainingLots = parseFloat((pos.lots - partialCloseLots).toFixed(2));
+
+          if (hasValidNextTarget && partialCloseLots >= minLot && remainingLots >= minLot) {
+            const nextTp1 = pos.takeProfit2!;
+            const nextTp2 =
+              typeof pos.takeProfit3 === 'number' && pos.takeProfit3 > 0 ? pos.takeProfit3 : null;
+            const trailPips =
+              pos.trailingStopPips && pos.trailingStopPips > 0
+                ? pos.trailingStopPips
+                : pos.stopLoss > 0
+                ? Math.max(10, Math.round(Math.abs(pos.openPrice - pos.stopLoss) * config.pipMultiplier))
+                : 15;
+
+            const partialRes = await this.closePosition(
+              pos.id,
+              partialCloseLots,
+              'Partial Take Profit (TP1) Triggered',
+              pos.userId,
+              true
+            );
+            if (partialRes.success) {
+              const bePrice = parseFloat(pos.openPrice.toFixed(config.digits));
+              await this.modifyPosition(
+                pos.id,
+                {
+                  stopLoss: bePrice,
+                  takeProfit: nextTp1,
+                  takeProfit2: nextTp2,
+                  takeProfit3: null,
+                  isBreakEven: true,
+                  trailingStopActive: true,
+                  trailingStopPips: trailPips,
+                },
+                pos.userId,
+                true
+              );
+            }
+            hasChanges = true;
+            continue;
+          }
+
           await this.closePosition(pos.id, undefined, 'Take Profit (TP) Triggered');
           hasChanges = true;
           continue;
@@ -1446,17 +1505,18 @@ export class InstitutionalOrderService extends EventEmitter {
         }
       }
 
-      // Dynamic Trailing Stop Engine
+      // Dynamic Trailing Stop Engine (step-filtered >= 1 pip improvement to prevent tick spam)
       if (pos.trailingStopActive && (pos.trailingStopPips || 0) > 0) {
         const trailDist = (pos.trailingStopPips || 15) / config.pipMultiplier;
+        const minStepDist = 1 / config.pipMultiplier;
         if (pos.type === 'BUY') {
           const candidateSL = parseFloat((currentPrice - trailDist).toFixed(config.digits));
-          if (candidateSL > pos.openPrice && candidateSL > pos.stopLoss) {
+          if (candidateSL > pos.openPrice && candidateSL >= pos.stopLoss + minStepDist) {
             await this.modifyPosition(pos.id, { stopLoss: candidateSL }, pos.userId, true);
           }
         } else {
           const candidateSL = parseFloat((currentPrice + trailDist).toFixed(config.digits));
-          if (candidateSL < pos.openPrice && (pos.stopLoss <= 0 || candidateSL < pos.stopLoss)) {
+          if (candidateSL < pos.openPrice && (pos.stopLoss <= 0 || candidateSL <= pos.stopLoss - minStepDist)) {
             await this.modifyPosition(pos.id, { stopLoss: candidateSL }, pos.userId, true);
           }
         }

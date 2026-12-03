@@ -99,6 +99,7 @@ export interface StrategyCycleReport {
   stopLoss: number;
   takeProfit: number;
   takeProfit2: number;
+  takeProfit3?: number;
   lots: number;
   riskRewardRatio: number;
   backtestValidation: {
@@ -442,20 +443,30 @@ class MultiAgentStrategySyndicate {
       // STAGE 2: SMC & LIQUIDITY ARCHITECT
       // =========================================================================
       const bidAskRatio = quote.change24hPercent >= 0 ? 1.28 : 0.78;
+      const isSignalNoTrade = matchingSignal?.action === 'NO_TRADE';
       const smcAction: 'BUY' | 'SELL' =
         matchingSignal && matchingSignal.action !== 'NO_TRADE'
           ? matchingSignal.action
           : quote.change24hPercent >= 0
           ? 'BUY'
           : 'SELL';
-      const smcScore = matchingSignal?.confidenceScore ?? (Math.abs(quote.change24hPercent) > 0.15 ? 91 : 84);
+      const smcScore = isSignalNoTrade
+        ? 42
+        : matchingSignal?.confidenceScore ?? (Math.abs(quote.change24hPercent) > 0.15 ? 84 : 76);
       const smcStrategy = matchingSignal?.strategyName || 'Institutional SMC Liquidity Sweep & Order Block';
-      const smcVerdict: 'PASS' | 'WARN' | 'VETO' = smcScore >= 75 ? 'PASS' : 'WARN';
+      const smcVerdict: 'PASS' | 'WARN' | 'VETO' = isSignalNoTrade
+        ? 'VETO'
+        : smcScore >= 75
+        ? 'PASS'
+        : 'WARN';
 
-      const smcHeadline =
-        lang === 'vi'
-          ? `Cấu trúc ${smcAction} · Hợp lưu SMC ${smcScore}/100`
-          : `${smcAction} Structure · SMC Confluence ${smcScore}/100`;
+      const smcHeadline = isSignalNoTrade
+        ? lang === 'vi'
+          ? `Tín hiệu bị chặn (NO_TRADE) · Bộ lọc SMC/Quant bảo toàn vốn`
+          : `Setup Blocked (NO_TRADE) · Capital Preservation Filter`
+        : lang === 'vi'
+        ? `Cấu trúc ${smcAction} · Hợp lưu SMC ${smcScore}/100`
+        : `${smcAction} Structure · SMC Confluence ${smcScore}/100`;
       const smcDetail =
         matchingSignal?.aiReasoning ||
         (lang === 'vi'
@@ -463,7 +474,7 @@ class MultiAgentStrategySyndicate {
           : `${symbol} confirmed ${smcAction} Order Block & FVG alignment around ${quote.mid} with L2 order book ratio ${bidAskRatio}x.`);
 
       this.updateAgentState('SMC_ARCHITECT', {
-        status: 'APPROVED',
+        status: smcVerdict === 'VETO' ? 'VETOED' : 'APPROVED',
         confidence: smcScore,
         currentTask: lang === 'vi' ? `Định vị Order Block & FVG ${symbol}` : `Mapped Order Block & FVG on ${symbol}`,
         lastVerdict: smcVerdict,
@@ -510,8 +521,9 @@ class MultiAgentStrategySyndicate {
 
       const entryPrice = parseFloat((smcAction === 'BUY' ? quote.ask : quote.bid).toFixed(cfg.digits));
       const slDist = (cfg.typicalDailyRangePips * 0.24) / cfg.pipMultiplier;
-      const tp1Dist = slDist * 2.2;
-      const tp2Dist = slDist * 3.4;
+      const tp1Dist = slDist * 1.65;
+      const tp2Dist = slDist * 2.65;
+      const tp3Dist = slDist * 3.85;
 
       const stopLoss =
         matchingSignal?.stopLoss && matchingSignal.stopLoss > 0
@@ -525,6 +537,10 @@ class MultiAgentStrategySyndicate {
         matchingSignal?.takeProfit2 && matchingSignal.takeProfit2 > 0
           ? matchingSignal.takeProfit2
           : parseFloat((smcAction === 'BUY' ? entryPrice + tp2Dist : entryPrice - tp2Dist).toFixed(cfg.digits));
+      const takeProfit3 =
+        matchingSignal?.takeProfit3 && matchingSignal.takeProfit3 > 0
+          ? matchingSignal.takeProfit3
+          : parseFloat((smcAction === 'BUY' ? entryPrice + tp3Dist : entryPrice - tp3Dist).toFixed(cfg.digits));
 
       const actualSlDist = Math.abs(entryPrice - stopLoss);
       const actualTpDist = Math.abs(takeProfit - entryPrice);
@@ -839,8 +855,9 @@ Stage 5 Risk: ${riskDetail}`;
           stopLoss,
           takeProfit,
           takeProfit2,
+          takeProfit3,
           trailingStopActive: true,
-          trailingStopPips: 15,
+          trailingStopPips: matchingSignal?.trailingStopTriggerPips || 15,
           accountMode,
           strategyName: `[6-Agent Syndicate] ${smcStrategy}`,
           userId: params.userId,
@@ -924,6 +941,7 @@ Stage 5 Risk: ${riskDetail}`;
         stopLoss,
         takeProfit,
         takeProfit2,
+        takeProfit3,
         lots,
         riskRewardRatio,
         backtestValidation: {
@@ -975,6 +993,7 @@ Stage 5 Risk: ${riskDetail}`;
       stopLoss: cycle.stopLoss,
       takeProfit: cycle.takeProfit,
       takeProfit2: cycle.takeProfit2,
+      takeProfit3: cycle.takeProfit3,
       trailingStopActive: true,
       trailingStopPips: 15,
       accountMode: params.accountMode || 'paper',

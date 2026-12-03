@@ -67,7 +67,11 @@ export const SignalsTab: React.FC = () => {
       type: sig.action as 'BUY' | 'SELL',
       lots: 0.5,
       stopLoss: sig.stopLoss,
-      takeProfit: sig.takeProfit2 || sig.takeProfit1,
+      takeProfit: sig.takeProfit1 || sig.takeProfit2,
+      takeProfit2: sig.takeProfit2,
+      takeProfit3: sig.takeProfit3,
+      trailingStopActive: true,
+      trailingStopPips: sig.trailingStopTriggerPips,
       strategyName: sig.strategyName,
       signalId: sig.id,
     });
@@ -407,12 +411,17 @@ export const SignalsTab: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Real-time confidence bar */}
-                      <div className="bg-[#14161A] px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between gap-3 text-xs">
+                      {/* Real-time confidence & backtest expectancy bar */}
+                      <div className="bg-[#14161A] px-3 py-2 rounded-xl border border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs">
                         <div className="flex items-center gap-2">
                           <ShieldCheck className="w-4 h-4 text-[#00FF88]" />
                           <span className="text-white/70 font-sans text-xs">Độ tin cậy hợp lưu:</span>
                           <strong className="text-[#00FF88]">{sig.confidenceScore != null ? `${sig.confidenceScore}%` : 'N/A'}</strong>
+                          {typeof sig.backtestWinRate === 'number' && sig.backtestWinRate > 0 && (
+                            <span className="text-[10px] font-mono text-cyan-300 bg-cyan-500/10 px-1.5 py-0.5 rounded border border-cyan-500/20">
+                              BT WR {sig.backtestWinRate}% · PF {sig.backtestProfitFactor ?? '--'}
+                            </span>
+                          )}
                         </div>
                         <div className="flex-1 max-w-[200px] h-2 bg-white/10 rounded-full overflow-hidden">
                           <div

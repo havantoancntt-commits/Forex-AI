@@ -20,6 +20,7 @@ import { backtestEngine } from './server/domain/backtest/backtestEngine';
 import { pgStorage } from './server/infrastructure/database/pgAdapter';
 import { attachMarketWebSocketServer } from './server/realtime/wsServer';
 import { marketDataProvider } from './server/domain/market/marketDataProvider';
+import { historicalDataRepository } from './server/domain/market/historicalDataRepository';
 
 dotenv.config();
 
@@ -278,6 +279,7 @@ async function startServer() {
   const shutdown = async (signal: string) => {
     console.log(`[ForexAI Engine] Received ${signal}. Starting graceful shutdown...`);
     marketDataProvider.stopFeedEngine();
+    historicalDataRepository.stopBackgroundSync();
     await wsGateway.close().catch(() => {});
     server.close(async () => {
       try {
